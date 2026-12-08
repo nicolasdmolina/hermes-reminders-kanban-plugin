@@ -454,10 +454,7 @@ class Chats:
         """``approval_gap`` for this profile, as the gateway reads it for a turn: Hermes' own
         readers, under the profile's own home and secrets (a ``${VAR}`` in the config resolves
         against its ``.env``). Raises ``ChatUnavailable`` when it cannot be read: no turn starts
-        unchecked.
-
-        Hermes 0.23.1 has no ``agent.runtime_scope``: there the profile is bound as its gateway
-        binds a turn (``gateway.run._profile_runtime_scope``)."""
+        unchecked."""
         try:
             from agent.runtime_scope import bind_profile_scope
             from tools import approval_context as approvals
