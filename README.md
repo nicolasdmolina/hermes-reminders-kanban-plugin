@@ -27,7 +27,7 @@ For a repeating reminder, you can delegate one occurrence or every due occurrenc
 
 ## Install on your Mac
 
-Use macOS 14 or later, Hermes Desktop with Hermes 0.23.1 or later, and Apple's Xcode Command Line Tools. Open Terminal to install the plugin from the [Hermes Marketplace](https://hermes-agent.nousresearch.com/marketplace/reminders-kanban).
+Use macOS 14 or later, Hermes Desktop with Hermes 0.23.3 or later, and Apple's Xcode Command Line Tools. Open Terminal to install the plugin from the [Hermes Marketplace](https://hermes-agent.nousresearch.com/marketplace/reminders-kanban).
 
 ```sh
 hermes plugins install reminders-kanban --enable
@@ -37,10 +37,10 @@ hermes plugins doctor reminders-kanban
 <details>
 <summary>Install from a clean Git checkout</summary>
 
-These commands fetch the beta.5 source and install the built plugin on your Mac.
+These commands fetch the beta.6 source and install the built plugin on your Mac.
 
 ```sh
-git clone --branch v0.1.0-beta.5 --depth 1 https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin.git
+git clone --branch v0.1.0-beta.6 --depth 1 https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin.git
 cd hermes-reminders-kanban-plugin
 hermes plugins install "file://$PWD#plugin" --ref "$(git rev-parse HEAD)" --enable
 hermes plugins doctor reminders-kanban

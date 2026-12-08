@@ -243,6 +243,14 @@
   justify-content: flex-end;
   gap: 0.375rem;
 }
+/* Host's small button is snug (10px sides, 24px tall); Accept is the result's one action, so it
+   gets room around its label and a little air above the box it sits on. */
+.rk-review-actions .rk-accept {
+  padding: 0.375rem 0.875rem;
+}
+.rk-review-actions:has(.rk-accept) {
+  margin-bottom: 0.25rem;
+}
 .rk-composer-note {
   display: flex;
   align-items: center;
@@ -357,20 +365,25 @@
   font-size: 0.75rem;
   color: var(--rk-text-secondary);
 }
+/* The send button keeps the same gap to the top, bottom and right edge of the box. With one line
+   of text it sits on that line's centre; a taller line (a bigger Chat Text Size) pushes it in by
+   --rk-send-inset on the bottom and right alike. Longer text grows the box upward and the button
+   stays on the last line. */
 .rk-composer {
+  --rk-field-font: var(--conversation-text-font-size);
+  --rk-send-inset: max(0px, calc((var(--rk-field-font) * 1.375 + 0.5rem - 1.625rem) / 2));
   display: flex;
   align-items: flex-end;
   gap: 0.25rem;
-  min-height: 2.5625rem;
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: 0.3rem;
   background: var(--rk-composer-fill);
-  padding: 0.3125rem 0.5rem;
+  padding: 0.375rem calc(0.375rem + var(--rk-send-inset)) 0.375rem 0.625rem;
 }
 .rk-composer-field {
   min-width: 0;
   flex: 1;
-  min-height: 1.8125rem;
+  min-height: 1.625rem;
   max-height: 9.375rem;
   field-sizing: content;
   resize: none;
@@ -378,8 +391,8 @@
   background: transparent;
   padding: 0.25rem 0.25rem 0.25rem 0;
   font: inherit;
-  font-size: var(--conversation-text-font-size);
-  line-height: normal;
+  font-size: var(--rk-field-font);
+  line-height: 1.375;
   color: var(--rk-text-primary);
   outline: none;
 }
@@ -388,16 +401,13 @@
 .rk-composer-field::placeholder {
   color: var(--rk-text-tertiary);
 }
-/* The field has no outline of its own: the box around it shows the focus. */
-.rk-composer:focus-within {
-  border-color: var(--rk-focus);
-}
 .rk-send {
   display: inline-grid;
   width: 1.625rem;
   height: 1.625rem;
   flex-shrink: 0;
   place-items: center;
+  margin-bottom: var(--rk-send-inset);
   border: 0;
   border-radius: 999px;
   padding: 0;

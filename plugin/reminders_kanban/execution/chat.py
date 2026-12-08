@@ -10,7 +10,7 @@ task, whoever started it.
   single-query approval rules ``hermes chat -q`` gets. Hermes replies only once the prompt is
   committed, with its admission id: the proof the turn exists. Each submit carries its own
   request id, so a lost reply is settled from Hermes' store by that id, never by sending again.
-- Watching: Hermes' ``state.db`` read through ``hermes_state`` opened read-only: the turn's
+- Watching: the profile's read-only Hermes persistence handle: the turn's
   admission (queued, started, terminal), and the chat's queue.
 - Stop: what Desktop sends to stop a chat, for every prompt in it (the chat is the task): each
   queued prompt is withdrawn and the running one interrupted (``prompt.cancel``, Desktop's
@@ -33,12 +33,12 @@ Gateway calls run in the runner's threads, never on Hermes' event loop.
 
 import json
 import logging
-import sqlite3
 import subprocess
 import sys
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 from reminders_kanban.process_env import child_env
@@ -234,21 +234,6 @@ def launch_overrides(call, launch, accepted, home):
     return out
 
 
-def _title(home, base):
-    """A title no other chat holds, so the chat is easy to tell apart in Recents."""
-    base = " ".join(str(base).split())[:TITLE_LIMIT] or "Reminder"
-    db = Path(home) / "state.db"
-    if not db.exists():
-        return base
-    try:
-        from hermes_state_titles import next_title_in_lineage
-
-        with sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True) as conn:
-            return next_title_in_lineage(conn, base)
-    except (ImportError, sqlite3.Error):
-        return None  # untitled: Hermes names it after the first message
-
-
 class Chats:
     """The real chat surface for one profile home. Tests replace it (``tests/fake_chat.py``)."""
 
@@ -334,28 +319,25 @@ class Chats:
 
     @contextmanager
     def _store(self):
-        """Hermes' ``state.db``, read-only. Raises ``ChatMissing`` when there is none and
-        ``ChatUnavailable`` when it cannot be opened (it may be mid-write)."""
-        from hermes_state import SessionDB
+        """One read-only handle on this profile. A missing store is distinct from a busy one."""
+        from persistence_assembly import open_persistence_reader, profile_scope, store_exists
 
-        db = self.home / "state.db"
-        if not db.exists():
-            raise ChatMissing("not_found")
-        failure = None
+        scope = profile_scope(home=self.home)
         for attempt in range(3):
             if attempt:
                 time.sleep(0.2)
-            try:
-                store = SessionDB(db, read_only=True)
-            except Exception as exc:
-                failure = exc
-                continue
-            try:
+            with open_persistence_reader(scope.profile_dir) as store:
+                try:
+                    store.ready()
+                except Exception as exc:
+                    if not store_exists(scope):
+                        raise ChatMissing("not_found") from exc
+                    if attempt == 2:
+                        raise ChatUnavailable(
+                            f"Hermes' store could not be read: {exc}"[:300]) from exc
+                    continue
                 yield store
                 return
-            finally:
-                store.close()
-        raise ChatUnavailable(f"Hermes' store could not be read: {failure}"[:300]) from failure
 
     def _read(self, read):
         try:
@@ -366,18 +348,21 @@ class Chats:
         except Exception as exc:
             raise ChatUnavailable(f"Hermes' store could not be read: {exc}"[:300]) from exc
 
+    def _title(self, title):
+        """Use the reminder title, numbered by Hermes when another chat already holds it."""
+        base = " ".join(str(title).split())[:TITLE_LIMIT] or "Reminder"
+        try:
+            return self._read(lambda store: store.sessions.next_title_in_lineage(base))
+        except ChatMissing:
+            return base
+        except ChatUnavailable:
+            return None  # Hermes names an untitled chat after the first message.
+
     def _keys(self, store, session_id):
-        """The ids the chat goes by, in the order its turns ran: its own, every segment
-        compression started after it, and the one its messages land in now. ``/new`` and
-        ``/branch`` children are not among them. Raises ``ChatMissing`` for a deleted chat."""
-        if not store.get_session(session_id):
+        """Only this chat and its forward compression continuations, never a fork or reset."""
+        if store.sessions.get(session_id) is None:
             raise ChatMissing("not_found")
-        keys = [session_id]
-        for key in (*store.get_compression_chain(session_id),
-                    store.resolve_resume_session_id(session_id) or session_id):
-            if key not in keys:
-                keys.append(key)
-        return keys
+        return list(store.lineage.chain(session_id) or (session_id,))
 
     def keys(self, session_id):
         """``_keys``: every session id a turn in this chat runs under. Raises ``ChatMissing`` and
@@ -389,9 +374,9 @@ class Chats:
         is bound under, whichever id of the chat Desktop has open. A ``/new`` or ``/branch`` chat
         has its own. Raises ``ChatMissing`` and ``ChatUnavailable``."""
         def read(store):
-            if not store.get_session(session_id):
+            if store.sessions.get(session_id) is None:
                 raise ChatMissing("not_found")
-            return (store.get_compression_lineage(session_id) or [session_id])[0]
+            return (store.lineage.lineage(session_id) or [session_id])[0]
 
         return self._read(read)
 
@@ -399,13 +384,11 @@ class Chats:
         """The chat's prompts (Hermes' admissions), oldest first; with ``pending_only`` only those
         queued, running or lost. Each claimed one carries ``turn`` (``newest``). Raises
         ``ChatMissing`` and ``ChatUnavailable``."""
-        from hermes_state_runtime import list_session_admissions
-
         def read(store):
             rows = []
             for index, key in enumerate(self._keys(store, session_id)):
-                for row in list_session_admissions(store, session_id=key,
-                                                   pending_only=pending_only):
+                for record in store.admissions.list(session_id=key, pending_only=pending_only):
+                    row = asdict(record)
                     row["turn"] = None if row.get("generation") is None else [
                         index, row["generation"]]
                     rows.append(row)
@@ -415,63 +398,55 @@ class Chats:
 
     def parent(self, session_id):
         """The session this one continues or branched from, or None. Raises ``ChatUnavailable``."""
-        return self._read(lambda store: (store.get_session(session_id) or {}).get(
-            "parent_session_id"))
-
-    def reply(self, admission_id):
-        """What the agent answered in this prompt's turn (Hermes' stored ``final_response``), or
-        None if Hermes kept none. Raises ``ChatUnavailable``."""
-        from gateway.session_results import admission_result
-
         def read(store):
-            result = (admission_result(store, admission_id) or {}).get("result") or {}
-            text = result.get("final_response")
-            return text.strip() if isinstance(text, str) and text.strip() else None
+            session = store.sessions.get(session_id)
+            return session.parent_session_id if session is not None else None
 
         return self._read(read)
 
+    @staticmethod
+    def _result(store, admission_id):
+        saved = store.admissions.settled_result(admission_id=admission_id)
+        if saved is None or not saved.result:
+            return {}
+        return saved.result.get("result") or {}
+
+    def reply(self, admission_id):
+        """The final text saved for this turn, or None when the agent left none."""
+        result = self._read(lambda store: self._result(store, admission_id))
+        text = result.get("final_response")
+        return text.strip() if isinstance(text, str) and text.strip() else None
+
     def _admission(self, admission_id):
         """``(status, error)`` of one admission; error only once it ended badly."""
-        from hermes_state_runtime import get_session_admission
-
         def read(store):
-            row = get_session_admission(store, admission_id=admission_id)
+            row = store.admissions.get(admission_id=admission_id)
             if row is None:
                 return "gone", None
-            if row["status"] != "terminal":
-                return row["status"], None
-            from gateway.session_results import admission_result
-
-            result = ((admission_result(store, admission_id) or {}).get("result")) or {}
-            if row.get("outcome") == "completed" and not result.get("failed"):
+            if row.status != "terminal":
+                return row.status, None
+            result = self._result(store, admission_id)
+            if row.outcome == "completed" and not result.get("failed"):
                 return "terminal", None
             return "terminal", str(result.get("error") or "")[-500:] or (
-                f"Hermes ended the turn ({row.get('outcome') or 'failed'}).")
+                f"Hermes ended the turn ({row.outcome or 'failed'}).")
 
         return self._read(read)
 
     def _find(self, session_id, request):
-        """The admission a submit made, by its request id, or None if Hermes has none."""
+        """The admission with this board submit's request id in this chat."""
         def read(store):
-            keys = self._keys(store, session_id)
-            with store._read_ctx() as conn:
-                row = conn.execute(
-                    "SELECT admission_id FROM session_admissions WHERE request_id=? AND "
-                    f"target_session_id IN ({','.join('?' * len(keys))})",
-                    (request, *keys)).fetchone()
-            return row[0] if row else None
+            for key in self._keys(store, session_id):
+                rows = store.admissions.match(session_id=key, request_id=request)
+                if rows:
+                    return rows[0].admission_id
+            return None
 
         return self._read(read)
 
     def _epoch(self):
-        """The gateway owner's generation; it moves on every Hermes restart. A submit made under
-        an older one that left no row can never land: Hermes refuses writes from a stale owner."""
-        def read(store):
-            with store._read_ctx() as conn:
-                row = conn.execute("SELECT epoch FROM runtime_epoch WHERE singleton=1").fetchone()
-            return row[0] if row else 0
-
-        return self._read(read)
+        """The gateway owner's generation, zero before the first owner starts."""
+        return self._read(lambda store: store.runtime.current_epoch() or 0)
 
     # -- What the runner uses ---------------------------------------------------------------
 
@@ -479,34 +454,12 @@ class Chats:
         """``approval_gap`` for this profile, as the gateway reads it for a turn: Hermes' own
         readers, under the profile's own home and secrets (a ``${VAR}`` in the config resolves
         against its ``.env``). Raises ``ChatUnavailable`` when it cannot be read: no turn starts
-        unchecked.
-
-        Hermes 0.23.1 has no ``agent.runtime_scope``: there the profile is bound as its gateway
-        binds a turn (``gateway.run._profile_runtime_scope``)."""
+        unchecked."""
         try:
+            from agent.runtime_scope import bind_profile_scope
             from tools import approval_context as approvals
 
-            with ExitStack() as scope:
-                try:
-                    from agent.runtime_scope import bind_profile_scope
-                except ModuleNotFoundError as missing:
-                    if missing.name != "agent.runtime_scope":
-                        raise
-                    from agent.secret_scope import reset_secret_scope, set_secret_scope
-                    from hermes_cli.env_loader import hydrate_profile_secret_sources
-                    from hermes_constants import (
-                        reset_hermes_home_override,
-                        set_hermes_home_override,
-                    )
-                    from tui_gateway.launch_profile_policy import owner_secret_scope
-
-                    home = str(self.home)
-                    scope.callback(reset_hermes_home_override, set_hermes_home_override(home))
-                    hydrate_profile_secret_sources(self.home)
-                    scope.callback(reset_secret_scope, set_secret_scope(
-                        owner_secret_scope(self.home), profile_home=home))
-                else:
-                    scope.enter_context(bind_profile_scope(self.home))
+            with bind_profile_scope(self.home):
                 return approval_gap(approvals._get_approval_mode(),
                                     approvals._get_cron_approval_mode(),
                                     approvals._get_single_query_approval_mode())
@@ -536,7 +489,7 @@ class Chats:
                     contract = call("runtime.describe").get("session_create") or {}
                     accepted = set(contract.get("parameters") or [])
                     params = {"source": "cli", "request_id": uuid.uuid4().hex}
-                    name = _title(self.home, title)
+                    name = self._title(title)
                     if name:
                         params["title"] = name
                     if "cwd" in accepted:
@@ -603,37 +556,26 @@ class Chats:
 
     def transcript(self, session_id):
         """``(rows, pending, started, tip)`` for the task preview, read-only (never
-        ``session.resume``, which would attach as a viewer), all in one store snapshot: the chat's
-        messages across its compression lineage, oldest first, as ``SessionDB.get_messages`` gives
-        them; its queued, running or lost prompts, oldest first; the request ids of the prompts
-        Hermes handed to a turn and did not reject (``Runner._sent_through``'s rule); and the id of
-        the chat's newest compression continuation, the one these messages were read from (what
-        Desktop opens for Open in Hermes).
-
-        Only this chat: its compression continuations (``get_compression_chain``), never
-        ``resolve_resume_session_id``, which may walk into another chat forked from it. Raises
-        ``ChatMissing`` for a deleted chat, ``ChatUnavailable`` when Hermes cannot say, or would
-        give messages from any other chat."""
+        ``session.resume``, which would attach as a viewer), from one profile: the chat's
+        messages across its compression lineage, oldest first; its queued, running or lost prompts;
+        the request ids Hermes handed to a turn and did not reject; and its newest compression tip.
+        Reads use the same read-only handle and exclude forked conversations."""
         from agent.turn_failure_copy import untyped_failed_turn_display_kind
-        from hermes_state_runtime import list_session_admissions
+        from persistence.conversation.messages import TranscriptRead, TranscriptView
 
         def read(store):
-            if not store.get_session(session_id):
-                raise ChatMissing("not_found")
-            chain = store.get_compression_chain(session_id) or [session_id]
-            lineage = {*store.get_compression_lineage(session_id), *chain}
-            rows = store.get_messages(chain[-1], include_compacted=True, include_ancestors=True)
+            chain = self._keys(store, session_id)
+            lineage = {*store.lineage.lineage(session_id), *chain}
+            request = TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True)
+            rows = [row.as_wire_row() for row in store.messages.read_transcript(chain[-1], request)]
             if session_id not in lineage or any(r.get("session_id") not in lineage for r in rows):
                 raise ChatUnavailable("Hermes did not give exactly this task's chat.")
 
-            def admissions(pending_only):
-                return sorted((row for key in sorted(lineage)
-                               for row in list_session_admissions(store, session_id=key,
-                                                                  pending_only=pending_only)),
-                              key=lambda row: row["seq"])
-
+            prompts = sorted((asdict(row) for key in lineage
+                              for row in store.admissions.list(session_id=key, pending_only=False)),
+                             key=lambda row: row["seq"])
             admitted = {}
-            for prompt in admissions(False):
+            for prompt in prompts:
                 if (claimed(prompt) and prompt.get("request_id")
                         and prompt.get("outcome") != "rejected"):
                     key = prompt["request_id"]
@@ -651,7 +593,7 @@ class Chats:
                 if failed:
                     row["display_kind"] = failed
             started = set(admitted)
-            return rows, admissions(True), started, chain[-1]
+            return rows, [p for p in prompts if p["status"] in PENDING], started, chain[-1]
 
         return self._read(read)
 

@@ -4,7 +4,9 @@ Rows come from a real isolated Hermes (``tests/fixtures/chat-rows-04.json``, rec
 ``scripts/hermes-sandbox/scripted-model-04.py``)."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -415,43 +417,52 @@ def test_a_prompt_admitted_after_the_runs_were_read_shows_only_the_persons_words
         "status": "unavailable_owner"}
 
 
+@dataclass
+class AdmissionRow:
+    seq: int
+    status: str
+    request_id: str
+    generation: int | None
+    admission_id: str
+    target_session_id: str
+    outcome: str | None = None
+
+
+class MessageRow(dict):
+    def as_wire_row(self):
+        return dict(self)
+
+
 class Store:
-    """Hermes' SessionDB for one chat with an older API fork beside it: the fork's parent ended
-    ``branched`` and it carries no branch marker, so ``resolve_resume_session_id`` walks into
-    it."""
+    """A task's chat and an unrelated API fork that a general resume lookup could follow."""
 
     def __init__(self, foreign=False):
         self.sessions = {"chat-1": {"id": "chat-1"}, "fork-1": {"id": "fork-1"}}
+        self.lineage = SimpleNamespace(chain=lambda key: [key], lineage=lambda key: [key])
+        self.messages = SimpleNamespace(read_transcript=self.read_transcript)
+        self.admissions = SimpleNamespace(list=self.list_admissions, match=self.match_admissions)
         self.foreign, self.read = foreign, []
+        self.prompts = {
+            "chat-1": [AdmissionRow(1, "terminal", "r1", 1, "a1", "chat-1", "completed"),
+                       AdmissionRow(2, "terminal", "r2", None, "a2", "chat-1", "withdrawn")],
+            "fork-1": [AdmissionRow(3, "started", "x", 2, "a3", "fork-1")],
+        }
 
-    def get_session(self, session_id):
-        return self.sessions.get(session_id)
-
-    def get_compression_chain(self, session_id):
-        return [session_id]
-
-    def get_compression_lineage(self, session_id):
-        return [session_id]
-
-    def resolve_resume_session_id(self, session_id):
-        return "fork-1"
-
-    def get_messages(self, session_id, **_):
+    def read_transcript(self, session_id, request):
+        assert request.view == "display" and request.include_lineage
         self.read.append(session_id)
-        rows = [{"id": 1, "session_id": session_id, "role": "user", "content": session_id,
-                 "display_metadata": {"submission_id": "r1"}}]
-        return rows + ([{"id": 2, "session_id": "fork-1", "role": "assistant"}]
-                       if self.foreign else [])
+        rows = [MessageRow(id=1, session_id=session_id, role="user", content=session_id,
+                           display_metadata={"submission_id": "r1"})]
+        if self.foreign:
+            rows.append(MessageRow(id=2, session_id="fork-1", role="assistant"))
+        return rows
 
+    def match_admissions(self, *, session_id, request_id):
+        return [r for r in self.prompts.get(session_id, []) if r.request_id == request_id]
 
-def admissions(store, *, session_id, pending_only=True):
-    rows = {"chat-1": [{"seq": 1, "status": "terminal", "request_id": "r1", "generation": 1,
-                        "admission_id": "a1", "target_session_id": "chat-1",
-                        "outcome": "completed"},
-                       {"seq": 2, "status": "terminal", "request_id": "r2", "generation": None,
-                        "outcome": "withdrawn"}],
-            "fork-1": [{"seq": 3, "status": "started", "request_id": "x", "generation": 2}]}
-    return [r for r in rows.get(session_id, []) if not pending_only or r["status"] == "started"]
+    def list_admissions(self, *, session_id, pending_only):
+        return [r for r in self.prompts.get(session_id, [])
+                if not pending_only or r.status == "started"]
 
 
 OLD_NOTICE = ("This turn did not complete. Some actions may already have run; verify their effects "
@@ -459,20 +470,18 @@ OLD_NOTICE = ("This turn did not complete. Some actions may already have run; ve
 
 
 def hermes(monkeypatch):
-    """The Hermes modules the transcript reads with: admissions, and Hermes' typing of a
-    failed-turn notice saved before Hermes tagged it (agent/turn_failure_copy.py)."""
+    """Only the Hermes types the preview imports. Store owns the public repository verbs."""
     import sys
     import types
 
-    runtime = types.ModuleType("hermes_state_runtime")
-    runtime.list_session_admissions = admissions
+    messages = types.ModuleType("persistence.conversation.messages")
+    messages.TranscriptRead = SimpleNamespace
+    messages.TranscriptView = SimpleNamespace(DISPLAY="display")
     copy = types.ModuleType("agent.turn_failure_copy")
     copy.untyped_failed_turn_display_kind = lambda role, content: (
         "failed_turn" if role == "assistant" and content == OLD_NOTICE else None)
-    for name, module in (("hermes_state_runtime", runtime), ("agent", types.ModuleType("agent")),
-                         ("agent.turn_failure_copy", copy)):
-        monkeypatch.setitem(sys.modules, name, module)
-    return runtime
+    monkeypatch.setitem(sys.modules, messages.__name__, messages)
+    monkeypatch.setitem(sys.modules, copy.__name__, copy)
 
 
 def test_the_preview_reads_exactly_the_tasks_chat_never_a_fork_of_it(tmp_path, monkeypatch):
@@ -480,7 +489,7 @@ def test_the_preview_reads_exactly_the_tasks_chat_never_a_fork_of_it(tmp_path, m
 
     from reminders_kanban.execution.chat import Chats, ChatUnavailable
 
-    runtime = hermes(monkeypatch)
+    hermes(monkeypatch)
     store = Store()
     monkeypatch.setattr(Chats, "_store", lambda self: contextlib.nullcontext(store))
     found = Chats(tmp_path).transcript("chat-1")
@@ -495,22 +504,14 @@ def test_the_preview_reads_exactly_the_tasks_chat_never_a_fork_of_it(tmp_path, m
     assert found[3] == "chat-1"  # no compression yet: the chat opens as itself
 
     # A compressed chat opens at its newest continuation, the one the preview read.
-    store.get_compression_chain = lambda session_id: [session_id, "chat-1b"]
+    store.lineage.chain = lambda session_id: [session_id, "chat-1b"]
     store.sessions["chat-1b"] = {"id": "chat-1b"}
     compressed = Chats(tmp_path).transcript("chat-1")
     assert compressed[3] == "chat-1b"
     assert compressed[0][0]["session_id"] == "chat-1b"
     assert compressed[0][0]["admission_id"] == "a1"
-    original = runtime.list_session_admissions
-
-    def reused_request(store, *, session_id, pending_only):
-        if session_id == "chat-1b" and not pending_only:
-            return [{"seq": 4, "request_id": "r1", "admission_id": "a4", "generation": 1}]
-        return original(store, session_id=session_id, pending_only=pending_only)
-
-    monkeypatch.setattr(runtime, "list_session_admissions", reused_request)
+    store.prompts["chat-1b"] = [AdmissionRow(4, "terminal", "r1", 1, "a4", "chat-1b")]
     assert Chats(tmp_path).transcript("chat-1")[0][0]["admission_id"] is None
-    del store.get_compression_chain
 
     # Hermes handing back rows of any other chat is refused, never shown.
     store = Store(foreign=True)
@@ -521,6 +522,33 @@ def test_the_preview_reads_exactly_the_tasks_chat_never_a_fork_of_it(tmp_path, m
         Chats(tmp_path).transcript("chat-1")
 
 
+def test_admission_recovery_and_stop_read_only_this_chats_records(tmp_path, monkeypatch):
+    import contextlib
+
+    from reminders_kanban.execution.chat import Chats
+
+    store = Store()
+    store.admissions.get = lambda *, admission_id: next((
+        r for rows in store.prompts.values() for r in rows if r.admission_id == admission_id
+    ), None)
+    store.admissions.settled_result = lambda *, admission_id: SimpleNamespace(
+        result={"result": {"final_response": " Done. "}} if admission_id == "a1"
+        else {"result": {"failed": True, "error": "Worker stopped"}})
+    store.runtime = SimpleNamespace(current_epoch=lambda: 4)
+    monkeypatch.setattr(Chats, "_store", lambda self: contextlib.nullcontext(store))
+    chats = Chats(tmp_path)
+    assert chats.admission("chat-1", "r1")["turn"] == [0, 1]
+    assert chats.admission("chat-1", "x") is None  # the fork owns this admission
+    assert chats.busy("chat-1") == []  # a running fork may never be stopped by the board
+    assert chats.reply("a1") == "Done."
+    assert chats._admission("a1") == ("terminal", None)
+    assert chats._admission("a2") == ("terminal", "Worker stopped")
+    assert chats._admission("a3") == ("started", None)
+    assert chats._admission("missing") == ("gone", None)
+    assert chats.account("chat-1", [{"request": "r1", "epoch": 4}, {"request": "x", "epoch": 3},
+                                    {"request": "y", "epoch": 4}]) == [{"request": "y", "epoch": 4}]
+
+
 def test_an_older_untagged_failed_turn_notice_is_still_hermes_notice(tmp_path, monkeypatch):
     import contextlib
 
@@ -528,9 +556,9 @@ def test_an_older_untagged_failed_turn_notice_is_still_hermes_notice(tmp_path, m
 
     hermes(monkeypatch)
     store = Store()
-    store.get_messages = lambda session_id, **_: [
-        {"id": 2, "session_id": session_id, "role": "assistant", "content": "Checked two of four."},
-        {"id": 3, "session_id": session_id, "role": "assistant", "content": OLD_NOTICE}]
+    store.messages.read_transcript = lambda session_id, request: [
+        MessageRow(id=2, session_id=session_id, role="assistant", content="Checked two of four."),
+        MessageRow(id=3, session_id=session_id, role="assistant", content=OLD_NOTICE)]
     monkeypatch.setattr(Chats, "_store", lambda self: contextlib.nullcontext(store))
     rows = Chats(tmp_path).transcript("chat-1")[0]
     said = [e for e in entries(rows, TASK, [], [])["entries"] if e["kind"] == "assistant"]

@@ -1,6 +1,7 @@
 """The chat card's lookup: any id of a task's chat finds the task, nothing else does."""
 
 import contextlib
+from types import SimpleNamespace
 
 import pytest
 from fake_chat import FakeChat
@@ -17,11 +18,12 @@ LINEAGE = {"chat-1": ["chat-1", "chat-1b"], "chat-1b": ["chat-1", "chat-1b"]}
 
 
 class Store:
-    def get_session(self, session_id):
-        return None if session_id.startswith("gone") else {"id": session_id}
+    def __init__(self):
+        self.sessions = SimpleNamespace(get=self.get)
+        self.lineage = SimpleNamespace(lineage=lambda key: LINEAGE.get(key, [key]))
 
-    def get_compression_lineage(self, session_id):
-        return LINEAGE.get(session_id, [session_id])
+    def get(self, session_id):
+        return None if session_id.startswith("gone") else {"id": session_id}
 
 
 @pytest.fixture
