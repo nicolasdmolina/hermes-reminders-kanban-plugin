@@ -1,3 +1,6 @@
+import copy
+import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -213,24 +216,17 @@ def test_answered_question_is_not_reclassified_as_failed_work(conversation):
     assert not attention.owner.preview()["tasks"][0].get("recovery")
 
 
-@pytest.mark.parametrize("cause,action,resolved,expected", [
-    ("capacity", "wait", True, None),
-    ("balance", "fund_account", True, "fund_account"),
-    ("access", "repair_access", True, "repair_access"),
-    ("ordinary", "retry", True, "retry"),
-    ("capacity", "reconcile", False, "reconcile"),
-])
+@pytest.mark.parametrize("resolved,expected", [(True, "retry"), (False, "reconcile")])
 @pytest.mark.parametrize("owner_state", ["failed", "ready"])
-def test_recovery_attention_http(conversation, cause, action, resolved, expected, owner_state):
+def test_recovery_attention_http(conversation, resolved, expected, owner_state):
     attention, _, control, _, phase, _ = conversation
     phase(owner_state)
     observe = control.observe
     control.observe = lambda task: dict(
-        observe(task), runs=[dict(id=1, ended_at=1, outcome="rate_limited",
-                                 metadata={"exit_code": 75})])
+        observe(task), runs=[dict(id=1, ended_at=1, outcome="crashed")])
     with attention.owner.store.locked() as db:
         row = attention.owner._rows(db)[0]
-        row["recovery"] = dict(run_id=1, cause=cause, action=action,
+        row["recovery"] = dict(run_id=1, cause="ordinary", action=expected,
                                reconciliation="resolved" if resolved else "required")
         attention.owner._save(db, row)
     app = FastAPI()
@@ -239,11 +235,11 @@ def test_recovery_attention_http(conversation, cause, action, resolved, expected
     app.dependency_overrides[service] = lambda: attention.owner
     client = TestClient(app)
     feed = client.get("/attention").json()
-    assert feed["needs_you_count"] == int(expected is not None)
+    assert feed["needs_you_count"] == 1
     task = feed["tasks"][0]
     assert task["required_action"] == expected
-    assert task["waiting"] == (expected is None)
-    assert task["recovery"]["cause"] == cause
+    assert task["waiting"] is False
+    assert task["recovery"]["cause"] == "ordinary"
     assert task["attention"] is None
     assert feed["events"] == []
     saved = client.get("/delegation").json()["tasks"][0]
@@ -251,8 +247,7 @@ def test_recovery_attention_http(conversation, cause, action, resolved, expected
         assert saved[field] == task[field]
 
 
-@pytest.mark.parametrize("cause,action", [("capacity", "wait"), ("balance", "fund_account")])
-def test_old_wait_does_not_hide_new_failure(conversation, cause, action):
+def test_old_recovery_does_not_hide_new_failure(conversation):
     attention, _, control, _, phase, _ = conversation
     phase("failed")
     observe = control.observe
@@ -260,24 +255,61 @@ def test_old_wait_does_not_hide_new_failure(conversation, cause, action):
         observe(task), runs=[dict(id=2, ended_at=2, outcome="failed")])
     with attention.owner.store.locked() as db:
         row = attention.owner._rows(db)[0]
-        row["recovery"] = dict(run_id=1, cause=cause, action=action, reconciliation="resolved")
+        row["recovery"] = dict(run_id=1, cause="ordinary", action="retry",
+                               reconciliation="resolved")
         attention.owner._save(db, row)
     feed = attention.feed()
     assert feed["needs_you_count"] == 1
-    assert feed["tasks"][0]["required_action"] == "retry"
+    # The new run's effects were never checked, so it needs a check, not the old run's Retry.
+    assert feed["tasks"][0]["required_action"] == "reconcile"
+    assert feed["tasks"][0]["recovery"]["run_id"] == 2
     assert feed["tasks"][0]["waiting"] is False
 
 
-@pytest.mark.parametrize("phase_name,runs,held,expected,waiting,recovery", [
-    ("ready", [dict(id=1, ended_at=1, outcome="rate_limited"),
-               dict(id=2, ended_at=2, outcome="scheduled")], False, None, True, True),
-    ("active", [dict(id=1, ended_at=1, outcome="rate_limited"),
-                dict(id=2, ended_at=None, outcome=None)], False, None, False, False),
-    ("ready", [dict(id=2, ended_at=2, outcome="failed")], False, None, False, False),
-    ("ready", [dict(id=1, ended_at=1, outcome="rate_limited")], True, "resume", False, True),
+@pytest.mark.parametrize("occupied", [False, True])
+def test_a_failure_reads_with_its_recovery_before_the_owner_saves_one(conversation, occupied):
+    """#230: a run cut short read as Stopped before finishing with nothing to do until the owner's
+    next tick saved its recovery. Every read now carries what the tick will save."""
+    attention, _, control, _, phase, _ = conversation
+    phase("failed")
+    observe = control.observe
+    control.observe = lambda task: dict(
+        observe(task), runs=[dict(id=3, ended_at=3, outcome="crashed")])
+    control._workers_stopped = lambda task: not occupied
+    with attention.owner.store.locked() as db:
+        assert "recovery" not in attention.owner._rows(db)[0]
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(delegation_router)
+    app.dependency_overrides[service] = lambda: attention.owner
+    client = TestClient(app)
+    task = client.get("/attention").json()["tasks"][0]
+    saved = client.get("/delegation").json()["tasks"][0]
+    assert task["state"] == "failed"
+    assert task["required_action"] == "reconcile"
+    assert task["recovery"]["run_id"] == 3
+    assert task["recovery"]["column"] == "Needs you"
+    assert task["recovery"]["occupied"] is occupied
+    for field in ("state", "required_action", "recovery"):
+        assert saved[field] == task[field]
+    with attention.owner.store.locked() as db:
+        row = attention.owner._rows(db)[0]
+        assert "recovery" not in row
+        with attention.owner.admission.serialized() as conn:
+            row = attention.owner._observe(db, row, conn)
+        assert row["recovery"] == task["recovery"]
+
+
+@pytest.mark.parametrize("phase_name,runs,held,expected,recovery", [
+    ("ready", [dict(id=1, ended_at=1, outcome="crashed"),
+               dict(id=2, ended_at=2, outcome="scheduled")], False, "retry", True),
+    ("active", [dict(id=1, ended_at=1, outcome="crashed"),
+                dict(id=2, ended_at=None, outcome=None)], False, None, False),
+    ("ready", [dict(id=2, ended_at=2, outcome="failed")], False, None, False),
+    ("ready", [dict(id=1, ended_at=1, outcome="crashed")], True, "resume", True),
 ])
 def test_recovery_views_follow_attempt_and_source(
-    conversation, phase_name, runs, held, expected, waiting, recovery
+    conversation, phase_name, runs, held, expected, recovery
 ):
     attention, _, control, _, phase, _ = conversation
     phase(phase_name)
@@ -285,8 +317,8 @@ def test_recovery_views_follow_attempt_and_source(
     control.observe = lambda task: dict(observe(task), runs=runs)
     with attention.owner.store.locked() as db:
         row = attention.owner._rows(db)[0]
-        row["recovery"] = dict(run_id=1, cause="capacity", action="wait",
-                               reconciliation="resolved", next_check_at="2026-11-06T16:05:00+00:00")
+        row["recovery"] = dict(run_id=1, cause="ordinary", action="retry",
+                               reconciliation="resolved")
         if held:
             row["guard"] = dict(status="paused")
         attention.owner._save(db, row)
@@ -299,7 +331,7 @@ def test_recovery_views_follow_attempt_and_source(
     task = feed["tasks"][0]
     saved = client.get("/delegation").json()["tasks"][0]
     assert task["required_action"] == expected
-    assert task["waiting"] is waiting
+    assert task["waiting"] is False
     assert bool(task["recovery"]) is recovery
     assert feed["needs_you_count"] == int(expected is not None)
     for field in ("state", "required_action", "waiting", "recovery"):
@@ -370,3 +402,113 @@ def test_an_interrupted_reply_whose_task_is_gone_is_abandoned_and_not_retried(co
     assert [s["status"] for s in feed["submissions"]] == ["abandoned"]
     assert owner.tasks["0"] == "question"  # nothing was resumed
     assert Attention(attention.owner).recover() is None
+
+
+def _both(attention):
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(delegation_router)
+    app.dependency_overrides[service] = lambda: attention.owner
+    client = TestClient(app)
+    return client.get("/attention").json()["tasks"][0], client.get("/delegation").json()["tasks"][0]
+
+
+@pytest.mark.parametrize("phase_name,runs,recovery,expected", [
+    # The run that asked: a later synthetic scheduling record does not restart the wait.
+    ("question", [dict(id=1, ended_at=100, outcome="completed"),
+                  dict(id=2, ended_at=1_700_000_000, outcome="blocked"),
+                  dict(id=3, ended_at=1_700_000_500, outcome="scheduled")], None,
+     "2023-11-14T22:13:20+00:00"),
+    # The run whose result is on the card, not a later one.
+    ("result", [dict(id=1, ended_at=1_700_000_000, outcome="review_requested"),
+                dict(id=2, ended_at=None, outcome=None)], None, "2023-11-14T22:13:20+00:00"),
+    ("failed", [dict(id=1, ended_at=1_700_000_000, outcome="crashed")], "retry",
+     "2023-11-14T22:13:20+00:00"),
+    ("ready", [dict(id=1, ended_at=1_700_000_000, outcome="crashed"),
+               dict(id=2, ended_at=1_700_000_900, outcome="scheduled")], "retry",
+     "2023-11-14T22:13:20+00:00"),
+    # Nothing needed from the person: no wait.
+    ("active", [dict(id=1, ended_at=None, outcome=None)], None, None),
+])
+def test_waiting_since_is_the_end_of_the_run_that_asked_delivered_or_failed(
+    conversation, phase_name, runs, recovery, expected
+):
+    attention, _, control, _, phase, _ = conversation
+    phase(phase_name)
+    observe = control.observe
+    control.observe = lambda task: dict(observe(task), runs=runs)
+    if recovery:
+        with attention.owner.store.locked() as db:
+            row = attention.owner._rows(db)[0]
+            row["recovery"] = dict(run_id=1, cause="ordinary", action=recovery,
+                                   reconciliation="resolved")
+            attention.owner._save(db, row)
+    task, saved = _both(attention)
+    assert task["waiting_since"] == expected
+    assert saved["waiting_since"] == expected
+
+
+def test_a_paused_task_waits_from_when_it_paused(conversation):
+    attention, source, owner, admission, _, _ = conversation
+    admission.ready("0")
+    assert _both(attention)[0]["waiting_since"] is None
+    source.rows[0]["notes"] = "Changed"
+    before = datetime.now(UTC)
+    with attention.owner.store.locked() as db:
+        row = attention.owner._rows(db)[0]
+        row["guard"] = attention.owner._guard(owner).observe("0")
+        attention.owner._save(db, row)
+    task, saved = _both(attention)
+    assert task["required_action"] == "resume"
+    since = datetime.fromisoformat(task["waiting_since"])
+    assert before <= since <= datetime.now(UTC)
+    assert saved["waiting_since"] == task["waiting_since"]
+    # Later saves of the same hold keep its start.
+    with attention.owner.store.locked() as db:
+        row = attention.owner._rows(db)[0]
+        row["note"] = "touched"
+        attention.owner._save(db, row)
+    assert _both(attention)[0]["waiting_since"] == task["waiting_since"]
+    # The hold ends: its start goes with it.
+    with attention.owner.store.locked() as db:
+        row = attention.owner._rows(db)[0]
+        row["guard"] = dict(row["guard"], status="active", reason=None)
+        attention.owner._save(db, row)
+        assert "held_since" not in attention.owner._rows(db)[0]
+
+
+def test_a_hold_from_before_starts_were_recorded_shows_no_wait(conversation):
+    attention, _, _, admission, _, _ = conversation
+    admission.ready("0")
+    with attention.owner.store.locked() as db:
+        row = attention.owner._rows(db)[0]
+        row["guard"] = dict(row.get("guard") or {}, status="paused", reason="instructions_changed")
+        db.execute("UPDATE delegated SET state=?", (json.dumps(row),))
+        db.commit()
+        # Saved again by a later tick: the time of that save is not when it paused.
+        attention.owner._save(db, attention.owner._rows(db)[0])
+    task, saved = _both(attention)
+    assert task["required_action"] == "resume"
+    assert task["waiting_since"] is None and saved["waiting_since"] is None
+
+
+def test_a_stopped_task_run_again_names_the_task_that_replaced_it(conversation):
+    # Run again keeps the stopped task in the feed beside the new one, so an open request for the
+    # stopped one (its chat's card, an older notification) can land on the run that replaced it.
+    attention, source, owner, _, _, _ = conversation
+    delegation = attention.owner
+    assert delegation.stop("0")["outcome"] == "stopped"
+    owner.tasks["0"] = "stopped"
+    delegation.apply("ready", expected=copy.deepcopy(source.rows[0]))
+    delegation.apply("tick")
+    tasks = {task["task_id"]: task for task in attention.feed()["tasks"]}
+    assert set(tasks) == {"0", "1"}, tasks
+    assert tasks["0"]["replaced_by"] == "1"
+    assert tasks["1"]["replaced_by"] is None
+    # Stopped and run again once more: both earlier runs name the newest one.
+    assert delegation.stop("1")["outcome"] == "stopped"
+    owner.tasks["1"] = "stopped"
+    delegation.apply("ready", expected=copy.deepcopy(source.rows[0]))
+    delegation.apply("tick")
+    tasks = {task["task_id"]: task for task in attention.feed()["tasks"]}
+    assert [tasks[t]["replaced_by"] for t in ("0", "1", "2")] == ["2", "2", None]

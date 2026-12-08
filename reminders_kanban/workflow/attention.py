@@ -6,12 +6,89 @@ from contextlib import nullcontext
 from uuid import uuid4
 
 from reminders_kanban.execution import OperationConflict, UnsupportedControl
+from reminders_kanban.execution.admission import attention_kind
+from reminders_kanban.execution.chat import ChatUnavailable, claimed
+from reminders_kanban.execution.result_files import listed
+from reminders_kanban.execution.runner import REPLY, IssuerReply, board_requests
+from reminders_kanban.workflow import pickup
+from reminders_kanban.workflow import snooze as snoozes
 
 logger = logging.getLogger(__name__)
 
 
 class NoDelegatedTask(ValueError):
     """No delegated row carries the task a submission names."""
+
+
+def _with_files(attention, observed, owner):
+    """A result's files (``result_files.listed``) and the Mac that holds them. The journal keeps
+    the result as it was handed back; whether each file is still there is read now."""
+    if not attention or attention["kind"] != "result":
+        return attention
+    run = next((r for r in observed.get("runs") or [] if r.get("id") == attention["run_id"]), None)
+    files = listed(run) if run else []
+    return dict(attention, files=files, files_mac=owner.mac) if files else attention
+
+
+def issued_chat(owner, conn, task):
+    """The linked chat must still exist and Hermes must have taken a board prompt for this task."""
+    if not getattr(task, "session_id", None) or not task.conversation_id:
+        return False
+    requests = board_requests(conn, task.id)
+    if not requests:
+        return False
+    try:
+        prompts = owner.admission.runner.chats.prompts(task.session_id)
+    except ChatUnavailable:
+        return False
+    return any(p.get("request_id") in requests and claimed(p) and p.get("outcome") != "rejected"
+               for p in prompts)
+
+
+def reply_refusal(owner, db, conn, row):
+    refusal = owner.pickup_refusal(db, row["expected"])
+    if refusal and refusal["reason"] in pickup.ISSUER_MAY_REPLY:
+        if issued_chat(owner, conn, owner.admission.kb.get_task(conn, row["task_id"])):
+            return None
+    return refusal
+
+
+def queued_issuer_reply(owner, conn, row):
+    """Only the saved answer to the latest handback can cross a pickup gate. A new attempt,
+    even one whose submit lost its answer, consumes that permission by advancing the run ID.
+    """
+    kb, task_id = owner.admission.kb, row["task_id"]
+    task = kb.get_task(conn, task_id)
+    if not getattr(task, "session_id", None):
+        return None
+    runs = kb.list_runs(conn, task_id)
+    last = runs[-1] if runs else None
+    if not last or not last.chat or last.outcome not in {"blocked", "review_requested"}:
+        return None
+    event = next((e for e in reversed(kb.list_events(conn, task_id))
+                  if e.run_id == last.id and attention_kind(e)), None)
+    if not event:
+        return None
+    token = f'{row["key"]}:{event.id}'
+    # The board's attention journal covers one-offs and recurring tasks. Read committed state
+    # without taking a second lifecycle lock underneath admission.
+    journal = getattr(owner, "activation_store", owner.store)
+    with journal.connection() as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='attention_submissions'")
+        if not exists.fetchone():
+            return None
+        saved = db.execute("SELECT receipt FROM attention_submissions "
+                           "WHERE json_extract(request, '$.token')=?", (token,)).fetchone()
+    receipt = json.loads(saved[0]) if saved else {}
+    action = "request_changes" if event.kind == "review_requested" else "reply"
+    if (receipt.get("status") != "submitted" or receipt.get("action") != action
+            or receipt.get("task_id") != task_id):
+        return None
+    comment = next((c for c in kb.list_comments(conn, task_id) if c.id == receipt["comment_id"]
+                    and c.author == REPLY + receipt["comment_key"]), None)
+    if comment and issued_chat(owner, conn, task):
+        return IssuerReply(task.session_id, comment)
+    return None
 
 
 class Attention:
@@ -37,7 +114,9 @@ class Attention:
                 CREATE TABLE IF NOT EXISTS attention_submissions (
                     key TEXT PRIMARY KEY, request TEXT, receipt TEXT
                 );
-            """)
+                CREATE INDEX IF NOT EXISTS attention_submission_token
+                    ON attention_submissions(json_extract(request, '$.token'));
+            """ + snoozes.SCHEMA)
 
     def _capture(self, db, row, conn, owner=None):
         owner = owner or self.owner
@@ -55,12 +134,7 @@ class Attention:
         observed = control.observe(row["task_id"])
         current = None
         for event in owner.admission.kb.list_events(conn, row["task_id"]):
-            kind = None
-            if event.kind == "review_requested":
-                kind = "result"
-            elif (event.kind in {"blocked", "block_loop_detected"}  # The second: asked again.
-                  and (event.payload or {}).get("kind") == "needs_input"):
-                kind = "question"
+            kind = attention_kind(event)
             if not kind:
                 continue
             token = f'{row["key"]}:{event.id}'
@@ -73,9 +147,10 @@ class Attention:
         db.commit()
         view = owner.task_view(row, conn, observed)
         state = view["state"]
+        attention = current if current and current["kind"] == state else None
         return dict(view, task_id=row["task_id"], occurrence_id=row["key"],
                     guard=row.get("guard", {}),
-                    attention=current if current and current["kind"] == state else None,
+                    attention=_with_files(attention, observed, owner),
                     history=observed, destination=row.get("destination"),
                     transcript_mode="read_only")
 
@@ -141,6 +216,8 @@ class Attention:
                 return "abandoned"
             with owner.admission.serialized() as conn:
                 if not continued(conn):
+                    if reply_refusal(owner, db, conn, row):
+                        return None
                     control = owner.control_factory(conn, owner.admission.kb)
                     view = self._capture(db, row, conn, owner)
                     if (view["state"] != ("question" if action == "reply" else "result")
@@ -168,16 +245,22 @@ class Attention:
     def feed(self, after=0):
         self.recover()
         owner = self.owner
+        with owner.store.connection() as db:
+            stored = snoozes.saved(db)
         tasks = []
         for workflow in self.owners:
             with workflow.store.connection() as rows_db:
                 journal = (nullcontext(rows_db) if workflow is owner
                            else owner.store.connection())
                 with journal as db, workflow.admission.reading() as conn:
-                    for row in workflow._rows(rows_db):
+                    rows = workflow._rows(rows_db)
+                    replaced = workflow.replacements(rows)
+                    for row in rows:
                         if row.get("task_id"):
-                            tasks.append(self._capture(db, row, conn, workflow))
+                            tasks.append(dict(self._capture(db, row, conn, workflow),
+                                              replaced_by=replaced.get(row["task_id"])))
         with owner.store.connection() as db:
+            snoozed = snoozes.derive(db, tasks, stored)
             # Cursor and events must describe one snapshot during concurrent polling.
             db.execute("BEGIN")
             events = []
@@ -189,7 +272,51 @@ class Attention:
             cursor = db.execute("SELECT COALESCE(MAX(id),0) FROM attention_events").fetchone()[0]
             return dict(status="ok", cursor=cursor, events=events, tasks=tasks,
                         submissions=submissions,
-                        needs_you_count=sum(t["required_action"] is not None for t in tasks))
+                        needs_you_count=sum(t["required_action"] is not None
+                                            and not snoozes.snoozed(t) for t in tasks),
+                        snoozed_count=snoozed)
+
+    def _current(self, task_id):
+        """The task's feed entry now, with its attention token, or None when no row carries it."""
+        for owner in self.owners:
+            with owner.store.connection() as rows_db:
+                row = next((r for r in owner._rows(rows_db) if r.get("task_id") == task_id), None)
+                if row is None:
+                    continue
+                journal = (nullcontext(rows_db) if owner is self.owner
+                           else self.owner.store.connection())
+                with journal as db, owner.admission.reading() as conn:
+                    task = self._capture(db, row, conn, owner)
+                task["attention_token"] = snoozes.attention_token(task)
+                return task
+        return None
+
+    def snooze(self, *, task_id, token, until=None, clear=False):
+        """Sets (until: an aware datetime, or None for indefinitely) or clears a task's snooze."""
+        if clear:
+            with self.owner.store.connection() as db:
+                snoozes.clear(db, task_id, token)
+            return dict(status="ok", task_id=task_id, token=token, snooze=None)
+        if until is not None and until <= snoozes.now():
+            return dict(status="attention", reason="snooze_in_past")
+        task = self._current(task_id)
+        if task is None:
+            raise NoDelegatedTask("task is not an actionable delegated occurrence")
+        if task["attention_token"] != token:
+            return dict(status="conflict", reason="attention_changed", task=task)
+        with self.owner.store.connection() as db:
+            return dict(status="ok", task_id=task_id, token=token,
+                        snooze=snoozes.save(db, task, until))
+
+    def acknowledge(self, *, task_id):
+        """Clears a woke task's Woke mark: its dialog was opened. A running snooze is kept."""
+        def token_now():
+            task = self._current(task_id)
+            return task and snoozes.need(task)
+
+        with self.owner.store.connection() as db:
+            cleared = snoozes.acknowledge(db, task_id, token_now)
+        return dict(status="ok", task_id=task_id, cleared=cleared)
 
     def submit(self, *, key, task_id, token, action, text):
         if action not in {"reply", "request_changes"} or not key.strip() or not text.strip():
@@ -237,10 +364,11 @@ class Attention:
                 receipt.update(status=settled)
                 save()
             return receipt, settled == "submitted"
-        if not row or row["status"] in {"preparing", "preparation_attention", "done"}:
-            raise ValueError("task is not an actionable delegated occurrence")
-
         with owner.admission.serialized() as conn:
+            if refusal := reply_refusal(owner, rows_db, conn, row):
+                return refusal, False
+            if row["status"] in {"preparing", "preparation_attention", "done"}:
+                raise ValueError("task is not an actionable delegated occurrence")
             control = owner.control_factory(conn, owner.admission.kb)
             guard = owner.submission_guard(rows_db, row, control)
             row["guard"] = guard

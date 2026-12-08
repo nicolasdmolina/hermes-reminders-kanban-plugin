@@ -137,7 +137,7 @@ function ListsStep({ busyLists, listDraft, onListDraft, onCancel, onRetry, onSav
           </Button>
         )}
         {lists.length > 0 && (
-          <span className="rk-setup-hint">{ids.length === 1 ? '1 list' : `${ids.length} lists`}</span>
+          <span className="rk-setup-hint">{ids.length === 0 ? 'None selected' : ids.length === 1 ? '1 list selected' : `${ids.length} lists selected`}</span>
         )}
         {revising && (
           <Button onClick={onCancel} size="sm" variant="text">
@@ -204,7 +204,7 @@ function ReviewStep({ envelope, onChangeLists, onOpenBoard, pickup }) {
         </div>
         <div>
           <dt>Reminders</dt>
-          <dd>{cards.length ? `${cards.length} · ${open} open` : 'None yet'}</dd>
+          <dd>{cards.length ? `${open} open of ${cards.length}` : 'None yet'}</dd>
         </div>
         {pickup ? cloneElement(pickup, { onSetUpLinks: () => setLinking(true) }) : (
           <>

@@ -35,6 +35,19 @@ const KINDS = {
   reconcile: { label: 'Needs a check', tone: 'attention', card: 'Needs a check' }
 }
 
+/** A result Accept refused for good shows like an ordinary failed attempt: Retry gets a new one. */
+export const ACCEPT_REFUSED = { card: KINDS.retry.card, stale: 'New message since', tone: KINDS.retry.tone }
+
+/**
+ * The conversation's pill once Accept was refused for good, in the card's words: from the row
+ * (`accept_refused`, with its kind) or, before the board rereads, Accept's own answer (its reason).
+ */
+export function acceptRefusedPill(refused) {
+  if (!refused) return null
+  const stale = refused.kind ? refused.kind === 'stale' : /answered a newer message after this/.test(String(refused.reason ?? ''))
+  return { label: stale ? ACCEPT_REFUSED.stale : ACCEPT_REFUSED.card, tone: ACCEPT_REFUSED.tone }
+}
+
 const parseTime = iso => {
   const time = typeof iso === 'string' ? Date.parse(iso) : NaN
   return Number.isNaN(time) ? null : new Date(time)
@@ -70,6 +83,18 @@ export function recoveryView(recovery, { now = new Date(), canRepair = true } = 
     runId: recovery.run_id ?? null,
     line: lineFor(recovery, { nextCheck, due, occupied, canRepair })
   }
+}
+
+/**
+ * The recovery footer's own buttons, in order, after the board's Stop: 'ask', 'retry', 'billing'
+ * or 'repair'. ask: the task shows a partial result whose Hermes chat the dialog can open.
+ * Needs a check never offers Retry, since Hermes may have changed something before it stopped:
+ * Ask for changes sits beside Stop until the run is cleared, then goes before Retry.
+ */
+export function recoveryButtons(rec, { ask = false } = {}) {
+  if (!rec) return []
+  const own = rec.control ? [rec.control] : []
+  return ask && (rec.action === 'reconcile' || rec.control === 'retry') ? ['ask', ...own] : own
 }
 
 function lineFor(recovery, { nextCheck, due, occupied, canRepair }) {
@@ -148,5 +173,15 @@ export function retryOutcome(response, sourceId) {
   }
   if (response.status === 'inactive') return { kind: 'refused', message: 'Turn on agent pickup first.' }
   if (response.status === 'setup_required') return { kind: 'problem', message: "This Hermes isn't set up for agent work." }
+  return { kind: 'problem', message: "Hermes couldn't retry this. Try again." }
+}
+
+/** Retry for a repeating reminder's occurrence (POST /recurring/actions retry): started on `ok`,
+ *  otherwise why not, in the same words as a one-off's. */
+export function occurrenceRetryOutcome(response) {
+  if (!response || typeof response !== 'object') return { kind: 'problem', message: "Couldn't reach Hermes. Try again." }
+  if (response.status === 'ok') return { kind: 'started' }
+  if (response.status === 'attention') return { kind: 'refused', message: "Hermes couldn't retry this task." }
+  if (response.status === 'inactive') return { kind: 'refused', message: 'Turn on agent pickup first.' }
   return { kind: 'problem', message: "Hermes couldn't retry this. Try again." }
 }

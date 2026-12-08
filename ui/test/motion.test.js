@@ -10,8 +10,12 @@ function fakeCard(id) {
   const el = {
     dataset: { cardId: id, rkCard: '' },
     focused: 0,
+    blurs: [],
+    addEventListener: (type, listener) => type === 'blur' && el.blurs.push(listener),
     contains: node => node === el,
     focus() {
+      const was = globalThis.document.activeElement
+      if (was && was !== el) for (const listener of was.blurs.splice(0)) listener()
       el.focused += 1
       globalThis.document.activeElement = el
     },
@@ -66,4 +70,55 @@ test('keepFocus: a card that did not have focus does not take it', () => {
   motion.flush()
   assert.equal(after.focused, 0)
   assert.equal(globalThis.document.activeElement, other)
+})
+
+test('keepFocus: a card that handed focus to its folded column\'s rail takes it back when it returns', () => {
+  const motion = createMotion()
+  const card = fakeCard('a')
+  cards.set('a', card)
+  card.focus()
+  // Option+Right into a folded Done: the card has no tile, so its rail takes focus.
+  const rail = fakeCard('rail')
+  motion.focus('a')
+  cards.delete('a')
+  motion.flush(id => (id === 'a' ? rail : null))
+  assert.equal(globalThis.document.activeElement, rail)
+  // The save rolls back: the card comes home and focus follows it off the rail.
+  motion.keepFocus('a')
+  const back = fakeCard('a')
+  cards.set('a', back)
+  motion.flush(() => rail)
+  assert.equal(globalThis.document.activeElement, back)
+})
+
+test('keepFocus: the rail keeps focus when another card returns', () => {
+  const motion = createMotion()
+  const rail = fakeCard('rail')
+  cards.set('a', fakeCard('a'))
+  motion.focus('a')
+  cards.delete('a')
+  motion.flush(() => rail)
+  motion.keepFocus('b')
+  const b = fakeCard('b')
+  cards.set('b', b)
+  motion.flush(() => rail)
+  assert.equal(b.focused, 0)
+  assert.equal(globalThis.document.activeElement, rail)
+})
+
+test('keepFocus: a rail the user Tabbed away from and back to keeps focus when the card returns', () => {
+  const motion = createMotion()
+  const rail = fakeCard('rail')
+  cards.set('a', fakeCard('a'))
+  motion.focus('a')
+  cards.delete('a')
+  motion.flush(() => rail)
+  fakeCard('elsewhere').focus()
+  rail.focus()
+  motion.keepFocus('a')
+  const back = fakeCard('a')
+  cards.set('a', back)
+  motion.flush(() => rail)
+  assert.equal(back.focused, 0)
+  assert.equal(globalThis.document.activeElement, rail)
 })

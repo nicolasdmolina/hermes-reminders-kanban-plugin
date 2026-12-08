@@ -31,9 +31,12 @@
 .rk-view-trigger,
 .rk-view-action,
 .rk-lists-trigger,
+.rk-list-toggle,
+.rk-layout-switch,
 .rk-header [data-rk-new],
 .rk-notice-actions > button,
-.rk-card-actions > button {
+.rk-card-actions > button,
+.rk-agent-actions > button[data-variant='secondary'] {
   --rk-ink-lo: 0;
   --rk-ink-hi: 0.43;
   --rk-ink-c: 0.3;
@@ -43,9 +46,12 @@
 :root.dark .rk-view-trigger,
 :root.dark .rk-view-action,
 :root.dark .rk-lists-trigger,
+:root.dark .rk-list-toggle,
+:root.dark .rk-layout-switch,
 :root.dark .rk-header [data-rk-new],
 :root.dark .rk-notice-actions > button,
-:root.dark .rk-card-actions > button {
+:root.dark .rk-card-actions > button,
+:root.dark .rk-agent-actions > button[data-variant='secondary'] {
   --rk-ink-lo: 0.84;
   --rk-ink-hi: 1;
   --rk-ink-c: 0.09;
@@ -53,7 +59,11 @@
   --rk-mark-hi: 1;
 }
 .rk-card,
-.rk-column-count {
+.rk-rail,
+.rk-column-count,
+.rk-snooze-clock,
+.rk-snoozed-toggle,
+.rk-snoozed-row {
   --rk-ink-lo: 0;
   --rk-ink-hi: 0.43;
   --rk-ink-c: 0.3;
@@ -61,7 +71,11 @@
   --rk-mark-hi: 0.5;
 }
 :root.dark .rk-card,
-:root.dark .rk-column-count {
+:root.dark .rk-rail,
+:root.dark .rk-column-count,
+:root.dark .rk-snooze-clock,
+:root.dark .rk-snoozed-toggle,
+:root.dark .rk-snoozed-row {
   --rk-ink-lo: 0.84;
   --rk-ink-hi: 1;
   --rk-ink-c: 0.09;
@@ -71,27 +85,81 @@
 /* A focused light tile is one surface step deeper (--ui-bg-secondary), so its marks cap a little
    lower. Measured 2026-11-06 (ticket 13): the task-link mark on a focused tile in Solarized light
    was 2.91:1 at the tile bound. */
-:root:not(.dark) .rk-card:focus-visible {
+:root:not(.dark) .rk-card:focus-visible,
+:root:not(.dark) .rk-row:focus-visible {
   --rk-mark-hi: 0.45;
 }
+/* The folded Done rail's count pill also sits on the rail's hover or focus fill, so its light ink
+   caps lower. Measured 2026-12-02 (ticket 156) on a focused rail in Solarized light at the tile
+   bound: 4.49:1. */
+:root:not(.dark) .rk-rail .rk-column-count,
+:root:not(.dark) .rk-list-head .rk-column-count {
+  --rk-ink-hi: 0.41;
+}
+/* A list row and a list section header (ticket 166) sit on the page and take a tile's fill under
+   hover and keyboard focus, so their inks keep the tile bounds, which hold on the page too. A list
+   header's count pill sits on that fill like the rail's. */
+.rk-row,
+.rk-list-head {
+  --rk-ink-lo: 0;
+  --rk-ink-hi: 0.43;
+  --rk-ink-c: 0.3;
+  --rk-mark-lo: 0;
+  --rk-mark-hi: 0.5;
+}
+:root.dark .rk-row,
+:root.dark .rk-list-head {
+  --rk-ink-lo: 0.84;
+  --rk-ink-hi: 1;
+  --rk-ink-c: 0.09;
+  --rk-mark-lo: 0.72;
+  --rk-mark-hi: 1;
+}
+/* A card the spotlight dims (ticket 170) drops its tile and pill fills and sits on the page, so its
+   text takes the page's ink bounds and can recede as far as page text may. Marks keep the tile
+   bounds: the owner and done chips keep their fills. Hover and focus bring the tile back. A dimmed
+   list row does the same. */
+:root:not(.dark) .rk-card[data-dimmed]:not(:hover, :focus-visible),
+:root:not(.dark) .rk-row[data-dimmed]:not(:hover, :focus-visible) {
+  --rk-ink-hi: 0.5;
+}
+:root.dark .rk-card[data-dimmed]:not(:hover, :focus-visible),
+:root.dark .rk-row[data-dimmed]:not(:hover, :focus-visible) {
+  --rk-ink-lo: 0.74;
+  --rk-ink-c: 0.12;
+}
+/* A snoozed card's row (ticket 164) dims the same way. */
+:root:not(.dark) .rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {
+  --rk-ink-hi: 0.5;
+}
+:root.dark .rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {
+  --rk-ink-lo: 0.74;
+  --rk-ink-c: 0.12;
+}
 
-/* The need-you chip and its menu rows (ticket 34) paint a fill under their text: a hovered chip
-   and a highlighted row sit a step deeper than the page or menu, so light inks take the tile cap.
+/* The need-you chip and its menu rows (ticket 34), and the snooze menu's rows (ticket 164), paint a
+   fill under their text: a hovered chip and a highlighted row sit a step deeper than the page or
+   menu, so light inks take the tile cap.
    Measured 2026-11-09 in Everforest light at the page cap: the hovered chip 4.16:1, the row title
    4.31:1. Dark ones already clear the page floor. */
 :root:not(.dark) .rk-attn-chip,
-:root:not(.dark) .rk-attn-item {
+:root:not(.dark) .rk-attn-item,
+:root:not(.dark) .rk-snooze-item {
   --rk-ink-hi: 0.43;
   --rk-mark-hi: 0.5;
 }
 
 /* Task conversation surfaces (ticket 08): pills, message bubbles and the composer sit a step off
    the dialog like a tile, so their inks take the tile bounds (light and dark, on Desktop and on
-   the browser page). */
+   the browser page). The conversation's notices (a lost connection, a failed Accept, Open in
+   Hermes) sit on the attention fill: measured 2026-11-28 (real agent chats 05) in Everforest light
+   at the page cap, 4.37:1. */
 .rk-pill,
 .rk-meta-pill,
 .rk-user-bubble,
-.rk-composer {
+.rk-composer,
+.rk-tl-notice,
+.rk-file-tile {
   --rk-ink-lo: 0;
   --rk-ink-hi: 0.43;
   --rk-ink-c: 0.3;
@@ -102,10 +170,31 @@
 :root.dark .rk-meta-pill,
 :root.dark .rk-user-bubble,
 :root.dark .rk-composer,
+:root.dark .rk-tl-notice,
+:root.dark .rk-file-tile,
 .rk-dash[data-mode='dark'] .rk-pill,
 .rk-dash[data-mode='dark'] .rk-meta-pill,
 .rk-dash[data-mode='dark'] .rk-user-bubble,
-.rk-dash[data-mode='dark'] .rk-composer {
+.rk-dash[data-mode='dark'] .rk-composer,
+.rk-dash[data-mode='dark'] .rk-tl-notice,
+.rk-dash[data-mode='dark'] .rk-file-tile {
+  --rk-ink-lo: 0.84;
+  --rk-ink-hi: 1;
+  --rk-ink-c: 0.09;
+  --rk-mark-lo: 0.72;
+  --rk-mark-hi: 1;
+}
+/* Quick replies (#171) sit on the composer's surface, and their rows paint hover and picked fills
+   under their text: the composer's bounds. */
+.rk-quick {
+  --rk-ink-lo: 0;
+  --rk-ink-hi: 0.43;
+  --rk-ink-c: 0.3;
+  --rk-mark-lo: 0;
+  --rk-mark-hi: 0.5;
+}
+:root.dark .rk-quick,
+.rk-dash[data-mode='dark'] .rk-quick {
   --rk-ink-lo: 0.84;
   --rk-ink-hi: 1;
   --rk-ink-c: 0.09;
@@ -137,20 +226,33 @@
    text joins this list and the bounds above. */
 :root,
 .rk-card,
+.rk-rail,
 .rk-column-count,
+.rk-row,
+.rk-list-head,
+.rk-tl-notice,
 .rk-attn-chip,
 .rk-attn-item,
+.rk-snooze-item,
+.rk-snooze-clock,
+.rk-snoozed-toggle,
+.rk-snoozed-row,
 .rk-dash,
 .rk-pill,
 .rk-meta-pill,
 .rk-user-bubble,
 .rk-composer,
+.rk-quick,
+.rk-file-tile,
 .rk-view-trigger,
 .rk-view-action,
 .rk-lists-trigger,
+.rk-list-toggle,
+.rk-layout-switch,
 .rk-header [data-rk-new],
 .rk-notice-actions > button,
-.rk-card-actions > button {
+.rk-card-actions > button,
+.rk-agent-actions > button[data-variant='secondary'] {
   /* Status hues keep the native Kanban's meaning (Ready blue, running green, attention amber),
      bent toward the theme accent the way Hermes bends --ui-success. Mixing in oklch keeps the
      hue when the accent is achromatic (Mono) and settles it into the palette otherwise. */
@@ -172,11 +274,26 @@
   --rk-accent-mark: oklch(from var(--dt-primary) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
   --rk-done-mark: oklch(from var(--rk-done-tint) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
 
+  /* List colors (ticket 169): the dot beside a list's name, the host palette color nearest the
+     Apple list's own (theme/list-color.js picks the token). A list keeps its color across
+     themes, so no accent bend. Gray, missing and unreadable colors take the neutral dot. */
+  --rk-list-red: oklch(from var(--ui-red) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-orange: oklch(from var(--ui-orange) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-yellow: oklch(from var(--ui-yellow) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-green: oklch(from var(--ui-green) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-cyan: oklch(from var(--ui-cyan) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-blue: oklch(from var(--ui-blue) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-purple: oklch(from var(--ui-purple) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+  --rk-list-neutral: oklch(from color-mix(in srgb, var(--ui-base) 54%, var(--ui-surface-background)) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);
+
   /* Status text. */
   --rk-agent-text: oklch(from var(--rk-hue-agent) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);
   --rk-running-text: oklch(from var(--rk-hue-running) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);
   --rk-danger-text: oklch(from var(--rk-hue-danger) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);
   --rk-done-text: oklch(from color-mix(in srgb, var(--rk-done-tint) 55%, var(--foreground)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);
+  /* Accent text: links such as Show all. The host link paints the raw accent, which falls under
+     4.5:1 on light pages in several presets (Cyberpunk's green, Slate's blue, Mono's gray). */
+  --rk-accent-text: oklch(from var(--dt-primary) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);
 
   /* Neutral text: the host ladder (--ui-text-primary/-secondary/-tertiary/-quaternary are the
      base at 94/74/54/36% alpha), composited over the page so it can be measured, then bounded

@@ -117,7 +117,7 @@ function TaskLinkPage() {
   )
 
   const mode = usePageMode()
-  const heading = <h1 className="rk-task-title" dir="auto">{title ? splitTitle(title).text : 'Task'}</h1>
+  const heading = <h1 className="rk-task-title" data-long={(title ? splitTitle(title).text : '').length > 90 || undefined} dir="auto">{title ? splitTitle(title).text : 'Task'}</h1>
 
   return (
     <div className="rk-dash" data-mode={mode}>
@@ -127,6 +127,7 @@ function TaskLinkPage() {
             api={api}
             dest={dest}
             key={`${dest.owner}/${dest.link}/${dest.profile}`}
+            hostState={row?.state ?? null}
             occurrenceRows={feed.occurrences}
             onOccurrence={onOccurrence}
             onSignIn={signIn}

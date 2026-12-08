@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from reminders_kanban.api.delegation import Service, run
 from reminders_kanban.execution import UnsupportedControl
-from reminders_kanban.execution.recovery import Recovery
+from reminders_kanban.execution.recovery import Recovery, retry_result
 from reminders_kanban.reminders import helper
 
 router = APIRouter()
@@ -30,17 +30,25 @@ def retry(owner, source_id, run_id):
         row = next((r for r in rows if not r.get("storage_key")), rows[-1] if rows else None)
         if row is None:
             raise ValueError("not delegated")
+        if refusal := owner.pickup_refusal(db, row["expected"]):
+            return refusal
         with owner.admission.serialized() as conn:
             row = owner._observe(db, row, conn)
-            recovery = Recovery(owner.control_factory(conn, owner.admission.kb))
-            if (
+            if (row.get("accept_refused") or {}).get("run_id") == run_id:
+                if not retry_result(owner, db, row, conn, run_id):
+                    return dict(status="attention", task=row)
+                recovery = None
+            else:
+                recovery = Recovery(owner.control_factory(conn, owner.admission.kb))
+            if recovery is not None and (
                 row.get("guard", {}).get("status") != "active"
                 or row.get("recovery", {}).get("cause") != "ordinary"
                 or not recovery.permit(row, deliberate=True, run_id=run_id)
             ):
                 return dict(status="attention", task=row)
-            owner._save(db, row)
-            recovery.control.resume(row["task_id"])
+            if recovery is not None:
+                owner._save(db, row)
+                recovery.control.resume(row["task_id"])
         owner.admission.ready(row["task_id"], resources=row["resources"])
         return owner._tick(db)
 

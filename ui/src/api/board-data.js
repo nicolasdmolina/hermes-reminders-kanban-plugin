@@ -57,6 +57,8 @@ export function useBoardData() {
     previewError: failure(preview),
     previewPending: preview.isFetching,
     previewUpdatedAt: preview.dataUpdatedAt,
+    // When the board last got an answer, read or failure (0 while a read runs).
+    answeredAt: preview.isFetching ? 0 : preview.isError ? preview.errorUpdatedAt : preview.dataUpdatedAt,
     refresh: () => {
       if (setup.isError) void setup.refetch()
       return preview.refetch()

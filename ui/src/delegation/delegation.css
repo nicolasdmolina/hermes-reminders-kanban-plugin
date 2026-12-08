@@ -22,6 +22,9 @@
 .rk-pickup-dot[data-phase='unavailable'] {
   background: var(--rk-danger-text);
 }
+.rk-pickup-dot[data-phase='waiting'] {
+  background: var(--rk-attention);
+}
 .rk-pickup-count {
   color: var(--rk-text-tertiary);
   font-variant-numeric: tabular-nums;
@@ -29,7 +32,8 @@
 
 /* Popover body (the host popover paints the surface). */
 .rk-pickup-pop {
-  width: 16rem;
+  width: 19rem;
+  max-width: calc(100vw - 1rem);
   padding: 0.75rem;
 }
 .rk-pickup {
@@ -76,9 +80,149 @@
 .rk-pickup-facts dd {
   display: inline-flex;
   align-items: center;
+  gap: 0.375rem;
   margin: 0;
   color: var(--rk-text-primary);
   font-variant-numeric: tabular-nums;
+}
+.rk-pickup-group {
+  margin: 0.25rem 0 -0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--rk-text-tertiary);
+}
+
+.rk-pickup-facts dt {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.rk-pickup-facts dd {
+  /* The value cell fills what the label leaves (a definite width), so a chooser measures against
+     the real free space and ellipsizes only when its text truly does not fit. */
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
+}
+.rk-setting-trigger {
+  /* Up to the whole value cell, padding and chevron included; it hangs 0.375rem into the row's
+     right edge so its text lines up with the other values. */
+  box-sizing: border-box;
+  max-width: calc(100% + 0.375rem);
+  min-width: 0;
+  gap: 0.25rem;
+  margin-right: -0.375rem;
+  color: var(--rk-text-primary);
+  font-weight: 400;
+}
+.rk-setting-trigger[data-warn] {
+  color: var(--rk-danger-text);
+}
+.rk-setting-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-setting-muted {
+  color: var(--rk-text-tertiary);
+}
+.rk-setting-chevron {
+  flex-shrink: 0;
+  color: var(--rk-text-tertiary);
+}
+/* A switch on its way: a status, not a control. Readable ink, wraps to a second line for a long
+   Mac name, spinner on the first line. */
+.rk-setting-progress {
+  display: inline-flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.3125rem;
+  color: var(--rk-text-secondary);
+  text-align: right;
+  line-height: 1rem;
+}
+.rk-setting-progress > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rk-setting-progress > :first-child {
+  flex-shrink: 0;
+  margin-top: 0.1875rem;
+}
+.rk-setting-pending {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.3125rem;
+  color: var(--rk-text-tertiary);
+}
+.rk-setting-pending > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-setting-warn {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 0.25rem;
+  color: var(--rk-danger-text);
+  outline: none;
+}
+.rk-setting-warn[data-tone='attention'] {
+  color: var(--rk-attention);
+}
+.rk-setting-warn:focus-visible {
+  outline: 2px solid var(--dt-ring);
+  outline-offset: 1px;
+}
+.rk-setting-reset {
+  flex-shrink: 0;
+  margin-right: -0.375rem;
+  color: var(--rk-text-tertiary);
+}
+.rk-setting-menu {
+  min-width: 11rem;
+  max-width: 16rem;
+}
+.rk-model-menu {
+  width: 18rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0;
+}
+.rk-setting-list {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-check {
+  display: inline-grid;
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  place-items: center;
+  color: transparent;
+}
+.rk-check[data-on] {
+  color: var(--rk-text-primary);
+}
+.rk-setting-note {
+  margin-left: auto;
+  padding-left: 0.75rem;
+  font-size: 0.6875rem;
+  color: var(--rk-text-tertiary);
+  white-space: nowrap;
+}
+.rk-check-box {
+  pointer-events: none;
+}
+
+.rk-pickup-notice {
+  margin: 0;
+  color: var(--rk-text-secondary);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 .rk-pickup-problem {
   margin: 0;
@@ -86,15 +230,12 @@
   line-height: 1.125rem;
   color: var(--rk-danger-text);
 }
-.rk-pickup-foot {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.5rem;
-}
 
 /* Agent pickup switch (the host Switch). While it waits for task links, the wrapper carries the
    reason's Tip and focus, because a disabled switch gets neither. */
+.rk-switch-hold[data-busy] {
+  cursor: progress;
+}
 .rk-switch-hold {
   display: inline-flex;
   border-radius: 999px;
@@ -171,6 +312,11 @@
   gap: 0.375rem 0.5rem;
   margin-left: auto;
 }
+/* The host's secondary ink sits just under 4.5:1 on its own fill in Everforest light and
+   Solarized dark (ticket 173: Stop and Ask for changes), so it takes the plugin's bounded ink. */
+.rk-agent-actions > button[data-variant='secondary'] {
+  color: var(--rk-text-primary);
+}
 .rk-agent-why {
   font-size: 0.75rem;
   color: var(--rk-text-tertiary);
@@ -199,4 +345,17 @@
   flex-shrink: 0;
   border-radius: 0.125rem;
   background: currentColor;
+}
+
+/* A new status eases in (AgentStatus is keyed on its words), like the dialog's pill. */
+@media (prefers-reduced-motion: no-preference) {
+  .rk-agent-state {
+    animation: rk-agent-state-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes rk-agent-state-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
 }

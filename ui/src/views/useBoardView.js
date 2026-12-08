@@ -14,7 +14,7 @@ import { arrangeBoard, DEFAULT_VIEW, filteredEmpty, isCustomized, normalizeLists
 // view. There is no saved-view management (spec, "View controls and sorting").
 const remembered = new Map()
 
-export function useBoardView({ scope, envelope, cards, updatedAt }) {
+export function useBoardView({ scope, envelope, cards, updatedAt, complete = true }) {
   const key = scope.join('\u0000')
   const integrated = envelope?.setup?.selected_list_ids ?? []
   const [stored, setStored] = useState(() => remembered.get(key) ?? DEFAULT_VIEW)
@@ -54,7 +54,7 @@ export function useBoardView({ scope, envelope, cards, updatedAt }) {
     setView,
     arranged,
     customized: isCustomized(view),
-    empty: filteredEmpty(view, arranged, cards),
+    empty: filteredEmpty(view, arranged, cards, complete),
     lists: integrated.map((id, index) => ({ id, title: names[index] })),
     failed: query.isError && query.error?.name !== 'SupersededError',
     pending: query.isFetching,

@@ -1,0 +1,44 @@
+/* Removable filters (ticket 161). A row under the header, present only while something is
+   filtered. Chips are the host Badge's outline shape (a hairline, the app radius, no fill), so
+   their text sits on the page surface and keeps the page's ink bounds. */
+.rk-filter-chips {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin: -0.125rem 1rem 0.5rem;
+}
+.rk-filter-chip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 16rem;
+  align-items: center;
+  gap: 0.125rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.25rem;
+  padding: 0 0.0625rem 0 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  color: var(--rk-text-primary);
+}
+.rk-filter-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-filter-chip > button {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 0.1875rem;
+}
+/* The host ghost button's translucent ink falls near 2:1 in some themes (see views.css). */
+.rk-filter-chip > button,
+.rk-filter-clear {
+  color: var(--rk-text-secondary);
+}
+.rk-filter-chip > button:hover,
+.rk-filter-clear:hover {
+  color: var(--rk-text-primary);
+}

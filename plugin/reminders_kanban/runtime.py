@@ -110,6 +110,18 @@ def register(ctx):
     from reminders_kanban.execution import tools
 
     tools.register(ctx)  # Runs already started hand back even with unattended passes off.
+    if callable(getattr(ctx, "register_rpc", None)):
+        def handler(method):
+            def invoke(params, *, session_id=None, **_):
+                from reminders_kanban.api.pickup import rpc
+
+                return rpc(get_hermes_home().resolve(), method, params, session_id=session_id)
+            return invoke
+
+        from reminders_kanban.workflow.pickup_settings import FIELDS
+
+        for method in ("status", "switch", "power", *FIELDS):
+            ctx.register_rpc("pickup." + method, handler(method))
     if not permitted(load_config_readonly()):
         return
     # A scheduled run's own process and Kanban workers load plugins too; they keep no timer.

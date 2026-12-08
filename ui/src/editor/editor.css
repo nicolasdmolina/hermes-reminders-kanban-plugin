@@ -77,8 +77,9 @@
 .rk-form-title::placeholder {
   color: var(--rk-text-quaternary);
 }
+/* Focus is a light wash, not a filled bar, so the title still reads as the dialog's heading. */
 .rk-form-title:focus-visible {
-  background: var(--ui-control-hover-background, var(--ui-bg-quinary));
+  background: color-mix(in srgb, var(--ui-control-hover-background, var(--ui-bg-quinary)) 45%, transparent);
 }
 .rk-form-title:disabled {
   cursor: default;

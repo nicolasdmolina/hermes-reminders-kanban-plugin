@@ -4,6 +4,7 @@ import json
 
 from reminders_kanban.claims import strip_claims
 from reminders_kanban.execution import UnsupportedControl
+from reminders_kanban.execution.stop import AUTOMATIC
 from reminders_kanban.reminders import helper
 from reminders_kanban.store import CompletionStore
 from reminders_kanban.workflow.reconciliation import IDENTITY_ERRORS
@@ -114,21 +115,22 @@ class SourceGuard:
         # Persist the veto before touching the host. A crash retries only termination.
         self._save(db, state)
         if state["status"] != "active":
-            observation = self.control.observe(state["task_id"])
             parked = "stopped" if state["status"] in {"stopped", "deleted"} else "paused"
-            if not state["worker_stop_verified"] or observation["state"] != parked:
+            if self.control.observe(state["task_id"])["state"] != parked:
                 state.update(worker_stop_verified=False, reconciliation="required", evidence=None)
                 self._save(db, state)
-                action = self.control.stop if parked == "stopped" else self.control.pause
-                for _ in range(2):
-                    try:
-                        result = action(state["task_id"])
-                        state["worker_stop_verified"] = result["worker_stop_verified"]
-                        break
-                    except UnsupportedControl:
-                        # A worker may enter review between observation and schedule.
-                        # Retain the durable veto even if another observation is needed.
-                        continue
+            # The board's own stop: the owner sends it once per run; every later look (a tick,
+            # another edit, a restart) only re-reads its verdict.
+            action = self.control.stop if parked == "stopped" else self.control.pause
+            for _ in range(2):
+                try:
+                    result = action(state["task_id"], origin=AUTOMATIC)
+                    state["worker_stop_verified"] = result["worker_stop_verified"]
+                    break
+                except UnsupportedControl:
+                    # A worker may enter review between observation and schedule.
+                    # Retain the durable veto even if another observation is needed.
+                    continue
             return self._save(db, state)
         return state
 

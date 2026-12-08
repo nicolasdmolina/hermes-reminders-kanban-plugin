@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { setTitleLabels, dueInfo, groupCards, importedReady, priorityLabel, repeatSummary, selectedListNames, splitTitle } from '../src/lib/cards.js'
+import { setTitleLabels, dueInfo, groupCards, importedReady, priorityLabel, repeatSummary, selectedListNames, selectedLists, splitTitle, withListDots } from '../src/lib/cards.js'
 
 const COLUMNS = ['To do', 'Ready for Agent', 'In progress', 'Needs you', 'Done']
 
@@ -109,4 +109,36 @@ test('a timed reminder keeps its own hour on the days the clocks change', () => 
   // Before the change on the same day.
   assert.equal(at(3, 8, 1), '2026-03-08T09:00:00.000Z')
   assert.equal(at(11, 1, 0), '2026-11-01T07:00:00.000Z')
+})
+
+test("each card carries its list's dot token; an unknown list gets the neutral one", () => {
+  const lists = [
+    { id: 'work', title: 'Work', color: '#FF9500' },
+    { id: 'errands', title: 'Errands', color: null }
+  ]
+  const cards = [
+    { id: '1', source: { calendarId: 'work' } },
+    { id: '2', source: { calendarId: 'errands' } },
+    { id: '3', source: { calendarId: 'gone' } }
+  ]
+  assert.deepEqual(withListDots(cards, lists).map(card => card.listDot), ['--rk-list-orange', '--rk-list-neutral', '--rk-list-neutral'])
+  assert.equal(cards[0].listDot, undefined, 'the input cards are not changed')
+  assert.deepEqual(withListDots(cards, undefined).map(card => card.listDot), ['--rk-list-neutral', '--rk-list-neutral', '--rk-list-neutral'])
+})
+
+test('the selected lists come in selection order with their names and dots', () => {
+  const envelope = {
+    setup: { selected_list_ids: ['home', 'work', 'gone'] },
+    lists: [
+      { id: 'work', title: 'Work', color: '#FF9500' },
+      { id: 'home', title: 'Home', color: null }
+    ],
+    cards: []
+  }
+  assert.deepEqual(selectedLists(envelope), [
+    { id: 'home', title: 'Home', dot: '--rk-list-neutral' },
+    { id: 'work', title: 'Work', dot: '--rk-list-orange' },
+    { id: 'gone', title: 'Unavailable list', dot: '--rk-list-neutral' }
+  ])
+  assert.deepEqual(selectedLists(undefined), [])
 })

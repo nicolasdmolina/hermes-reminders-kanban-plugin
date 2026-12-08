@@ -10,6 +10,9 @@ export class SupersededError extends Error {
   }
 }
 
+/** The deadline every backend request gets (api/client.js). */
+export const REQUEST_TIMEOUT_MS = 90_000
+
 /** Maps a failed ctx.rest call to a recovery kind.
  *  The host reports HTTP failures as "<status>: <body>" messages. */
 export function classifyError(error) {
@@ -19,8 +22,12 @@ export function classifyError(error) {
   if (status === 401 || status === 403) return { kind: 'auth', status }
   if (status === 404 || /got HTML|endpoint is likely missing/i.test(message)) return { kind: 'backend_missing', status }
   if (status === 422) return { kind: 'bad_request', status }
-  // Transport failures, timeouts and 5xx all mean the owning host is not answering.
-  return { kind: 'unavailable_host', status }
+  // Transport failures, timeouts and 5xx all mean the owning host is not answering. Only this
+  // request's own deadline (Desktop's "Timed out connecting to Hermes backend after 90000ms")
+  // means it was sent and the answer is late. A startup timeout, a 504 passed through IPC or a
+  // refused connection says something else.
+  const timedOut = !status && message.includes(`Timed out connecting to Hermes backend after ${REQUEST_TIMEOUT_MS}ms`) && !/\b\d{3}: /.test(message)
+  return timedOut ? { kind: 'unavailable_host', status, timedOut } : { kind: 'unavailable_host', status }
 }
 
 const hasCards = envelope => Boolean(envelope?.cards?.length) || Boolean(envelope?.observed_at)

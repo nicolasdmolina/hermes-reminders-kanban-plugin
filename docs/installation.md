@@ -6,7 +6,7 @@ This preview includes the source and a built plugin package. Fresh-account signi
 
 Use macOS 14 or later with Hermes Desktop and Xcode command-line tools. Run `xcode-select --install` if `swiftc` is unavailable. Use Hermes 0.23.1 or later. The plugin declares that minimum, and Hermes refuses to load it on older versions.
 
-Delegation needs a running Hermes gateway for the profile and uses Hermes' scheduled jobs. Each delegated run is one job named `Reminders: <task>`, removed when the run ends. It runs on the profile's main model under `approvals.cron_mode` (default: approval-gated commands are refused). No Hermes configuration change is needed.
+Delegation needs a running Hermes gateway for the profile. Each delegated task is one ordinary Hermes chat, titled after the reminder, that shows in Hermes' Recents; replies, change requests and retries continue that chat. New chats use your pickup model and reasoning settings, or the profile defaults. Turns run under `approvals.single_query_mode` (default: approval-gated commands are refused, as for scheduled jobs). With approvals enabled, the board pauses delegation if one-off turns may run flagged commands and scheduled jobs may not. Set `approvals.single_query_mode` to `deny` in that profile and retry.
 
 The release repository contains source at its root and the built package under `plugin/`. Hermes must load the package directory containing `plugin.yaml`, `desktop/plugin.js`, and `dashboard/plugin_api.py`. Do not install the development root, which contains a `pyproject.toml` for source tests.
 
@@ -17,9 +17,14 @@ hermes plugins install reminders-kanban --enable
 hermes plugins doctor reminders-kanban
 ```
 
-To install from a local clone, follow the [clean-checkout instructions](../README.md#install-on-your-mac). They check out the beta.4 commit reviewed for the catalog and install its built `plugin/` directory.
+To install a specific GitHub release instead, copy the exact command from its release notes. It pins a full commit SHA and selects the package subdirectory. The command has this form:
 
-Enable Reminders Kanban in **Capabilities > Plugins** in Hermes Desktop. Rescan if the Desktop bundle has not appeared.
+```sh
+hermes plugins install 'nicolasdmolina/hermes-reminders-kanban-plugin#plugin' --ref <full-release-commit-sha> --enable --yes-deps
+hermes plugins doctor reminders-kanban
+```
+
+Replace `<full-release-commit-sha>` with the published release's full 40-character commit SHA. Enable the Desktop half in **Capabilities > Plugins**. Rescan if the Desktop bundle has not appeared.
 
 ## Allow the native helper
 
@@ -35,7 +40,7 @@ The first setup on a clean account and permission persistence after a helper reb
 
 ## Keep background work under your control
 
-Keep the owning Hermes gateway running for background work. Closing the board does not stop the gateway. Work runs through Hermes' own scheduled jobs; the plugin launches no other agent process. If Hermes restarts during a run, the run is left alone for up to two hours, then marked failed; it is never started again by itself.
+Keep the owning Hermes gateway running for background work. Closing the board does not stop the gateway. Work runs as turns in each task's Hermes chat, on that gateway; the plugin launches no other agent. If Hermes restarts during a run, the run is marked failed once its chat is idle (left alone for up to two hours while Hermes still runs it); it is never started again by itself.
 
 Pickup activation is separate from plugin enablement. Turning pickup off stops new automatic starts. It retains existing task state so that you can review, answer, or stop work already created.
 
@@ -45,7 +50,7 @@ To stop background passes entirely, disable the plugin. Administrators can also 
 
 Local task review works without a public address. For links that open from another device, configure an authenticated HTTPS address for the Hermes dashboard and verify it from that device. The dashboard must serve the plugin page as well as the API.
 
-Setup can use an existing Tailscale installation to configure a private HTTPS Serve route after you apply that option. It can also save your own dashboard address. Beta.4 keeps the previous address for undo. The plugin does not configure public Internet routing or host a dashboard for you. Do not put passwords or access tokens into reminder URLs. Existing task links keep their original address, so review address changes before applying them.
+Setup can use an existing Tailscale installation to configure a private HTTPS Serve route after you apply that option. It can also save your own dashboard address. Configuration changes use the Hermes CLI to set only dashboard.public_url. Undo retains only the previous URL and preserves unrelated settings; the plugin does not create a configuration backup. Helper and setup commands receive a minimal environment, not inherited provider credentials. The plugin does not configure public Internet routing or host a dashboard for you. Do not put passwords or access tokens into reminder URLs. Existing task links keep their original address, so review address changes before applying them.
 
 ## Build your own package
 

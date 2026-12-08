@@ -1,0 +1,10 @@
+/* Sized like the column dots. The --rk-list-* tokens are marks, bounded in tokens.css for the
+   surface the dot sits on (a card, a pill). */
+.rk-list-dot {
+  display: inline-block;
+  width: 0.375rem;
+  height: 0.375rem;
+  margin-inline-end: 0.3125rem;
+  border-radius: 999px;
+  vertical-align: middle;
+}

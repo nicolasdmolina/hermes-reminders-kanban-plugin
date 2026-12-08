@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from reminders_kanban import agent_settings
 from reminders_kanban.reminders import helper
 from reminders_kanban.store.preview import PreviewStore
 
@@ -30,6 +31,11 @@ def profile_home() -> Path | None:
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selected_list_ids: list[Annotated[str, Field(min_length=1)]] = Field(max_length=100)
+
+
+def list_row(item):
+    # Saved observations and older helper builds have no color; they read as unknown.
+    return {**item, "color": item.get("color")}
 
 
 def card(snapshot, owner):
@@ -82,7 +88,7 @@ def envelope(state, owner, status, error=None, *, home=None):
             if state["selection_saved"]
             else "select_lists",
         },
-        "lists": state["lists"],
+        "lists": [list_row(item) for item in state["lists"]],
         "cards": state["cards"],
         "observed_at": state["observed_at"],
         "ready_count": sum(c["imported_ready"] and c["column"] != "Done" for c in state["cards"]),
@@ -167,7 +173,9 @@ def operate(home, refresh=False, selection=None):
                         "selection_saved": True,
                         "lists": lists,
                     }
-                    store.save(db, state)
+                    # "Same as board" makes this a pickup scope change too.
+                    with agent_settings.locked(home):
+                        store.save(db, state)
                 snapshots = helper.run("read_many", calendarIds=selected) if selected else []
                 state = {
                     **state,

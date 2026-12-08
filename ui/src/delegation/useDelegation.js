@@ -7,11 +7,13 @@ import { useEffect, useRef, useState } from 'react'
 
 import { isRouted, queryKey } from '../api/client.js'
 import { getDelegation, getLiveAttention, postDelegation, postStop } from '../api/delegation.js'
+import { slotRun } from '../lib/attention.js'
 import { readThroughActivation } from '../lib/reads.js'
 import { classifyError } from '../lib/state.js'
-import { actionOutcome, confirmOutcome, deactivationOutcome, keepsTicking, mergeRows, stopOutcome, withStop, runActivation } from '../lib/delegation-outcomes.js'
+import { actionOutcome, confirmOutcome, deactivationOutcome, keepsTicking, leftQueue, mergeRows, stopOutcome, withStop, runActivation } from '../lib/delegation-outcomes.js'
 import { takeOverRequest } from '../lib/elsewhere.js'
 import { onlyClaimChanged } from '../lib/task-link.js'
+import { noteRanAgain } from '../questions/feed.js'
 
 // The owner tick observes sources, runs maintenance and starts eligible work. One at a time,
 // while the board is visible and pickup is on, or off with work still out (it admits nothing new).
@@ -31,9 +33,20 @@ const statusKey = data => (data?.tasks ?? []).map(row => `${row.key}:${row.statu
 export function useDelegation(scope, boardReadAt = 0, { watching = false } = {}) {
   const client = useQueryClient()
   const key = queryKey(scope, 'delegation')
+  // A task that started (or stopped waiting) leaves the queue, but the live read, which wins,
+  // still says it waits: read it again before showing the new queue, so the card goes straight
+  // to In progress instead of reading "Queued" at the bottom of Ready for Agent (#200).
+  const liveFirst = async limits => {
+    if (!leftQueue(client.getQueryData(key)?.limits, limits)) return
+    await client.refetchQueries({ queryKey: queryKey(scope, 'attention-live'), exact: true }).catch(() => {})
+  }
   const query = useQuery({
     queryKey: key,
-    queryFn: () => readThroughActivation(() => getDelegation(scope), () => isRouted(scope)),
+    queryFn: async () => {
+      const answer = await readThroughActivation(() => getDelegation(scope), () => isRouted(scope))
+      if (answer?.status === 'ok') await liveFirst(answer.limits)
+      return answer
+    },
     enabled: () => isRouted(scope),
     // Each read launches the native helper; a busy helper or a slow first boot can fail one read.
     retry: 2,
@@ -104,14 +117,15 @@ export function useDelegation(scope, boardReadAt = 0, { watching = false } = {})
   // Merge a tick answer into the cached read (it has tasks and limits, not eligible or lists).
   // The tick answers with bare rows; GET adds each task's view (work_before_stop, stopped_at, ...).
   // Keep those by row key, and reread GET when a status changed so the views are current again.
-  const absorb = (answer, flip) => {
+  const absorb = async (answer, flip) => {
     if (answer && isRouted(scope)) setUnreachable(null)
     if (!answer || answer.status !== 'ok' || !isRouted(scope)) return
     // A tick answer means the owner reread every delegated reminder (ticket 25's reconnect waits on it).
     setTickedAt(Date.now())
+    await liveFirst(answer.limits)
     const before = statusKey(client.getQueryData(key))
     const enabled = flip === flips.current && typeof answer.pickup_enabled === 'boolean' ? { pickup_enabled: answer.pickup_enabled } : {}
-    client.setQueryData(key, current => (current ? { ...current, tasks: mergeRows(current.tasks, answer.tasks), limits: answer.limits, ...enabled } : current))
+    client.setQueryData(key, current => (current ? { ...current, tasks: mergeRows(current.tasks, answer.tasks), limits: answer.limits, blocked: answer.blocked ?? null, ...enabled } : current))
     if (statusKey(answer) !== before) void client.invalidateQueries({ queryKey: key, exact: true })
   }
 
@@ -125,7 +139,7 @@ export function useDelegation(scope, boardReadAt = 0, { watching = false } = {})
     const flip = flips.current
     const run = (async () => {
       try {
-        absorb(await postDelegation(scope, { action: 'tick' }), flip)
+        await absorb(await postDelegation(scope, { action: 'tick' }), flip)
       } catch (error) {
         // The next read or tick shows what happened; ticks are safe to repeat.
         noteFailure(error)
@@ -206,11 +220,11 @@ export function useDelegation(scope, boardReadAt = 0, { watching = false } = {})
   }
 
   /** Board maximum: a positive number, or null to inherit Hermes' limit. */
-  const setMaximum = async maximum => {
+  const setMaximum = async (maximum, ownership) => {
     try {
-      const answer = await postDelegation(scope, { action: 'maximum', maximum })
+      const answer = await postDelegation(scope, { action: 'maximum', maximum, ...(ownership && { ownership }) })
       if (answer?.status === 'ok' && isRouted(scope)) {
-        client.setQueryData(key, current => (current ? { ...current, limits: answer.limits } : answer))
+        client.setQueryData(key, current => (current ? { ...current, limits: answer.limits, blocked: answer.blocked ?? null } : answer))
         return { ok: true }
       }
       return { problem: actionOutcome(answer, 'maximum').message }
@@ -252,6 +266,7 @@ export function useDelegation(scope, boardReadAt = 0, { watching = false } = {})
         const fresh = await freshSource(card.source.id)
         if (onlyClaimChanged(card.source, fresh)) answer = await postDelegation(scope, { ...body, expected: fresh })
       }
+      if (action === 'ready' && answer?.status === 'ok') noteRanAgain(scope, row?.task_id, slotRun(answer.tasks, card.source.id))
       const outcome = actionOutcome(answer, action, card.source.id)
       await Promise.all([reread(), client.invalidateQueries({ queryKey: queryKey(scope, 'attention-live') })])
       // The other Mac claimed it since the board read it: show the card as that Mac's now.

@@ -2,8 +2,8 @@
 
 It keeps the few Kanban states, runs, comments and events the workflow reads, with the
 event kinds and run outcomes Hermes Kanban uses, so a task reads the same whichever owner
-recorded it. Agent work is started and stopped through ``runner.Cron`` (Hermes' public
-scheduled-job tool); results arrive through the plugin's own tools (``tools.py``).
+recorded it. Each task's work runs in one ordinary Hermes chat (``chat.py``), started and
+stopped by ``runner.Runner``; results arrive through the plugin's own tools (``tools.py``).
 """
 
 import fcntl
@@ -21,12 +21,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority INTEGER NOT NULL DEFAULT 0, created_at INTEGER, started_at INTEGER,
     completed_at INTEGER, workspace_kind TEXT NOT NULL DEFAULT 'scratch', workspace_path TEXT,
     result TEXT, idempotency_key TEXT UNIQUE, current_run_id INTEGER, block_kind TEXT,
-    max_retries INTEGER
+    max_retries INTEGER, session_id TEXT, conversation_id TEXT
 );
 CREATE TABLE IF NOT EXISTS task_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, profile TEXT,
     status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT,
-    summary TEXT, metadata TEXT, error TEXT, job_id TEXT, job_removed INTEGER NOT NULL DEFAULT 0
+    summary TEXT, metadata TEXT, error TEXT, job_id TEXT, job_removed INTEGER NOT NULL DEFAULT 0,
+    chat INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS task_comments (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, author TEXT NOT NULL,
@@ -37,6 +38,12 @@ CREATE TABLE IF NOT EXISTS task_events (
     kind TEXT NOT NULL, payload TEXT, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_runs_job ON task_runs(job_id);
+CREATE TABLE IF NOT EXISTS rk_admission (
+    task_id TEXT PRIMARY KEY, sequence INTEGER, resources TEXT, park_event INTEGER
+);
+CREATE TABLE IF NOT EXISTS rk_settings (key TEXT PRIMARY KEY, value INTEGER);
+CREATE TABLE IF NOT EXISTS rk_pending_chat (task_id TEXT PRIMARY KEY, request TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rk_reserved (task_id TEXT PRIMARY KEY, until REAL NOT NULL);
 """
 
 
@@ -58,6 +65,10 @@ class Task:
     current_run_id: int | None
     block_kind: str | None
     max_retries: int | None
+    # The task's Hermes chat: its stored session id (to open and continue it) and the
+    # conversation id its tools report (stable across compression).
+    session_id: str | None = None
+    conversation_id: str | None = None
 
 
 @dataclass
@@ -72,7 +83,8 @@ class Run:
     summary: str | None
     metadata: dict | None
     error: str | None
-    job_id: str | None
+    job_id: str | None  # a scheduled job from before chats; drained by recovery only
+    chat: int = 0  # 1 when this attempt is a turn in the task's chat
 
 
 @dataclass
@@ -115,7 +127,134 @@ def connect(path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
     conn.executescript(SCHEMA)
+    _add_columns(conn)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < QUEUE_CARRIED:
+        _carry_over(conn, path)
     return conn
+
+
+# Columns added after a store was first made. ALTER TABLE takes the write lock only when needed.
+_ADDED = {"tasks": {"session_id": "TEXT", "conversation_id": "TEXT"},
+          "task_runs": {"chat": "INTEGER NOT NULL DEFAULT 0"}}
+
+
+def _add_columns(conn):
+    for table, columns in _ADDED.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, kind in columns.items():
+            if name not in have:
+                try:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                except sqlite3.OperationalError as exc:  # another process added it first
+                    if "duplicate column" not in str(exc):
+                        raise
+    conn.execute("CREATE INDEX IF NOT EXISTS tasks_conversation ON tasks(conversation_id)")
+
+
+# Before beta.3, delegated tasks lived on a Hermes Kanban board. Their reminders' task links still
+# name them, so the store takes them in once, with their task ids, the first time it opens.
+# Admission refuses a store holding a task it has no row for, so each carried task keeps its
+# queue row (or gets a held one) and the board keeps its maximum. Stores carried over before
+# the queue came along get it on their next open.
+CARRIED_OVER = 1
+QUEUE_CARRIED = 2
+_TASK_COLUMNS = [f for f in Task.__dataclass_fields__
+                 if f not in {"current_run_id", "session_id", "conversation_id"}]
+_RUN_COLUMNS = ["profile", "status", "started_at", "ended_at", "outcome", "summary", "metadata",
+                "error"]
+
+
+def legacy_path(path) -> Path:
+    """The Hermes Kanban board this profile's tasks were on before they moved into this store."""
+    from reminders_kanban.runtime import board_for
+
+    home = Path(path).parent.parent
+    root = home.parent.parent if home.resolve().parent.name == "profiles" else home
+    return root / "kanban" / "boards" / board_for(home) / "kanban.db"
+
+
+def _carry_over(conn, path):
+    old = legacy_path(path)
+    try:
+        legacy = (sqlite3.connect(f"{old.resolve().as_uri()}?mode=ro", uri=True)
+                  if old.exists() else None)
+    except sqlite3.Error:
+        return  # unreadable now: try again next time
+    try:
+        with write_txn(conn):
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version >= QUEUE_CARRIED:
+                return
+            if legacy is not None:
+                legacy.row_factory = sqlite3.Row
+                tasks = legacy.execute("SELECT * FROM tasks ORDER BY created_at, id").fetchall()
+                if version < CARRIED_OVER:
+                    for task in tasks:
+                        _carry_task(conn, legacy, task)
+                _carry_queue(conn, legacy, [task["id"] for task in tasks])
+            conn.execute(f"PRAGMA user_version={QUEUE_CARRIED}")
+    except sqlite3.Error:
+        return  # a board mid-change or not a Kanban board: nothing is half-copied, try again later
+    finally:
+        if legacy is not None:
+            legacy.close()
+
+
+def _carry_task(conn, legacy, task):
+    if conn.execute("SELECT 1 FROM tasks WHERE id=? OR idempotency_key=?",
+                    (task["id"], task["idempotency_key"])).fetchone():
+        return  # already here, or its work was started again in this store
+    conn.execute(f"INSERT INTO tasks({', '.join(_TASK_COLUMNS)}) VALUES "
+                 f"({', '.join('?' * len(_TASK_COLUMNS))})", [task[c] for c in _TASK_COLUMNS])
+    runs = {}
+    for run in legacy.execute("SELECT * FROM task_runs WHERE task_id=? ORDER BY id", (task["id"],)):
+        # Its worker was Hermes Kanban's, never a scheduled job of this plugin: nothing to stop.
+        runs[run["id"]] = conn.execute(
+            f"INSERT INTO task_runs(task_id, {', '.join(_RUN_COLUMNS)}, job_removed) VALUES "
+            f"(?, {', '.join('?' * len(_RUN_COLUMNS))}, 1)",
+            [task["id"], *(run[c] for c in _RUN_COLUMNS)]).lastrowid
+    conn.execute("UPDATE tasks SET current_run_id=? WHERE id=?",
+                 (runs.get(task["current_run_id"]), task["id"]))
+    for comment in legacy.execute("SELECT * FROM task_comments WHERE task_id=? ORDER BY id",
+                                  (task["id"],)):
+        conn.execute("INSERT INTO task_comments(task_id, author, body, created_at) "
+                     "VALUES (?,?,?,?)",
+                     (task["id"], comment["author"], comment["body"], comment["created_at"]))
+    for event in legacy.execute("SELECT * FROM task_events WHERE task_id=? ORDER BY id",
+                                (task["id"],)):
+        conn.execute("INSERT INTO task_events(task_id, run_id, kind, payload, created_at) "
+                     "VALUES (?,?,?,?,?)", (task["id"], runs.get(event["run_id"]), event["kind"],
+                                            event["payload"], event["created_at"]))
+
+
+def _carry_queue(conn, legacy, task_ids):
+    tables = {r[0] for r in legacy.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "rk_settings" in tables:
+        for key, value in legacy.execute("SELECT key, value FROM rk_settings"):
+            conn.execute("INSERT OR IGNORE INTO rk_settings VALUES (?, ?)", (key, value))
+    rows = {}
+    if "rk_admission" in tables:
+        rows = {r["task_id"]: r for r in legacy.execute("SELECT * FROM rk_admission")}
+    for task_id in task_ids:
+        if not conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+            continue
+        row = rows.get(task_id)
+        if row is None:  # never queued there: held, like Admission.hold
+            conn.execute("INSERT OR IGNORE INTO rk_admission VALUES (?, NULL, '[]', NULL)",
+                         (task_id,))
+            continue
+        park = None
+        if row["park_event"] is not None:  # the same event, under its id in this store
+            old = legacy.execute("SELECT kind, payload, created_at FROM task_events WHERE id=?",
+                                 (row["park_event"],)).fetchone()
+            if old is not None:
+                new = conn.execute(
+                    "SELECT id FROM task_events WHERE task_id=? AND kind=? AND payload IS ? "
+                    "AND created_at=? ORDER BY id DESC LIMIT 1",
+                    (task_id, old["kind"], old["payload"], old["created_at"])).fetchone()
+                park = new[0] if new else None
+        conn.execute("INSERT OR IGNORE INTO rk_admission VALUES (?, ?, ?, ?)",
+                     (task_id, row["sequence"], row["resources"], park))
 
 
 @contextmanager
@@ -249,23 +388,67 @@ def _end_run(conn, task_id, *, outcome, status, summary=None, error=None, metada
 
 
 def start_run(conn, task_id, profile):
-    """``ready`` -> ``running`` with a new open run; the caller starts the job for it."""
+    """``ready`` -> ``running`` with a new open run; the caller starts its chat turn."""
     with write_txn(conn):
         if conn.execute("UPDATE tasks SET status='running', started_at=coalesce(started_at, ?) "
                         "WHERE id=? AND status IN ('ready', 'todo')",
                         (now(), task_id)).rowcount != 1:
             return None
         run_id = conn.execute(
-            "INSERT INTO task_runs(task_id, profile, status, started_at) VALUES (?,?,'running',?)",
-            (task_id, profile, now())).lastrowid
+            "INSERT INTO task_runs(task_id, profile, status, started_at, chat, metadata) "
+            "VALUES (?,?,'running',?,1,?)",
+            (task_id, profile, now(), json.dumps({"follows": FOLLOWS}))).lastrowid
         conn.execute("UPDATE tasks SET current_run_id=? WHERE id=?", (run_id, task_id))
         append_event(conn, task_id, "claimed", None, run_id=run_id)
     return run_id
 
 
-def bind_job(conn, run_id, job_id):
+# Runs made since the board follows turns typed in the chat (``runner.covered``) carry this.
+FOLLOWS = 1
+# A parked task a message typed in its chat takes back to running: a question, a failed attempt,
+# or a result. Never a done, stopped or paused one (``scheduled`` is also a reply waiting for a
+# slot: the board's own prompt covers the chat then).
+FOLLOWED = ("blocked", "review")
+
+
+def adopt_run(conn, task_id, typed, covered):
+    """A turn the person typed in the task's chat (``typed``: its admission id and words) becomes
+    the task's attempt: ``blocked``/``review`` -> ``running`` with a new open run, unless a run
+    already covers that prompt. ``covered(conn, task_id)`` is read inside this write. Returns the
+    new run's id, or None (the task moved on, or the prompt is covered)."""
     with write_txn(conn):
-        conn.execute("UPDATE task_runs SET job_id=? WHERE id=?", (job_id, run_id))
+        task = get_task(conn, task_id)
+        if task is None or task.status not in FOLLOWED or typed["admission"] in covered(
+                conn, task_id):
+            return None
+        run_id = conn.execute(
+            "INSERT INTO task_runs(task_id, profile, status, started_at, chat, metadata) "
+            "VALUES (?,?,'running',?,1,?)",
+            (task_id, task.assignee, now(), json.dumps({"follows": FOLLOWS, "typed": typed}))
+        ).lastrowid
+        conn.execute("UPDATE tasks SET status='running', block_kind=NULL, current_run_id=? "
+                     "WHERE id=?", (run_id, task_id))
+        append_event(conn, task_id, "claimed", {"typed": typed["admission"]}, run_id=run_id)
+    return run_id
+
+
+def bind_chat(conn, task_id, session_id, conversation_id):
+    """The task's one chat; every later attempt continues it."""
+    with write_txn(conn):
+        conn.execute("UPDATE tasks SET session_id=?, conversation_id=? WHERE id=?",
+                     (session_id, conversation_id, task_id))
+
+
+def task_for_chat(conn, conversation_id, session_id=None):
+    """The task whose chat this is, by conversation id (stable across compression; ``/new`` and
+    ``/branch`` start another one), or by stored session id when no conversation id is given."""
+    column, value = (("conversation_id", conversation_id) if conversation_id
+                     else ("session_id", session_id))
+    if not value:
+        return None
+    row = conn.execute(f"SELECT * FROM tasks WHERE {column}=? ORDER BY created_at DESC LIMIT 1",
+                       (value,)).fetchone()
+    return _task(row) if row else None
 
 
 def run_for_job(conn, job_id):
@@ -274,8 +457,9 @@ def run_for_job(conn, job_id):
     return _run(row) if row else None
 
 
-def request_review(conn, run_id, summary):
-    """The agent's handed-back result: its open run ends and the task waits for the person."""
+def request_review(conn, run_id, summary, files=None):
+    """The agent's handed-back result: its open run ends and the task waits for the person.
+    ``files`` (``result_files.checked``) are recorded on the run as ``metadata.files``."""
     with write_txn(conn):
         run = get_run(conn, run_id)
         task = get_task(conn, run.task_id) if run else None
@@ -283,6 +467,9 @@ def request_review(conn, run_id, summary):
             return False
         conn.execute("UPDATE task_runs SET status='review', ended_at=?, "
                      "outcome='review_requested', summary=? WHERE id=?", (now(), summary, run_id))
+        if files:
+            conn.execute("UPDATE task_runs SET metadata=? WHERE id=?",
+                         (json.dumps(dict(run.metadata or {}, files=files)), run_id))
         conn.execute("UPDATE tasks SET status='review', result=?, current_run_id=NULL WHERE id=?",
                      (summary, task.id))
         append_event(conn, task.id, "review_requested",
@@ -290,8 +477,9 @@ def request_review(conn, run_id, summary):
     return True
 
 
-def block_task(conn, run_id, *, kind, reason, error=None):
-    """The open run ends blocked: a question for the person, or a failed attempt."""
+def block_task(conn, run_id, *, kind, reason, error=None, choices=None):
+    """The open run ends blocked: a question for the person (with any choices the agent offered
+    as quick replies), or a failed attempt."""
     with write_txn(conn):
         run = get_run(conn, run_id)
         task = get_task(conn, run.task_id) if run else None
@@ -304,7 +492,10 @@ def block_task(conn, run_id, *, kind, reason, error=None):
                                     run_id))
         conn.execute("UPDATE tasks SET status='blocked', block_kind=?, current_run_id=NULL "
                      "WHERE id=?", (kind, task.id))
-        append_event(conn, task.id, "blocked", {"kind": kind, "reason": reason}, run_id=run_id)
+        payload = {"kind": kind, "reason": reason}
+        if asked and choices:
+            payload["choices"] = list(choices)
+        append_event(conn, task.id, "blocked", payload, run_id=run_id)
     return True
 
 
@@ -351,12 +542,19 @@ def reopen_review_task(conn, task_id):
     return True
 
 
-def complete_task(conn, task_id):
-    """A person accepts the result in review."""
+def complete_task(conn, task_id, result=None):
+    """A person accepts the result in review. ``result``: the run whose result they saw; if a
+    newer run's result is the task's now, nothing is accepted."""
     with write_txn(conn):
         task = get_task(conn, task_id)
         if not task or task.status != "review":
             return False
+        if result is not None:
+            newest = conn.execute(
+                "SELECT id FROM task_runs WHERE task_id=? AND outcome='review_requested' "
+                "ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+            if newest is None or str(newest[0]) != str(result):
+                return False
         conn.execute("UPDATE tasks SET status='done', completed_at=?, block_kind=NULL WHERE id=?",
                      (now(), task_id))
         run_id = _end_run(conn, task_id, outcome="completed", status="done",
@@ -387,12 +585,22 @@ def lock_path(conn, run_id) -> Path:
 
 
 @contextmanager
-def hold_run(conn, run_id):
+def hold_run(conn, run_id, timeout=None):
+    """Hold the run's lock. With ``timeout`` (seconds), yields False once it passed unheld."""
     path = lock_path(conn, run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
+    ends = None if timeout is None else time.monotonic() + timeout
     with path.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if ends is None else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= ends:
+                    yield False
+                    return
+                time.sleep(0.05)
+        yield True
 
 
 def run_in_flight(conn, run_id) -> bool:

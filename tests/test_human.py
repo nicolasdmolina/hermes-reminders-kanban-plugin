@@ -1,6 +1,12 @@
 import copy
 import json
+import logging
+import shutil
+import subprocess
+import tempfile
 import time
+from contextlib import nullcontext
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -9,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from reminders_kanban.api import router
 from reminders_kanban.api.human import Action, Human, service
-from reminders_kanban.reminders import helper
+from reminders_kanban.reminders import helper, helper_setup
 
 
 def action(kind, expected=None, **fields):
@@ -223,6 +229,32 @@ def test_native_completion_conflict_keeps_draft_and_allows_fresh_action(world):
         human.apply(action("progress", copy.deepcopy(rows[0]), column="In progress"))["status"]
         == "ok"
     )
+
+
+def test_save_logs_each_wait_and_helper_call_without_reminder_text(world, caplog, monkeypatch):
+    human, rows, calls = world
+    request = action("edit", copy.deepcopy(rows[0]), title="Private words")
+    with caplog.at_level(logging.INFO, logger="reminders_kanban.api.human"):
+        assert human.apply(request)["status"] == "ok"
+    lines = [r.getMessage() for r in caplog.records]
+    steps = [line.split(" (edit) ")[1].split(" at ")[0].split(" in ")[0] for line in lines]
+    assert steps == [
+        "started", "got state lock", "got write lock",
+        "helper read returned", "helper human-edit returned", "finished ok",
+    ]
+    assert all(request.operation_id in line for line in lines)
+    assert not any("Private" in line or "Task" in line for line in lines)
+    assert all(r.levelno == logging.INFO for r in caplog.records)
+    # The timing wrapper is gone once the save returns.
+    assert human.call is human.completion.call
+    # A slow save says so as a warning, so it shows even where INFO is dropped.
+    caplog.clear()
+    clock = iter([0.0] + [100.0] * 20)
+    monkeypatch.setattr("reminders_kanban.api.human.time.monotonic", lambda: next(clock))
+    with caplog.at_level(logging.INFO, logger="reminders_kanban.api.human"):
+        human.apply(action("edit", copy.deepcopy(rows[0]), title="Again"))
+    last = caplog.records[-1]
+    assert last.levelno == logging.WARNING and "finished ok in 100.00s" in last.getMessage()
 
 
 def test_proved_edits_and_unproved_fields(world):
@@ -443,7 +475,7 @@ def test_recurring_due_clear_refused_before_native_write(world, start):
     assert modes["clear_reason"] == "Repeating reminders need a date"
 
 
-def lose(human, calls, op_name, then=None):
+def lose(human, calls, op_name, then=None, request="/tmp/rk-request.json"):
     """Makes `op_name` raise as an unanswered helper would; `then` runs first (it saved)."""
     real = human.call
 
@@ -452,7 +484,7 @@ def lose(human, calls, op_name, then=None):
             calls.append(op)
             if then:
                 then(kw)
-            raise helper.HelperError("uncertain", "no answer", request="/tmp/rk-request.json")
+            raise helper.HelperError("uncertain", "no answer", request=request)
         return real(op, **kw)
 
     human.call = lost
@@ -520,7 +552,107 @@ def test_unanswered_create_settles_and_a_new_write_behind_it_goes_through(world)
     assert human.apply(landed)["status"] == "uncertain"
     result = human.apply(landed)
     assert result["status"] == "ok" and result["current"]["id"] == "two"
+    # Found by its title alone, so the board doesn't take it for certain (human-contract.md).
+    assert result["matched"] == "title"
     assert calls.count("human-create") == 2
+
+
+def test_a_lost_create_settles_to_the_reminder_its_late_answer_names(world):
+    human, rows, calls = world
+    human.running = lambda request: False
+    human.grace = 0
+    folder = Path(tempfile.mkdtemp(prefix=helper.FOLDER_PREFIX))
+    request = str(folder / "request.json")
+    # Two open reminders by that title, made after the intent: the title can't tell them apart.
+    first = {**rows[0], "id": "first", "title": "Twin", "created": "2999-01-01T00:00:00Z"}
+    mine = {**first, "id": "mine"}
+
+    def saves_then_answers_late(kw):
+        rows.extend([first, mine])
+        (folder / "response.json").write_text(json.dumps({"ok": True, "result": mine}))
+
+    lose(human, calls, "human-create", then=saves_then_answers_late, request=request)
+    real = human.call
+    human.call = lambda op, **kw: (
+        copy.deepcopy(next(r for r in rows if r["id"] == kw["id"]))
+        if op == "read" else real(op, **kw)
+    )
+    lost = action("create", title="Twin", calendarId="list")
+    assert human.apply(lost)["status"] == "uncertain"
+    result = human.apply(lost)
+    assert result["status"] == "ok" and result["current"]["id"] == "mine"
+    assert result["card"]["source"]["id"] == "mine" and "matched" not in result
+    # Settled: the kept folder is gone, and a replay answers the same from the record.
+    assert not folder.exists()
+    assert human.apply(lost)["current"]["id"] == "mine"
+
+
+@pytest.mark.parametrize(
+    ("code", "settled"),
+    # An answer it could not write out may follow a save: only a refusal before it is not saved.
+    [("bad_request", "not_saved"), ("encoding_failed", "ok")],
+)
+def test_a_lost_create_the_helper_refused_before_saving_is_not_saved_even_with_a_title_twin(
+    world, code, settled
+):
+    human, rows, calls = world
+    human.running = lambda request: False
+    human.grace = 0
+    folder = Path(tempfile.mkdtemp(prefix=helper.FOLDER_PREFIX))
+    twin = {**rows[0], "id": "twin", "title": "Twin", "created": "2999-01-01T00:00:00Z"}
+
+    def refuses_late(kw):
+        rows.append(twin)
+        refusal = {"ok": False, "error": {"code": code, "message": "Title and list"}}
+        (folder / "response.json").write_text(json.dumps(refusal))
+
+    lose(human, calls, "human-create", then=refuses_late, request=str(folder / "request.json"))
+    lost = action("create", title="Twin", calendarId="list")
+    assert human.apply(lost)["status"] == "uncertain"
+    assert human.apply(lost)["status"] == settled
+    assert not folder.exists()
+
+
+def test_only_a_timed_out_create_keeps_its_folder_for_the_late_answer(monkeypatch):
+    monkeypatch.setattr(helper_setup, "prerequisite", lambda: None)
+    monkeypatch.setattr(helper, "_running_app", lambda: nullcontext(Path("/nowhere/Helper.app")))
+    folders = []
+
+    def never_answers(args, **kw):
+        folders.append(Path(args[-1]).parent)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(helper.subprocess, "run", never_answers)
+    with pytest.raises(helper.HelperError) as create:
+        helper.run("human-create", timeout=0.1, fields={})
+    request = create.value.request
+    assert create.value.code == "uncertain" and Path(request).exists()
+    # The helper answers after all: the settle reads it, then forgets the folder.
+    answer = {"ok": True, "result": {"id": "made"}}
+    (Path(request).parent / "response.json").write_text(json.dumps(answer))
+    assert helper.late_answer(request) == answer
+    helper.forget(request)
+    assert not folders[-1].exists() and helper.late_answer(request) is None
+    # Any other write's folder goes with its timeout.
+    with pytest.raises(helper.HelperError) as edit:
+        helper.run("human-edit", timeout=0.1)
+    assert not folders[-1].exists() and helper.late_answer(edit.value.request) is None
+    # So does an answered one's.
+    def answers(args, **kw):
+        folders.append(Path(args[-1]).parent)
+        Path(args[-1]).write_text(json.dumps({"ok": True, "result": []}))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(helper.subprocess, "run", answers)
+    assert helper.run("human-create", fields={}) == []
+    assert not folders[-1].exists()
+    # Only a folder the helper runner made is read or removed.
+    outside = Path(tempfile.mkdtemp()) / "request.json"
+    outside.with_name("response.json").write_text(json.dumps(answer))
+    assert helper.late_answer(str(outside)) is None
+    helper.forget(str(outside))
+    assert outside.parent.exists()
+    shutil.rmtree(outside.parent)
 
 
 def test_a_reminder_older_than_the_lost_create_is_not_mistaken_for_it(world):

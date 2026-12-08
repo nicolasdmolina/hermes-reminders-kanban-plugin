@@ -14,8 +14,9 @@ export function useAcceptance(api, refresh) {
   const accept = async (taskId, known) => {
     if (pending.current.get(taskId) === api) return
     pending.current.set(taskId, api)
-    const save = (phase, message) => {
-      if (routed.current === api) setReceipts(current => ({ ...current, [taskId]: { api, phase, message } }))
+    // refused: Accept can never take this result (a Retry replaces it).
+    const save = (phase, message, refused = false) => {
+      if (routed.current === api) setReceipts(current => ({ ...current, [taskId]: { api, phase, message, refused } }))
     }
     save('saving', 'Accepted. Saving to Reminders…')
     try {
@@ -28,7 +29,7 @@ export function useAcceptance(api, refresh) {
       const response = await api.post(...target)
       if (routed.current !== api) return
       const outcome = submissionOutcome(response, 'accept', taskId)
-      save(outcome.kind === 'sent' ? 'confirmed' : 'failed', outcome.kind === 'sent' ? 'Reminder checked off' : outcome.message)
+      save(outcome.kind === 'sent' ? 'confirmed' : 'failed', outcome.kind === 'sent' ? 'Reminder checked off' : outcome.message, outcome.kind === 'refused')
       if (outcome.reread) {
         window.dispatchEvent(new CustomEvent('rk:attention-refresh'))
         window.dispatchEvent(new CustomEvent('rk:task-changed'))

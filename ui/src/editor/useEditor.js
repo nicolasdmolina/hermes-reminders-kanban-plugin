@@ -7,9 +7,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { queryKey } from '../api/client.js'
 import { postHumanAction } from '../api/human.js'
 import { splitTitle } from '../lib/cards.js'
-import { describeOutcome, replaySettlement } from '../lib/drafts.js'
-import { applyMoves, moveVerdict, stepTarget } from '../lib/moves.js'
+import { describeFailure, describeOutcome, recheckDelay, replaySettlement } from '../lib/drafts.js'
+import { applyMoves, completeKey, createColumn, moveVerdict, stepTarget } from '../lib/moves.js'
 import { classifyError } from '../lib/state.js'
+import { createUndo, UNDO_MS, undoOf } from '../lib/undo.js'
 import { createRequests } from './command.js'
 import { cardElement, createMotion, snapBack } from './motion.js'
 import { useCardDrag } from './useCardDrag.js'
@@ -34,6 +35,10 @@ const FRESH_TRIES = 4
 const PENDING_READ_MS = 15_000
 let consumedRequests = 0
 const titleOf = card => splitTitle(card?.source?.title).text
+// The page's move toasts (host.notify), all under one id so a newer one takes the older one's place.
+const UNDO_TOAST = 'reminders-kanban:undo'
+const HUMAN_MOVES = new Set(['complete', 'progress', 'reopen'])
+const toast = input => Promise.resolve(sdk.host?.notify?.({ kind: 'info', placement: 'bottom-right', ...input })).catch(() => {})
 
 /** Sends one action. Resolves to { result, shown } and never throws for workflow outcomes. */
 export async function sendAction(scope, body) {
@@ -43,7 +48,7 @@ export async function sendAction(scope, body) {
   } catch (error) {
     const kind = classifyError(error)
     if (kind.kind === 'superseded') return { result: null, shown: null, superseded: true }
-    return { result: null, shown: describeOutcome(null, kind) }
+    return { result: null, shown: describeFailure(kind, body.action) }
   }
 }
 
@@ -67,8 +72,34 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
   const [announcement, setAnnouncement] = useState('')
   const [form, setForm] = useState(null)
   const [created, setCreated] = useState(null)
+  // A create whose lost answer a replay found saved: `{ card, column }`, placed once the unsure
+  // save has cleared (until then every move waits on it). Stored like the unsure save, so a board
+  // shown again places it if the page closed while the replay was answering.
+  const [landing, setLanding] = useStoredDraft(`${scope.join('\u0000')}|landing`)
   const confirmed = useRef({})
   const motion = useMemo(() => createMotion(), [])
+  // The newest human move's way back (ADR 006): one at a time, while its toast shows.
+  const undoSlot = useMemo(() => createUndo(), [])
+  const [undoing, setUndoing] = useState(null)
+  // The move toast that may still show (its number), or 0. A newer one takes its place under the
+  // same id: the host keeps an older toast in front of a newer one with another id, which would
+  // hide an Undo (or E's reason) behind it. The host exports no dismiss: re-posting the id with a
+  // 1 ms duration retires it (lib/toasts.js).
+  const moveToast = useRef({ up: 0, count: 0 })
+  const showMoveToast = input => {
+    const shown = ++moveToast.current.count
+    moveToast.current.up = shown
+    const onDismiss = () => {
+      if (moveToast.current.up === shown) moveToast.current.up = 0
+      input.onDismiss?.()
+    }
+    toast({ icon: 'check', durationMs: UNDO_MS, ...input, id: UNDO_TOAST, onDismiss })
+  }
+  const retireMoveToast = () => {
+    if (!moveToast.current.up) return
+    moveToast.current.up = 0
+    toast({ id: UNDO_TOAST, message: '', durationMs: 1 })
+  }
   const timers = useRef({})
 
   // Cards the create form just made, shown at once from the save's own answer. Reminders can take a
@@ -194,7 +225,27 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
     announce(`${titleOf(card)} stays in ${card.column}. ${verdict.reason}.`)
   }
 
-  const settle = (card, to, answer, body) => {
+  // A saved human move says so in a toast that offers Undo while it shows; Z does the same. Any
+  // other saved move (delegating, accepting a result) ends the older move's undo. A move that
+  // offers none of its own (an undo, which closed its toast when Z was pressed, or a new reminder's
+  // first step) leaves whatever shows now alone: E's reason, or a newer move's Undo.
+  const offerUndo = (card, to, action, undoable, result) => {
+    if (!undoable) return
+    const human = HUMAN_MOVES.has(action)
+    const entry = human ? undoOf(card, card.column, action, result) : null
+    const said = { title: to === 'Done' ? 'Marked done' : `Moved to ${to}`, message: titleOf(card) }
+    if (!entry) {
+      undoSlot.clear()
+      // A completion that can't be taken back here still says so.
+      if (human) showMoveToast(said)
+      else retireMoveToast()
+      return
+    }
+    const key = undoSlot.offer({ ...entry, at: to, title: titleOf(card) })
+    showMoveToast({ ...said, action: { label: 'Undo', onClick: () => undo() }, onDismiss: () => undoSlot.close(key) })
+  }
+
+  const settle = (card, to, answer, body, undoable = true) => {
     // A dropped answer (profile switch) may still have saved: treat it as unknown.
     const { result, shown: outcome } = answer.superseded ? { result: null, shown: describeOutcome({ status: 'uncertain' }) } : answer
     const unpend = () =>
@@ -219,6 +270,7 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
       timers.current[`pending:${card.id}`] = setTimeout(unpend, PENDING_READ_MS)
       void refreshBoard()
       announce(to === 'Done' ? `${titleOf(card)} is done.` : `${titleOf(card)} moved to ${to}.`)
+      offerUndo(card, to, body.action, undoable, result)
       return
     }
     unpend()
@@ -243,8 +295,9 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
     return unsure && verdict?.refused === 'pending' ? { ...verdict, reason: 'Check the last save first' } : verdict
   }
 
-  /** verdict: a move already chosen elsewhere (ticket 21's occurrence menu), instead of the drop rules. */
-  const move = async (card, to, { ghost = null, focus = false, verdict: chosen = null } = {}) => {
+  /** verdict: a move already chosen elsewhere (ticket 21's occurrence menu), instead of the drop rules.
+   *  undo: false for a move that offers no undo of its own (an undo, a new reminder's first step). */
+  const move = async (card, to, { ghost = null, focus = false, verdict: chosen = null, undo: undoable = true } = {}) => {
     const verdict = chosen ?? verdictFor(card, to)
     if (!verdict) return
     if (verdict.kind === 'choose') {
@@ -276,7 +329,87 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
       if (answer.superseded) return settle(card, to, { result: { status: 'superseded' }, shown: { tone: 'warn', short: 'Switched Hermes', message: 'Switched Hermes before it finished.' } }, body)
       return settle(card, to, answer, body)
     }
-    settle(card, to, await sendAction(scope, body), body)
+    settle(card, to, await sendAction(scope, body), body, undoable)
+  }
+
+  /** Z: takes the newest move or snooze back while its toast shows. Returns false when there is none. */
+  const undo = () => {
+    const entry = undoSlot.take()
+    if (!entry) return false
+    retireMoveToast()
+    if (entry.run) entry.run()
+    else setUndoing(entry)
+    return true
+  }
+  // The page's other undoable actions share the move toast and its one undo, so the toast that
+  // shows is always the newest action's and Z takes back what it offers (a snooze, ui/src/snooze/).
+  const undoToast = {
+    /** Shows `input` with Undo, which (as Z) calls `run` while it shows. Returns its key. */
+    offer: (input, run) => {
+      const key = undoSlot.offer({ run })
+      showMoveToast({ ...input, action: { label: 'Undo', onClick: () => undo() }, onDismiss: () => undoSlot.close(key) })
+      return key
+    },
+    /** Ends the undo `key` early (what it would undo was undone another way), and its toast with it. */
+    end: key => {
+      if (undoSlot.close(key)) retireMoveToast()
+    },
+    /** Shows `input` in the toast's place, which ends whatever undo it offered. */
+    say: input => {
+      undoSlot.clear()
+      showMoveToast(input)
+    }
+  }
+  // An undo waits for the board to re-read the card: a completed card is reopened with the read's
+  // source and capabilities, through the same reopen as the dialog's. A repeating reminder is back
+  // in its column with its next date by then; its undo puts that exact completion back.
+  useEffect(() => {
+    if (!undoing || pending[undoing.cardId]) return
+    setUndoing(null)
+    const card = byId.get(undoing.cardId)
+    if (!card || (undoing.completion ? card.source?.completed : card.column !== undoing.at)) {
+      announce(`Couldn't undo. ${undoing.title} has changed since.`)
+      return
+    }
+    motion.focus(card.id)
+    const verdict = undoing.completion ? { action: 'undo', fields: { completion: undoing.completion } } : null
+    void move(undoing.after ? { ...card, source: undoing.after } : card, undoing.to, { focus: true, undo: false, verdict })
+  }, [undoing, pending, byId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** E: completes a human task. `next` is the card that takes focus once it leaves (null: focus
+   *  goes with it, into Done or its rail). A delegated task is Hermes's to finish: nothing moves. */
+  const complete = (cardId, next = null) => {
+    const card = byId.get(cardId)
+    if (!card) return
+    const key = completeKey(card)
+    if (key === 'agent') {
+      // Takes the place of a move's toast, and so ends its undo.
+      undoSlot.clear()
+      showMoveToast({ icon: 'info', title: 'Hermes owns this task', message: 'E marks only your own tasks done.', durationMs: 4000 })
+      announce(`${titleOf(card)} stays in ${card.column}. Hermes owns this task.`)
+      return
+    }
+    if (key === 'done') {
+      announce(`${titleOf(card)} is already done.`)
+      return
+    }
+    const verdict = verdictFor(card, 'Done')
+    if (verdict && !verdict.refused) motion.focus(next ?? card.id)
+    void move(card, 'Done', { verdict })
+  }
+
+  /** column: where the form was opened for. Reminders makes every reminder in To do, so one meant
+   *  for In progress takes that step right after, as the same move as Option+Right. */
+  const markCreated = (card, column = 'To do', { focus = true } = {}) => {
+    const id = card.id
+    // The save's answer is the plain card; a reminder you just made can be started or completed
+    // right away, before the board read brings its own capabilities.
+    const ready = { ...card, capabilities: card.capabilities ?? { progress: true, complete: true, edit: true } }
+    if (card.source) setFresh(current => ({ ...current, [id]: { card: ready, at: Date.now(), tries: 0 } }))
+    setCreated(id)
+    clearTimeout(timers.current.created)
+    timers.current.created = setTimeout(() => setCreated(null), 1500)
+    if (column === 'In progress' && card.source && ready.column !== 'In progress') void move(ready, 'In progress', { focus, undo: false })
   }
 
   /** Replays the unknown save with its own operation ID and body, never a new write, and
@@ -287,15 +420,16 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
     writeStored(unsureKey, current => current && { ...current, checking: true })
     const answer = await sendAction(scope, body)
     if (answer.superseded) return writeStored(unsureKey, current => current && { ...current, checking: false })
-    const next = replaySettlement(unsure, answer.result?.status, answer.shown)
+    const next = replaySettlement(unsure, answer.result?.status, answer.shown, answer.result)
     // A second answer that still isn't sure: the bar stops promising that checking again will do it.
-    writeStored(unsureKey, next.unsure ? { ...next.unsure, tries: (unsure.tries ?? 0) + 1, reached: Boolean(unsure.reached || unsure.outcome?.status === 'uncertain') } : undefined)
+    writeStored(unsureKey, next.unsure ? { ...next.unsure, tries: (unsure.tries ?? 0) + 1, reached: Boolean(unsure.reached || ['uncertain', 'timeout'].includes(unsure.outcome?.status)) } : undefined)
     if (next.draft) writeStored(draftKey, current => current && { ...current, ...next.draft })
     if (next.clearDraft) {
       clearStored(draftKey)
       setForm(current => (current?.storeKey === draftKey ? null : current))
     }
     if (next.unsure) return
+    if (next.created) setLanding(next.created)
     if (next.notice) {
       showNotice(cardId, { short: next.notice.short, tone: next.notice.tone, action: next.notice.action })
       announce(`${title}: ${next.notice.message ?? next.notice.short}`)
@@ -316,15 +450,21 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
   // without being asked, so the pause lifts by itself.
   const replayRef = useRef(replay)
   replayRef.current = replay
-  // Only a save the backend holds as unsure. One that never reached Hermes waits for a press:
-  // sending it later, unasked, could duplicate what the user did by hand meanwhile.
-  const waiting = Boolean(unsure && !unsure.checking && (unsure.outcome?.status === 'uncertain' || (unsure.reached && unsure.outcome?.replay)))
+  // Only a save that reached Hermes (recheckDelay says which).
+  const delay = recheckDelay(unsure, RECHECK_MS)
   const waitedTries = unsure?.tries ?? 0
   useEffect(() => {
-    if (!waiting) return undefined
-    const timer = setTimeout(() => void replayRef.current(), RECHECK_MS)
+    if (delay == null) return undefined
+    const timer = setTimeout(() => void replayRef.current(), delay)
     return () => clearTimeout(timer)
-  }, [waiting, waitedTries])
+  }, [delay, waitedTries])
+
+  useEffect(() => {
+    if (!landing || unsure) return
+    setLanding(undefined)
+    // Not focused: the person may be on another card by now.
+    markCreated(landing.card, landing.column, { focus: false })
+  }, [landing, unsure])
 
   const drag = useCardDrag({
     verdictFor,
@@ -356,7 +496,8 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
     announcement,
     announce,
     form,
-    openCreate: () => setForm({ mode: 'create', storeKey: `${scope.join('\u0000')}|create` }),
+    /** column: where the new reminder goes (C in a column); To do unless it is In progress. */
+    openCreate: column => setForm({ mode: 'create', column: createColumn(column), storeKey: `${scope.join('\u0000')}|create` }),
     openEdit: (cardId, anchorTop) => setForm({ mode: 'edit', cardId, anchorTop, storeKey: `${scope.join('\u0000')}|edit|${cardId}` }),
     openLabels: () => setForm({ mode: 'labels', storeKey: `${scope.join('\u0000')}|labels` }),
     closeForm: () => setForm(null),
@@ -373,20 +514,14 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
       ),
     focusCard: id => motion.focus(id),
     created,
-    markCreated: card => {
-      const id = card.id
-      // The save's answer is the plain card; a reminder you just made can be started or completed
-      // right away, before the board read brings its own capabilities.
-      const ready = { ...card, capabilities: card.capabilities ?? { progress: true, complete: true, edit: true } }
-      if (card.source) setFresh(current => ({ ...current, [id]: { card: ready, at: Date.now(), tries: 0 } }))
-      setCreated(id)
-      clearTimeout(timers.current.created)
-      timers.current.created = setTimeout(() => setCreated(null), 1500)
-    },
+    markCreated,
     motion,
     drag,
     move,
     keyMove,
+    complete,
+    undo,
+    undoToast,
     verdictFor,
     setUnsure
   }

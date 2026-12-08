@@ -10,8 +10,9 @@
 
 import { rerunToConfirm } from './delegation-outcomes.js'
 import { elsewhereAgent, elsewhereFor, elsewhereOf, elsewhereRefusal } from './elsewhere.js'
-import { currentRecovery, recoveryView } from './recovery.js'
+import { ACCEPT_REFUSED, currentRecovery, recoveryView } from './recovery.js'
 import { COPY_LABEL, HELD, linkCopyOf, SOURCE_WAIT } from './reconciliation.js'
+import { waitingOn } from './waiting.js'
 
 /** Column, label, tone and the user's next action for each delegation status.
  *  tone: agent | running | attention | danger | done | muted. action: what Needs you asks for. */
@@ -58,6 +59,7 @@ export const PAUSED = {
 /** Admission queue reasons (limits.queue[].reason) for queued work. Null means "next up". */
 export const QUEUE = {
   board_capacity: 'Waiting for a free slot',
+  held_back: 'Queued',
   host_capacity: 'Waiting for Hermes',
   host_cooldown: 'Waiting for capacity',
   dependencies: 'Waiting on another task',
@@ -66,8 +68,22 @@ export const QUEUE = {
 }
 
 /**
+ * The label of the queue entry at `at`. Null reason: the next pass starts it (admission gives
+ * that to as many tasks as there are free slots, #200). An answered task (resumed, #26) that waits
+ * only for a slot, with nothing ahead of it starting or waiting for one, takes the next free slot,
+ * so it reads "Up next" too.
+ */
+export function queueLabel(queue, at) {
+  const { reason, resumed } = queue[at]
+  const firstForSlot = reason === 'board_capacity' && !queue.slice(0, at).some(entry => !entry.reason || entry.reason === reason)
+  if (!reason || (resumed && firstForSlot)) return 'Up next'
+  return QUEUE[reason] ?? null
+}
+
+/**
  * What one delegation row means on the board.
- * Returns { column, label, tone, action, status, waiting, stopUnverified, queueIndex, nextCheckAt }.
+ * Returns { column, label, tone, action, status, waiting, stopUnverified, queueIndex, nextCheckAt,
+ * waitingText, waitingSince } (the last two in Needs you only, waiting.js).
  * column null means the card leaves the board (deleted; its history stays in Hermes).
  */
 export function agentState(row, limits = null, live = null) {
@@ -94,6 +110,12 @@ export function agentState(row, limits = null, live = null) {
   if (sourceWait && !delivered && status !== 'waiting_source' && !TERMINAL.has(status)) {
     Object.assign(state, STATUS.waiting_source, { status: 'waiting_source', waiting: true })
   }
+  // Accept was refused for good (a newer message in the chat outran this result, or its chat was
+  // deleted): the card asks for a retry, which replaces Accept. The live read wins, as above.
+  const refused = live && 'accept_refused' in live ? live.accept_refused : row?.accept_refused
+  if (state.status === 'result' && refused) {
+    Object.assign(state, { label: refused.kind === 'stale' ? ACCEPT_REFUSED.stale : ACCEPT_REFUSED.card, tone: ACCEPT_REFUSED.tone, action: 'retry', acceptRefused: refused })
+  }
   // While it waits for Reminders, no queue label or cached recovery replaces that (ticket 25).
   const waitingForSource = state.status === 'waiting_source'
   const guard = row?.guard
@@ -115,10 +137,8 @@ export function agentState(row, limits = null, live = null) {
       if (reason === 'host_cooldown') {
         // A routine usage wait belongs in In progress, labeled as waiting (spec, column table).
         Object.assign(state, { column: 'In progress', label: QUEUE.host_cooldown, tone: 'running', waiting: true })
-      } else if (reason && QUEUE[reason]) {
-        state.label = QUEUE[reason]
-      } else if (!reason) {
-        state.label = 'Up next'
+      } else {
+        state.label = queueLabel(queue, at) ?? state.label
       }
     }
   }
@@ -142,8 +162,23 @@ export function agentState(row, limits = null, live = null) {
       recovery: shown
     })
   }
-  return state
+  // Pickup no longer covers this card (its list was left out of pickup, or its Ready label came
+  // off) and Hermes has not started it: the owner holds it before its first prompt (ADR 005,
+  // reason pickup_ineligible). Not a Reminders outage and not a link problem: it waits in Ready for
+  // Agent, and Delegate starts it on purpose.
+  if (pickupHeld(row, live) && !TERMINAL.has(state.status)) {
+    Object.assign(state, PICKUP_HELD, { waiting: true, pickupHeld: true, recovery: null, nextCheckAt: null })
+  }
+  return Object.assign(state, waitingOn(state, row, live))
 }
+
+/** The card a pickup-lists change holds before its first prompt. */
+export const PICKUP_HELD = { column: 'Ready for Agent', label: 'Pickup paused for this card', tone: 'waiting', action: 'delegate' }
+
+/** Whether the owner holds this row because pickup no longer covers it (its guard waits with
+ *  reason pickup_ineligible, or its interrupted preparation stopped for that reason). */
+export const pickupHeld = (row, live = null) =>
+  row?.guard?.reason === 'pickup_ineligible' || row?.reason === 'pickup_ineligible' || live?.wait_reason === 'pickup_ineligible' || live?.guard?.reason === 'pickup_ineligible'
 
 const withoutElsewhere = ({ elsewhere, ...card }) => card
 

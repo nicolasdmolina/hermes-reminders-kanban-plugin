@@ -39,7 +39,8 @@ print("native date checks passed")
     binary = tmp_path / "date-tests"
     subprocess.run([
         "swiftc", str(source / "Support.swift"), str(source / "Read.swift"),
-        str(source / "Edit.swift"), str(source / "Complete.swift"), str(main), "-o", str(binary),
+        str(source / "Edit.swift"), str(source / "Complete.swift"),
+        str(source / "UndoCompletion.swift"), str(main), "-o", str(binary),
     ], check=True, capture_output=True, text=True)
     result = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
     assert "native date checks passed" in result.stdout

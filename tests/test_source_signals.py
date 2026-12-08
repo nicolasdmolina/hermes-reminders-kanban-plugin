@@ -11,26 +11,36 @@ class Owner:
         self.state = "active"
         self.calls = []
         self.verified = True
+        self.asked = False  # the current run's stop was requested
 
     def observe(self, task):
         return {"state": self.state}
 
-    def pause(self, task):
-        self.calls.append("pause")
-        self.state = "paused"
+    def _stopping(self, name, origin):
+        # Like the one owner of stops (execution/stop.py): the board's own stop is sent once per
+        # run, and a repeat only re-reads its verdict.
+        if origin == "user" or not self.asked:
+            self.calls.append(name)
+            self.asked = True
         return {"worker_stop_verified": self.verified}
 
-    def stop(self, task):
-        self.calls.append("stop")
+    def pause(self, task, origin="user", key=None):
+        self.state = "paused"
+        return self._stopping("pause", origin)
+
+    def stop(self, task, origin="user", key=None):
         self.state = "stopped"
-        return {"worker_stop_verified": self.verified}
+        return self._stopping("stop", origin)
+
+    def _workers_stopped(self, task):
+        return self.verified
 
     def comment(self, *args):
         self.calls.append("comment")
 
     def resume(self, task):
         self.calls.append("resume")
-        self.state = "ready"
+        self.state, self.asked = "ready", False  # the next run is a new one
         return True
 
 
@@ -108,7 +118,7 @@ def test_crash_after_unblock_does_not_unblock_again(setup):
     guard.reconcile("task", instruction_version=2, evidence="No external actions in history")
     resume = owner.resume
 
-    def lost(task):
+    def lost(task, **_):
         resume(task)
         raise RuntimeError("lost response")
 
@@ -136,7 +146,7 @@ def test_crash_before_unblock_remains_parked(setup):
     guard.observe("task")
     guard.reconcile("task", instruction_version=2, evidence="No external actions")
 
-    def lost(task):
+    def lost(task, **_):
         raise RuntimeError("crash before unblock")
 
     owner.resume = lost
@@ -173,7 +183,7 @@ def test_owner_race_keeps_durable_veto_and_exposes_unverified_stop(setup):
     source["notes"] = "new"
     pause = owner.pause
 
-    def racing(task):
+    def racing(task, **_):
         raise UnsupportedControl("owner changed")
 
     owner.pause = racing
@@ -226,4 +236,8 @@ def test_outage_does_not_cancel_a_known_instruction_veto(setup):
     assert state['reason'] == 'instructions_changed'
     assert state['status'] == 'paused'
     assert state['source_wait']
-    assert owner.calls == ['pause', 'pause']
+    # A pause already sent is only re-read: never retried on its own (ADR 004).
+    assert owner.calls == ['pause']
+    assert not state['worker_stop_verified']
+    owner.verified = True
+    assert guard.observe('task')['worker_stop_verified'] and owner.calls == ['pause']

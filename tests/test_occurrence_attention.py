@@ -1,3 +1,4 @@
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ from reminders_kanban.api.attention import router
 from reminders_kanban.api.delegation import service
 from reminders_kanban.execution import OperationConflict
 from reminders_kanban.workflow.attention import Attention
+from reminders_kanban.workflow.occurrence import OccurrenceDelegation
 
 
 @pytest.fixture
@@ -269,3 +271,72 @@ def test_populated_feed_never_waits_for_lifecycle_or_source(conversation, monkey
     replay = client.get(f"/attention?after={feed['cursor']}").json()
     assert replay['events'] == []
     assert replay['tasks'] == feed['tasks']
+
+
+def test_an_occurrence_snoozes_like_one_off_work(conversation, monkeypatch):
+    from datetime import UTC, datetime
+
+    from reminders_kanban.workflow import snooze as snoozes
+
+    attention, source, _, _, phase, _ = conversation
+    monkeypatch.setattr(snoozes, "now", lambda: datetime(2026, 12, 2, 15, tzinfo=UTC))
+    phase("question")
+    task = attention.feed()["tasks"][0]
+    assert task["attention_token"] == task["attention"]["token"]
+    until = datetime(2026, 12, 2, 18, tzinfo=UTC)
+    answer = attention.snooze(task_id="0", token=task["attention_token"], until=until)
+    assert answer["snooze"] == {"until": "2026-12-02T18:00:00Z", "woke": False}
+    feed = Attention(attention.owner).feed()
+    assert feed["tasks"][0]["snooze"] == {"until": "2026-12-02T18:00:00Z", "woke": False}
+    assert (feed["needs_you_count"], feed["snoozed_count"]) == (0, 1)
+    with attention.owner.store.connection() as db:
+        saved = db.execute("SELECT occurrence_id FROM attention_snoozes").fetchone()[0]
+    assert saved == task["occurrence_id"]
+    assert source.writes == 0
+
+
+def test_an_occurrence_keeps_its_snooze_through_a_reminders_outage(setup, conversation,  # noqa: F811
+                                                                    monkeypatch):
+    from datetime import UTC, datetime
+
+    from reminders_kanban.workflow import snooze as snoozes
+
+    delegation = setup[0]
+    attention, source, _, _, phase, _ = conversation
+    monkeypatch.setattr(snoozes, "now", lambda: datetime(2026, 12, 2, 15, tzinfo=UTC))
+    phase("question")
+    token = attention.feed()["tasks"][0]["attention_token"]
+    attention.snooze(task_id="0", token=token, until=datetime(2026, 12, 2, 18, tzinfo=UTC))
+    source.denied = "uncertain"
+    delegation.apply("tick")
+    during = attention.feed()
+    assert during["tasks"][0]["wait_reason"] == "source_unavailable"
+    assert during["tasks"][0]["required_action"] is None
+    source.denied = False
+    delegation.apply("tick")
+    after = attention.feed()
+    assert after["tasks"][0]["snooze"] == {"until": "2026-12-02T18:00:00Z", "woke": False}
+    assert (after["needs_you_count"], after["snoozed_count"]) == (0, 1)
+
+
+def test_an_occurrence_run_again_names_the_task_that_replaced_it(setup, conversation):  # noqa: F811
+    attention, source, owner, _, _, _ = conversation
+    occurrences = setup[0]
+    first = occurrences.preview()["tasks"][0]
+    occurrences.apply("stop", occurrence_id=first["key"])
+    owner.tasks[first["task_id"]] = "stopped"
+    again = occurrences.apply("rerun", occurrence_id=first["key"],
+                              expected=copy.deepcopy(source.rows[0]))["task"]
+    tasks = {task["task_id"]: task for task in attention.feed()["tasks"]}
+    assert tasks[first["task_id"]]["replaced_by"] == again["task_id"]
+    assert tasks[again["task_id"]]["replaced_by"] is None
+    assert tasks[again["task_id"]]["occurrence_id"] == again["key"] != first["key"]
+
+
+def test_a_fresh_delegation_after_an_accepted_occurrence_replaces_nothing():
+    # A later occurrence delegated after "1" was accepted names it too (rerun_of), but only the
+    # stopped run "2" was run again.
+    rows = [dict(key="a", task_id="1", status="done"),
+            dict(key="b", task_id="2", status="stopped", rerun_of="a"),
+            dict(key="c", task_id="3", status="active", rerun_of="b")]
+    assert OccurrenceDelegation.replacements(rows) == {"2": "3"}

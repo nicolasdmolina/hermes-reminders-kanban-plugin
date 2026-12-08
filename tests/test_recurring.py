@@ -66,6 +66,27 @@ def test_due_review_restart_two_occurrences(setup):
         assert db.execute("SELECT count(*) FROM occurrences WHERE done=0").fetchone()[0] == 1
 
 
+def test_checking_off_a_reviewed_occurrence_moves_the_series_on(setup):
+    """Review round 8 (regression against main): an Every occurrence series whose reviewed
+    result the board's Accept can never take (its turn was interrupted after it handed back).
+    Nicky checks it off in Reminders: that is his acceptance, so it goes to Done and the series
+    prepares its successor, as on main."""
+    from test_occurrence import refuse_unless_checked_off
+
+    service, source, owner, admission = setup
+    first = enable(setup)
+    owner.tasks[first["task_id"]] = "result"
+    asked = refuse_unless_checked_off(owner)
+    source("complete-occurrence", expected=copy.deepcopy(source.rows[0]))  # Nicky, in Reminders
+    service.apply("tick")
+    service.apply("tick")
+    rows = service.preview()["tasks"]
+    assert rows[0]["key"] == first["key"] and rows[0]["state"] == "done"
+    assert asked == [True] and owner.accepts == 1 and source.writes == 1
+    assert len(rows) == 2 and rows[1]["key"] != first["key"]  # the successor
+    assert rows[1]["held_reason"] == "not_due"
+
+
 @pytest.mark.parametrize("change", ["notes", "identity", "copy", "history"])
 def test_ambiguity_never_advances(setup, change):
     service, source, owner, admission = setup
@@ -111,18 +132,12 @@ def test_http_rejects_owner_clock_and_receipts(setup):
         )
 
 
-def test_capacity_recovery_holds_same_occurrence(setup):
-    import time
-    from types import SimpleNamespace
-
+def test_recovery_holds_same_occurrence(setup):
     service, source, owner, admission = setup
     row = enable(setup)
     task = row["task_id"]
-    owner.backend = SimpleNamespace(_resolve_rate_limit_cooldown_seconds=lambda: 1)
     owner._workers_stopped = lambda _: True
-    failed = dict(
-        id=1, ended_at=int(time.time()) - 5, outcome="rate_limited", metadata=dict(exit_code=75)
-    )
+    failed = dict(id=1, ended_at=1, outcome="crashed")
     owner.observe = lambda task: dict(state=owner.tasks[task], runs=[failed])
     owner.tasks[task] = "ready"
     admission.queue.add(task)
@@ -131,8 +146,25 @@ def test_capacity_recovery_holds_same_occurrence(setup):
     service.reconcile_attempt(row["key"], run_id=1, evidence="Checked: no external writes")
     admission.queue.add(task)
     service.apply("tick")
+    assert admission.starts == 1
+    service.apply("retry", occurrence_id=row["key"], run_id=1)
     assert admission.starts == 2 and source.writes == 0
     assert len(service.preview()["tasks"]) == 1
+
+
+def test_a_cut_short_occurrence_reads_with_its_recovery_before_a_tick(setup):
+    """#230: the card's Retry and Ask for changes come with Stopped before finishing, not a tick
+    later."""
+    service, source, owner, admission = setup
+    row = service.apply("ready", expected=copy.deepcopy(source.rows[0]))["tasks"][0]
+    owner._workers_stopped = lambda _: True
+    owner.observe = lambda task: dict(
+        state=owner.tasks[task], runs=[dict(id=1, ended_at=1, outcome="crashed")])
+    owner.tasks[row["task_id"]] = "failed"
+    task = service.preview()["tasks"][0]
+    assert task["state"] == "failed" and task["required_action"] == "reconcile"
+    assert task["recovery"]["run_id"] == 1 and task["recovery"]["column"] == "Needs you"
+    assert service.apply("tick")["tasks"][0]["recovery"] == task["recovery"]
 
 
 def test_replay_after_carry_forward_crash(setup):
@@ -406,3 +438,36 @@ def test_ended_series_redelegation_preserves_identity(setup, change):
         action="every", expected=source.rows[0])).json()
     assert result["status"] != "ok"
     assert len(service.preview()["tasks"]) == 1
+
+
+def test_held_series_waits_from_its_hold(setup):
+    """#157 / #202: a held Every occurrence series shows how long it has waited on you."""
+    service, source, _, _ = setup
+    before = datetime.now(UTC)
+    row = held(setup)
+    assert row["series_state"] == "needs_reconciliation"
+    since = datetime.fromisoformat(row["held_since"])
+    assert before <= since <= datetime.now(UTC)
+    # Later saves of the same hold keep its start, and a tick's bare rows carry it too.
+    assert service.apply("tick")["tasks"][0]["held_since"] == row["held_since"]
+    assert service.preview()["tasks"][0]["held_since"] == row["held_since"]
+    # Resolving the hold ends the wait.
+    service.apply("resolve_series", occurrence_id=row["key"], hold_id=row["hold_id"],
+                  decision="end", expected=copy.deepcopy(source.rows[0]))
+    ended = service.preview()["tasks"][0]
+    assert ended["series_state"] == "authorization_ended"
+    assert "held_since" not in ended
+
+
+def test_series_held_before_starts_were_recorded_shows_no_wait(setup):
+    import json
+
+    service, _, _, _ = setup
+    row = held(setup)
+    with service.store.locked() as db:
+        saved = next(r for r in service._rows(db) if r["key"] == row["key"])
+        saved.pop("held_since")
+        db.execute("UPDATE delegated SET state=? WHERE source=?", (json.dumps(saved), row["key"]))
+        db.commit()
+    service.apply("tick")
+    assert "held_since" not in service.preview()["tasks"][0]

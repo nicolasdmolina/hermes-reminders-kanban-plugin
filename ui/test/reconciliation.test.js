@@ -6,7 +6,7 @@ import { agentState, placeCards } from '../src/lib/placement.js'
 import { actionOutcome } from '../src/lib/delegation-outcomes.js'
 import { submissionOutcome } from '../src/lib/task-link.js'
 import { occurrenceEntry, pauseText } from '../src/lib/occurrences.js'
-import { browserQueuedLabel, listsWithWork, conversationHold, readyCount, startableReady, heldReason, holdActivity, holdQueued, isStale, linkCopyOf, QUEUED_CHECKING, QUEUED_PICKUP_OFF, QUEUED_STALE, reconnectFindings, SOURCE_TEXT } from '../src/lib/reconciliation.js'
+import { browserQueuedLabel, listsWithWork, conversationHold, readyCount, startableReady, heldReason, holdActivity, holdQueued, isStale, linkCopyOf, QUEUED_BLOCKED, QUEUED_CHECKING, QUEUED_PICKUP_OFF, QUEUED_STALE, reconnectFindings, SOURCE_TEXT } from '../src/lib/reconciliation.js'
 
 const LINK = 'https://mac.example/reminders?owner=o1&link=l1&profile=default'
 const linked = (id, notes = '') => ({ id, title: id, notes: `${notes}\nOpen in Hermes: ${LINK}`.trim() })
@@ -29,6 +29,8 @@ test('a stale board or a reconnect read never shows queued work as up next', () 
   assert.equal(d, mine)
   assert.equal(holdQueued([queued], QUEUED_CHECKING)[0].agent.label, QUEUED_CHECKING)
   assert.deepEqual(holdQueued([queued], null), [queued])
+  assert.equal(holdQueued([queued], QUEUED_BLOCKED)[0].agent.line, "Can't start right now")
+  assert.equal(holdQueued([queued], QUEUED_BLOCKED)[0].agent.blocked, true)
 })
 
 test('held reasons come only from a paused guard', () => {

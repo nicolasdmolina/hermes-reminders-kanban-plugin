@@ -6,7 +6,7 @@
 // request functions here or in a sibling file; they all go through `request`.
 import * as sdk from '@hermes/plugin-sdk'
 
-import { SupersededError } from '../lib/state.js'
+import { REQUEST_TIMEOUT_MS, SupersededError } from '../lib/state.js'
 
 const { atom, host, useValue } = sdk
 
@@ -54,9 +54,12 @@ export function currentScope() {
   return [routedConnection(), host.state.profile.get() || 'default']
 }
 
+/** The host's own connection id, reactive: null while the host has not resolved it. */
+export const useConnectionId = () => useValue(connectionAtom ?? NO_CONNECTION) ?? null
+
 /** Reactive scope for building query keys during render. */
 export function useScope() {
-  const connection = useValue(connectionAtom ?? NO_CONNECTION) || LOCAL
+  const connection = useConnectionId() || LOCAL
   const profile = useValue(host.state.profile) || 'default'
   return [connection, profile]
 }
@@ -75,7 +78,7 @@ export async function request(scope, path, options) {
   if (!ctx) throw new Error('Reminders Kanban is not loaded')
   if (!isRouted(scope)) throw new SupersededError()
   const epoch = activationEpoch()
-  const result = await ctx.rest(path, { timeoutMs: 90_000, ...options })
+  const result = await ctx.rest(path, { timeoutMs: REQUEST_TIMEOUT_MS, ...options })
   if (activationEpoch() !== epoch || !isRouted(scope)) throw new SupersededError()
   return result
 }

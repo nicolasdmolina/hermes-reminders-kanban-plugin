@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { applyMoves, moveVerdict, REFUSALS, stepTarget } from '../src/lib/moves.js'
+import { applyMoves, completeKey, createColumn, moveVerdict, REFUSALS, stepTarget } from '../src/lib/moves.js'
 
 const human = (column, capabilities = { edit: false, complete: true, progress: true }) => ({
   id: 'h1',
@@ -108,4 +108,20 @@ test('a claim this Hermes lost the task for can be delegated again', () => {
   assert.deepEqual(moveVerdict(linkedLost, 'Ready for Agent', { pickup: true }), { kind: 'delegation', action: 'ready' })
   // A claim it still has a task for (a copy of another reminder's) stays refused.
   assert.equal(moveVerdict({ ...linkedLost, claim: 'mine' }, 'Ready for Agent', { pickup: true }).refused, 'linked')
+})
+
+test('E completes a human task, leaves a done one alone, and never touches a delegated one', () => {
+  assert.equal(completeKey(human('To do')), 'complete')
+  assert.equal(completeKey(human('In progress')), 'complete')
+  assert.equal(completeKey(human('Done')), 'done')
+  // A result waiting for review is still Hermes's: E never accepts it.
+  assert.equal(completeKey({ ...human('Needs you'), owner: 'agent', agent: { status: 'result' } }), 'agent')
+  assert.equal(completeKey({ ...human('Ready for Agent'), owner: 'agent' }), 'agent')
+  // Stopped, the reminder is yours again.
+  assert.equal(completeKey({ ...human('To do'), agent: { status: 'stopped' } }), 'complete')
+})
+
+test('C makes a reminder in In progress when pressed there, and in To do anywhere else', () => {
+  assert.equal(createColumn('In progress'), 'In progress')
+  for (const column of ['To do', 'Ready for Agent', 'Needs you', 'Done', null]) assert.equal(createColumn(column), 'To do', column)
 })

@@ -121,6 +121,35 @@
 .rk-msg-prose .aui-md :where(p, li) {
   color: inherit;
 }
+/* A partial result (#173): the words of a run that ended before finishing, boxed apart from an
+   answer. The head and the prose share the content slot's indent, so the text stays in line. */
+.rk-partial {
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-left: 2px solid var(--rk-attention);
+  border-radius: 0.2rem;
+  padding: 0.5rem 0;
+}
+.rk-partial-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0 0 0.375rem;
+  padding: 0 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+.rk-partial-mark {
+  flex: none;
+  color: var(--rk-attention);
+}
+.rk-partial-title {
+  font-weight: 600;
+  color: var(--rk-text-primary);
+}
+.rk-partial-why {
+  color: var(--rk-text-secondary);
+}
 /* You: on the right, like a normal chat, in core's bordered user box hugging its text. */
 .rk-msg-you {
   align-items: flex-end;
@@ -166,6 +195,17 @@
 }
 .rk-tl-details-toggle {
   margin-left: auto;
+}
+/* Notes and details and Open in Hermes are host quiet buttons whose ink falls under 4.5:1 in
+   several themes (ticket 218: Everforest light 2.19:1), so they take the plugin's bounded ink like
+   the Snooze beside them. */
+.rk-tl-details-toggle,
+.rk-tl-open {
+  color: var(--rk-text-secondary);
+}
+.rk-tl-details-toggle:hover,
+.rk-tl-open:hover {
+  color: var(--rk-text-primary);
 }
 .rk-tl-details-caret {
   transition: transform 100ms ease-out;
@@ -214,6 +254,108 @@
 }
 .rk-composer-note[data-tone='danger'] {
   color: var(--rk-danger-text);
+}
+/* Result files (ticket 172): the files a result handed back, just above Accept. The list scrolls
+   past a few rows and an open preview past a third of the window, so the composer stays in view. */
+.rk-files {
+  display: flex;
+  max-height: min(60vh, 28rem);
+  flex-direction: column;
+  gap: 0.25rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rk-file {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 0.375rem;
+  padding: 0.375rem 0.375rem 0.375rem 0.5rem;
+}
+.rk-file-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.rk-file-tile {
+  display: inline-grid;
+  width: 2.25rem;
+  height: 2rem;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 0.25rem;
+  background: var(--rk-agent-fill);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--rk-agent-text);
+}
+.rk-file[data-missing] .rk-file-tile {
+  background: var(--rk-fill-soft);
+  color: var(--rk-text-tertiary);
+}
+.rk-file-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+}
+.rk-file-name {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--rk-text-primary);
+}
+.rk-file[data-missing] .rk-file-name {
+  color: var(--rk-text-secondary);
+  text-decoration: line-through;
+}
+.rk-file-meta {
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--rk-text-secondary);
+}
+.rk-file-preview {
+  max-height: min(34vh, 18rem);
+  overflow: auto;
+  border-top: 1px solid var(--ui-stroke-tertiary);
+  padding: 0.5rem 0.25rem 0.125rem;
+  font-size: var(--conversation-text-font-size);
+  color: var(--rk-text-primary);
+  overflow-wrap: anywhere;
+}
+.rk-file-preview .aui-md,
+.rk-file-preview .aui-md :where(p, li) {
+  color: inherit;
+}
+.rk-file-text-body {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  white-space: pre-wrap;
+}
+.rk-file-image {
+  display: block;
+  max-width: 100%;
+  max-height: min(30vh, 16rem);
+  margin: 0 auto;
+  object-fit: contain;
+}
+.rk-file-wait {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--rk-text-secondary);
 }
 .rk-composer {
   display: flex;
@@ -275,6 +417,79 @@
 .rk-send:focus-visible {
   outline: 2px solid var(--rk-focus);
   outline-offset: 2px;
+}
+/* Quick replies (#171): a question's choices as numbered rows on the composer's own surface, like
+   the question pickers in T3 Code and Claude Code. "Type your own" swaps in the composer. */
+.rk-composer[hidden] {
+  display: none;
+}
+.rk-quick {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.3rem;
+  background: var(--rk-composer-fill);
+  padding: 0.25rem;
+}
+.rk-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2rem;
+  border: 0;
+  border-radius: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  background: transparent;
+  font: inherit;
+  font-size: var(--conversation-text-font-size);
+  line-height: 1.25rem;
+  text-align: left;
+  color: var(--rk-text-primary);
+  cursor: pointer;
+}
+.rk-quick-row:hover:not([aria-disabled='true']) {
+  background: var(--ui-row-hover-background);
+}
+.rk-quick-row:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-quick-row[aria-disabled='true'] {
+  cursor: default;
+  color: var(--rk-text-tertiary);
+}
+.rk-quick-row[data-picked='true'] {
+  background: var(--rk-selection);
+  color: var(--rk-text-primary);
+}
+.rk-quick-num {
+  display: inline-grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  place-items: center;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.25rem;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--rk-text-secondary);
+}
+.rk-quick-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.rk-quick-row[data-own='true'] .rk-quick-text {
+  color: var(--rk-text-secondary);
+}
+.rk-quick-retry {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--rk-text-secondary);
 }
 
 /* Occurrences, notices, problems, loading */
@@ -389,4 +604,125 @@
   place-items: center;
   font-size: 0.95rem;
   line-height: 1;
+}
+
+/* The task's Hermes chat (ticket 04): T3 Code's turn fold (MessagesTimeline.tsx TurnFoldTimelineRow,
+   TimelineWorkGroupRows.tsx) drawn in core chat's scaffold. The fold row and "Working for" sit
+   under the turn's prompt over a hairline: the label, then the chevron, the time at the far end.
+   Work rows are compact scaffold lines in the Hermes column; the live step shines (T3's
+   live-tool-shine: a bright band sweeping the label, in steps, still under reduced motion). */
+.rk-fold {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.75rem;
+  border-bottom: 1px solid var(--ui-stroke-tertiary);
+  padding: 0.125rem 0 0.375rem;
+  font-size: var(--conversation-tool-font-size, 0.6875rem);
+  line-height: var(--conversation-line-height, 1.125rem);
+  font-variant-numeric: tabular-nums;
+  color: var(--rk-text-tertiary);
+}
+.rk-fold-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: -0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  padding: 0 0.25rem;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+  transition: color 100ms ease-out;
+}
+.rk-fold-toggle:hover {
+  color: var(--rk-text-primary);
+}
+.rk-fold-toggle:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-fold-time {
+  margin-left: auto;
+  font-size: 0.625rem;
+  color: var(--rk-text-quaternary);
+  opacity: 0;
+  transition: opacity 100ms ease-out;
+}
+.rk-fold:hover .rk-fold-time,
+.rk-fold:focus-within .rk-fold-time {
+  opacity: 1;
+  transition: none;
+}
+.rk-work {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  padding-left: 0.75rem;
+  font-size: var(--conversation-tool-font-size, 0.6875rem);
+  line-height: var(--conversation-line-height, 1.125rem);
+  color: var(--rk-text-tertiary);
+}
+/* Steps read as one list, not as separate messages. */
+.rk-thread > .rk-work + .rk-work {
+  margin-top: -0.625rem;
+}
+.rk-work-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-work-mark {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--rk-danger-text);
+}
+.rk-work-meta {
+  flex-shrink: 0;
+  font-size: 0.625rem;
+  color: var(--rk-text-quaternary);
+}
+.rk-work[data-row='error'] {
+  align-items: flex-start;
+  color: var(--rk-danger-text);
+}
+.rk-work-error {
+  white-space: normal;
+}
+.rk-shine {
+  color: var(--rk-text-tertiary);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .rk-shine {
+    background-image:
+      linear-gradient(to right, transparent, var(--rk-text-primary), transparent),
+      linear-gradient(var(--rk-text-tertiary), var(--rk-text-tertiary));
+    background-repeat: no-repeat;
+    background-size:
+      4.5rem 100%,
+      100% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: rk-shine 2.2s steps(30) infinite;
+  }
+}
+@keyframes rk-shine {
+  from {
+    background-position:
+      -4.5rem 0,
+      0 0;
+  }
+  to {
+    background-position:
+      calc(100% + 4.5rem) 0,
+      0 0;
+  }
 }

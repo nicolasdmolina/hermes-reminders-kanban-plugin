@@ -6,9 +6,10 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { openRemindersApp } from '../api/client.js'
 import { RerunAsk } from '../delegation/Agent.jsx'
 import { dueInfo } from '../lib/cards.js'
-import { acceptUnsure, advanceQuestion, isRecurring, notDue, occurrenceStoppable, rerunMode, retryRequest, SCOPES, seriesHeldText, sourcePaused } from '../lib/occurrences.js'
+import { acceptUnsure, advanceQuestion, isRecurring, notDue, occurrenceStoppable, rerunMode, retryRequest, SCOPES, seriesHeldText, sourcePaused, unconfirmedStop } from '../lib/occurrences.js'
+import { recoveryButtons } from '../lib/recovery.js'
 import { BILLING_ROUTE, REPAIR_ROUTE } from '../recovery/Recovery.jsx'
-import { TaskViewContext } from './taskView.js'
+import { AskForChangesContext, TaskViewContext } from './taskView.js'
 import './styles.js'
 
 /**
@@ -78,6 +79,7 @@ export function DelegateChoice({ card, editor, recurring }) {
  */
 export function OccurrenceActions({ card, editor, onClose, recurring }) {
   const view = useContext(TaskViewContext)
+  const onAsk = useContext(AskForChangesContext)
   const [asking, setAsking] = useState(false)
   const agent = card?.agent
   const row = agent?.row
@@ -103,6 +105,13 @@ export function OccurrenceActions({ card, editor, onClose, recurring }) {
   // The conversation's attempts are the task's Hermes runs, once it shows this occurrence.
   const showing = view?.kind === 'resolved' && view.selectedOccurrence === row.key
   const runs = showing ? view.attempts : null
+  // This occurrence's partial result on screen: Ask for changes, by a one-off task's rule
+  // (recoveryButtons): beside Stop while the run needs a check, before Retry once it is cleared.
+  const ask = onAsk && showing && recoveryButtons(agent.recovery, { ask: true }).includes('ask') ? (
+    <Button onClick={onAsk} size="xs" variant="secondary">
+      Ask for changes
+    </Button>
+  ) : null
   // Consent covers the work on screen: only while the dialog shows this occurrence's own run.
   const possible = rerunMode(row, runs, card.source)
   const mode = possible === 'confirm' && !showing ? null : possible
@@ -119,7 +128,17 @@ export function OccurrenceActions({ card, editor, onClose, recurring }) {
   // A failed run the owner check cleared: Retry starts a new attempt on the same occurrence.
   if (agent.action === 'retry' && retryRequest(row)) {
     return (
-      <OccurrenceStop after={<OccurrenceRetry card={card} editor={editor} recurring={recurring} />} card={card} editor={editor} recurring={recurring} />
+      <OccurrenceStop
+        after={
+          <>
+            {ask}
+            <OccurrenceRetry card={card} editor={editor} recurring={recurring} />
+          </>
+        }
+        card={card}
+        editor={editor}
+        recurring={recurring}
+      />
     )
   }
   // A capacity wait is queued work: Stop, never the owner-check line.
@@ -140,7 +159,9 @@ export function OccurrenceActions({ card, editor, onClose, recurring }) {
             <Button onClick={() => (onClose?.(), host.navigate(REPAIR_ROUTE))} size="xs" variant="secondary">
               Repair sign-in
             </Button>
-          ) : null
+          ) : (
+            ask
+          )
         }
         card={card}
         editor={editor}
@@ -171,14 +192,15 @@ export function OccurrenceActions({ card, editor, onClose, recurring }) {
     return <OccurrenceStop card={card} editor={editor} recurring={recurring} />
   }
   if (row.status !== 'needs_reconciliation' && !sourcePaused(row)) return null
-  // A Stop whose termination is uncertain: ticket 13's words; Reminders didn't change.
-  if (row.stop_intent) {
+  // A Stop or pause Hermes couldn't confirm: Reminders didn't change, and Stop again is the only
+  // retry (a tick never sends it on its own).
+  if (unconfirmedStop(row)) {
     return (
-      <div className="rk-agent-actions">
+      <OccurrenceStop card={card} editor={editor} recurring={recurring}>
         <span className="rk-agent-why" data-tone="danger" role="status">
           Hermes couldn't confirm it stopped. It stays here until that's checked.
         </span>
-      </div>
+      </OccurrenceStop>
     )
   }
   // Accepted, but Hermes couldn't confirm the check-off: nothing changed in Reminders, so say what to do.

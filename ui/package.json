@@ -10,6 +10,7 @@
     "check": "node build.mjs && node --test 'test/*.test.js'"
   },
   "devDependencies": {
+    "@tanstack/react-query": "5.104.1",
     "esbuild": "0.25.10",
     "jsdom": "29.1.1",
     "react": "19.3.0",

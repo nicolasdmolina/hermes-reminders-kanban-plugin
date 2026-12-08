@@ -3,8 +3,10 @@
 import fcntl
 import hashlib
 import json
+import logging
 import sqlite3
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -12,6 +14,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from reminders_kanban import agent_settings
 from reminders_kanban.api.preview import Home, card, operate
 from reminders_kanban.claims import claims, classify, holder, mac_name, same_but_claims
 from reminders_kanban.links import Links
@@ -22,13 +25,25 @@ from reminders_kanban.store.preview import PreviewStore
 from reminders_kanban.workflow.reconciliation import terminal
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+# A save slower than this logs its summary as a warning, so it shows where INFO is dropped.
+SLOW_SAVE_S = 5
+
+
+@contextmanager
+def _noted(mark, step):
+    """Marks `step` between two locks taken in one `with`."""
+    mark(step)
+    yield
+
+
 DEFAULT_LABELS = {"agent": "[Agent]", "ready": "[Agent · Ready]"}
 
 
 class Action(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation_id: str = Field(min_length=1, max_length=200)
-    action: Literal["create", "edit", "progress", "complete", "reopen", "labels"]
+    action: Literal["create", "edit", "progress", "complete", "reopen", "labels", "undo"]
     expected: dict[str, Any] | None = None
     fields: dict[str, Any] = Field(default_factory=dict)
 
@@ -101,6 +116,17 @@ def patched(current, fields):
     return True
 
 
+def restored(before, current):
+    """True when `current` is `before` again, as an undo leaves it: only `modified` differs (a due
+    date's leap-month flag reads back unset or false alike, as the helper allows)."""
+    def plain(source):
+        due = source.get("due")
+        if isinstance(due, dict) and not due.get("isLeapMonth"):
+            due = {**due, "isLeapMonth": None}
+        return {**source, "due": due, "modified": None}
+    return set(before) == set(current) and plain(before) == plain(current)
+
+
 class Human:
     # How long after a write went unanswered before its helper's absence is trusted.
     grace = 20
@@ -150,6 +176,22 @@ class Human:
         with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
             return db.execute(
                 "SELECT 1 FROM delegated WHERE source=?", (source["id"],)
+            ).fetchone() is not None
+
+    def occurrence_run(self, source):
+        """Whether this Mac's Hermes has a run of this repeating reminder not yet accepted (going,
+        waiting or stopped, claim gone or not): the board shows it as Hermes's (occurrences.js).
+        A run a later run replaced is history there, so here too."""
+        path = self.home / "reminders-kanban/current-occurrences.sqlite3"
+        if not path.exists():
+            return False
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+            return db.execute(
+                "SELECT 1 FROM delegated WHERE json_extract(state, '$.status') IS NOT 'done' AND"
+                " ? IN (json_extract(state, '$.expected.id'), json_extract(state, '$.source.id'))"
+                " AND json_extract(state, '$.key') NOT IN (SELECT json_extract(state, '$.rerun_of')"
+                " FROM delegated WHERE json_extract(state, '$.rerun_of') IS NOT NULL)",
+                (source["id"],),
             ).fetchone() is not None
 
     def _live(self):
@@ -258,6 +300,44 @@ class Human:
                 (expected["id"], json.dumps({**state, "due": current.get("due")})),
             )
 
+    @staticmethod
+    def undo_record(db, completion):
+        """What marking done under operation `completion` left to undo: (the reminder as it was,
+        the helper's receipt {after, copy}), or None when that completion can't be taken back."""
+        if not isinstance(completion, str):
+            return None
+        for (state,) in db.execute(
+            "SELECT state FROM occurrences WHERE json_extract(state, '$.result_id') = ?",
+            (completion,),
+        ):
+            state = json.loads(state)
+            if state.get("undo") and (state.get("outcome") or {}).get("status") == "completed":
+                return state["expected"], state["undo"]
+        return None
+
+    @staticmethod
+    def progress_column(db, current):
+        kept = db.execute(
+            "SELECT state FROM human_progress WHERE id=?", (current["id"],)
+        ).fetchone()
+        return Human.kept_column(json.loads(kept[0]) if kept else None, current)
+
+    def settle_undo(self, db, fields, outcome):
+        """An unanswered undo, from fresh reads: put back → ok; untouched → not_saved."""
+        before, undo = self.undo_record(db, fields["completion"])
+        current = self.call("read", id=before["id"])
+        try:
+            copy = self.call("read", id=undo["copy"]["id"])
+        except helper.HelperError as exc:
+            if exc.code != "not_found":
+                raise
+            copy = None
+        if copy is None and restored(before, current):
+            return outcome("ok", current=current, column=self.progress_column(db, current))
+        if copy == undo["copy"] and current == undo["after"]:
+            return outcome("not_saved", current=current)
+        return outcome("conflict", reason="changed_since_done", current=current)
+
     def reconcile_reopen(self, db, expected, fields, outcome):
         current = self.call("read", id=expected["id"])
         ignored = {"completed", "completedAt", "modified"}
@@ -304,7 +384,7 @@ class Human:
         grace period has passed. Returns the recorded outcome, or None while that isn't known.
         """
         action, expected, fields = payload["action"], payload["expected"], payload["fields"]
-        if action not in {"create", "edit", "complete", "reopen"}:
+        if action not in {"create", "edit", "complete", "reopen", "undo"}:
             return None
         row = db.execute(
             "SELECT request, at, failed, gone FROM human_pending WHERE id=?", (operation_id,)
@@ -332,7 +412,14 @@ class Human:
 
         owner = hashlib.sha256(str(self.home).encode()).hexdigest()
         try:
-            if action in {"complete", "reopen"}:
+            if action == "undo":
+                try:
+                    result = self.settle_undo(db, fields, outcome)
+                except helper.HelperError as exc:
+                    if exc.code != "not_found":
+                        return None
+                    result = outcome("not_found")
+            elif action in {"complete", "reopen"}:
                 result = self.confirm(db, operation_id, payload, outcome)
                 if not result:
                     try:
@@ -364,16 +451,35 @@ class Human:
                     else:
                         result = outcome("conflict", current=current)
             else:
-                rows = self.call("completion-read", calendarId=fields["calendarId"])
-                made = [
-                    r for r in rows
-                    if r.get("title") == fields["title"] and not r.get("completed")
-                    and (at is None or created_at(r) >= at - 5)
-                ]
-                result = (
-                    outcome("ok", current=made[0], card=card(made[0], owner))
-                    if made else outcome("not_saved")
-                )
+                late = helper.late_answer(launched) or {}
+                made = late.get("result") if late.get("ok") else None
+                refused = late.get("ok") is False and (late.get("error") or {}).get("code")
+                if isinstance(made, dict) and made.get("id"):
+                    # The helper's own answer, come after all, names the reminder this create made.
+                    try:
+                        current = self.call("read", id=made["id"])
+                    except helper.HelperError as exc:
+                        if exc.code != "not_found":
+                            return None
+                        result = outcome("not_found")
+                    else:
+                        result = outcome("ok", current=current, card=card(current, owner))
+                elif refused in {"bad_request", "not_found", "access_denied"}:
+                    # Refused before saving. Any failure from the save on is uncertain, and an
+                    # answer it could not write out (encoding_failed) may follow a save.
+                    result = outcome("not_saved")
+                else:
+                    rows = self.call("completion-read", calendarId=fields["calendarId"])
+                    found = [
+                        r for r in rows
+                        if r.get("title") == fields["title"] and not r.get("completed")
+                        and (at is None or created_at(r) >= at - 5)
+                    ]
+                    # Found by title alone: it may be another reminder of the same name.
+                    result = (
+                        outcome("ok", current=found[0], card=card(found[0], owner), matched="title")
+                        if found else outcome("not_saved")
+                    )
         except Exception:
             return None
         db.execute(
@@ -381,6 +487,7 @@ class Human:
         )
         db.execute("DELETE FROM human_pending WHERE id=?", (operation_id,))
         db.commit()
+        helper.forget(launched)
         return result
 
     def board(self):
@@ -467,6 +574,39 @@ class Human:
         return result
 
     def apply(self, request):
+        """Runs one action, logging how long each lock wait and helper call took. Only the
+        operation ID, action, step and status are logged, never reminder text."""
+        started = time.monotonic()
+        operation, action = request.operation_id, request.action
+
+        def mark(step):
+            logger.info("reminders-kanban: save %s (%s) %s at %.2fs",
+                        operation, action, step, time.monotonic() - started)
+
+        plain = self.call
+
+        def timed(op, **fields):
+            try:
+                return plain(op, **fields)
+            finally:
+                mark(f"helper {op} returned")
+
+        mark("started")
+        self.call = timed
+        status = "error"
+        try:
+            result = self._apply(request, mark)
+            status = result.get("status")
+            return result
+        finally:
+            self.call = self.completion.call = plain
+            elapsed = time.monotonic() - started
+            (logger.warning if elapsed >= SLOW_SAVE_S else logger.info)(
+                "reminders-kanban: save %s (%s) finished %s in %.2fs",
+                operation, action, status, elapsed,
+            )
+
+    def _apply(self, request, mark):
         payload = request.model_dump()
         encoded = json.dumps(payload, sort_keys=True)
         expected, fields, action = request.expected, request.fields, request.action
@@ -481,8 +621,13 @@ class Human:
             }
 
         # Shared adapter lock plus the existing profile store lock, held across calls.
-        with WRITE_LOCK.open("a") as lock, self.store.locked() as db:
+        label_change = agent_settings.locked(self.home) if action == "labels" else nullcontext()
+        with WRITE_LOCK.open("a") as lock, self.store.locked() as db, \
+                _noted(mark, "got state lock"), label_change:
+            if action == "labels":
+                mark("got settings lock")
             fcntl.flock(lock, fcntl.LOCK_EX)
+            mark("got write lock")
             previous = db.execute(
                 "SELECT * FROM human_operations WHERE id=?", (request.operation_id,)
             ).fetchone()
@@ -571,6 +716,12 @@ class Human:
                             # off after a Stop): the same reminder, so go on from the fresh copy.
                             expected = current
                         if current != expected or (current["completed"] and action != "reopen"):
+                            # An undo's reason is that the reminder is no longer as marking done
+                            # left it, whichever copy of it the board last read.
+                            if action == "undo":
+                                return outcome(
+                                    "conflict", reason="changed_since_done", current=current
+                                )
                             return outcome("conflict", current=current)
                         labels = self.labels(db)
                         if action == "reopen":
@@ -587,6 +738,22 @@ class Human:
                                 return outcome(origin, current=current)
                         if any(current["title"].startswith(v) for v in labels.values()):
                             return outcome("conflict", reason="agent_owned", current=current)
+                        if action == "undo":
+                            # Only a repeating reminder this board marked done, and only while it
+                            # is exactly as marking done left it (UndoCompletion.swift).
+                            record = (
+                                self.undo_record(db, fields.get("completion"))
+                                if set(fields) == {"completion"} else None
+                            )
+                            # Nor one Hermes has had: its own workflow takes it back (as reopen).
+                            if (not record or record[1]["after"]["id"] != current["id"]
+                                    or self.agent_owned(current, labels)
+                                    or self.occurrence_run(current)):
+                                return outcome("undo_unavailable", current=current)
+                            if current != record[1]["after"]:
+                                return outcome(
+                                    "conflict", reason="changed_since_done", current=current
+                                )
                     if action in {"create", "edit"}:
                         if not fields or not set(fields) <= {
                             "title",
@@ -664,6 +831,15 @@ class Human:
                         if action == "reopen":
                             self.call("human-reopen", id=expected["id"], expected=expected)
                             result = self.reconcile_reopen(db, expected, fields, outcome)
+                        elif action == "undo":
+                            before, undo = record
+                            current = self.call(
+                                "undo-completion", before=before, after=undo["after"],
+                                copy=undo["copy"],
+                            )
+                            result = outcome(
+                                "ok", current=current, column=self.progress_column(db, current)
+                            )
                         elif action == "complete":
                             rows = self.call("completion-read", calendarId=expected["calendarId"])
                             if expected not in rows or (
@@ -692,8 +868,9 @@ class Human:
                                     (json.dumps(state), occurrence),
                                 )
                                 db.commit()
+                                receipt = None
                                 try:
-                                    self.call("complete-occurrence", expected=expected)
+                                    receipt = self.call("complete-occurrence", expected=expected)
                                 except helper.HelperError as exc:
                                     if exc.code in {
                                         "conflict",
@@ -715,9 +892,28 @@ class Human:
                                     "SELECT * FROM occurrences WHERE id=?", (occurrence,)
                                 ).fetchone()
                                 completed = service._reconcile(db, row, state)
+                                # A repeating reminder's completion can be undone when the helper
+                                # named the one copy it made and that is the history found here.
+                                undo = receipt.get("undo") if isinstance(receipt, dict) else None
+                                undoable = (
+                                    isinstance(undo, dict)
+                                    and completed["status"] == "completed"
+                                    and (undo.get("copy") or {}).get("id")
+                                    == completed["history_id"]
+                                    and (undo.get("after") or {}).get("id") == expected["id"]
+                                )
+                                if undoable:
+                                    state["undo"] = undo
+                                    db.execute(
+                                        "UPDATE occurrences SET state=? WHERE id=?",
+                                        (json.dumps(state), occurrence),
+                                    )
+                                    db.commit()
                                 result = outcome(
                                     "ok" if completed["status"] == "completed" else "uncertain",
-                                    completion=completed,
+                                    completion=completed, undo=bool(undoable),
+                                    # What its undo names as `expected`, whatever the board reads.
+                                    **({"current": undo["after"]} if undoable else {}),
                                 )
                         else:
                             current = (
@@ -744,7 +940,9 @@ class Human:
                     }
                     else "uncertain",
                     current=exc.current,
-                    reason="move_in_reminders" if exc.code == "move_refused" else None,
+                    reason="move_in_reminders" if exc.code == "move_refused"
+                    else "changed_since_done" if action == "undo" and exc.code == "conflict"
+                    else None,
                 )
             except Exception:
                 # Any failure after intent may have followed an external save.

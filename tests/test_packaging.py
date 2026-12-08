@@ -144,7 +144,9 @@ def test_package_rebuild_has_identical_file_bytes(tmp_path):
 def test_public_source_allowlist_excludes_private_history_and_proofs():
     files = {str(path) for path in release["source_files"]()}
     assert {"README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/codicons.txt",
-            "ui/package-lock.json", "uv.lock",
+            "ui/package-lock.json", "uv.lock", "docs/media/marketplace-banner.png",
+            "ui/test/fixtures/model-availability.json", "tests/fixtures/chat-rows-04.json",
+            "ui/test/helpers/pickup-sdk.jsx", "scripts/test-lists/run.py",
             "scripts/package-plugin", "scripts/prepare-public-release",
             "tests/test_packaging.py", ".github/workflows/ci.yml", "docs/media/demo.mp4"} <= files
     assert not any(path.startswith((".git/", ".scratch/", ".claude/", "plugin/",

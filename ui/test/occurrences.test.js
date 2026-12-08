@@ -121,6 +121,8 @@ test('a paused match is shown as needing you, never as a continuation', () => {
   // A Reminders change: the card says Paused (attention), not a vague alarm.
   assert.equal(placed.agent.label, 'Paused')
   assert.equal(placed.agent.tone, 'attention')
+  // The card's line is the dialog's: what changed in Reminders.
+  assert.equal(placed.agent.waitingText, 'Due date moved from Nov 6 to Nov 7')
   // The reminder now says Nov 7; the dialog names the occurrence Hermes had.
   assert.equal(occurrenceDialog(placed).pill.label, 'Nov 6 · This occurrence')
   assert.equal(placed.occurrence.role, 'delegated')
@@ -298,8 +300,8 @@ test('an answer drops the fields the backend dropped, and keeps the views only G
 
 test('an occurrence review reads its /occurrences row, not the one-off attention feed', () => {
   const occ = { status: 'ok', tasks: [{ key: 'K', task_id: 't1', review_available: true, required_action: 'review', state: 'result' }, { key: 'Q', task_id: 't2', review_available: false, required_action: 'reply', state: 'question' }] }
-  assert.deepEqual(occurrenceAttention(occ, 't1'), { key: 'K', review: true, question: false })
-  assert.deepEqual(occurrenceAttention(occ, 't2'), { key: 'Q', review: false, question: true })
+  assert.deepEqual(occurrenceAttention(occ, 't1'), { key: 'K', review: true, question: false, refused: null })
+  assert.deepEqual(occurrenceAttention(occ, 't2'), { key: 'Q', review: false, question: true, refused: null })
   assert.equal(occurrenceAttention(occ, 'one-off'), null)
   // No occurrences on this Hermes: not one. A failed read (Reminders access, an error): can't tell.
   assert.equal(occurrenceAttention({ status: 'setup_required' }, 't1'), null)
@@ -359,4 +361,46 @@ test('an accepted occurrence whose check-off is unconfirmed is not called a Remi
   assert.equal(placed.agent.label, 'Check what happened')
   assert.equal(occurrenceEntry(unsure).state, 'Check what happened')
   assert.equal(occurrenceDialog(placed).paused, null)
+})
+
+test('a changed reminder reads Paused only once Hermes verified the pause (review round 7)', () => {
+  const held = (progress, state) => row('k1', 6, 'needs_reconciliation', { reason: 'source_occurrence_changed', stop_progress: progress, state })
+  // Still clearing the chat: Working, never Paused.
+  const stopping = held('stopping', 'active')
+  const [working] = place([card(reminder('R', 7))], ok([stopping]))
+  assert.notEqual(working.agent.label, 'Paused')
+  assert.equal(sourcePaused(stopping), false)
+  assert.notEqual(occurrenceEntry(stopping, NOW).state, 'Paused')
+  // Gave up: Needs you, never Paused.
+  const gaveUp = held('unverified', 'needs_reconciliation')
+  const [needs] = place([card(reminder('R', 7))], ok([gaveUp]))
+  assert.equal(needs.column, 'Needs you')
+  assert.notEqual(needs.agent.label, 'Paused')
+  assert.notEqual(occurrenceEntry(gaveUp, NOW).state, 'Paused')
+  // Verified: Paused.
+  const verified = held(null, 'needs_reconciliation')
+  const [paused] = place([card(reminder('R', 7))], ok([verified]))
+  assert.equal(paused.agent.label, 'Paused')
+  assert.equal(occurrenceEntry(verified, NOW).state, 'Paused')
+})
+
+test('a result Accept refused on an occurrence retries that result’s run, here and in the dialog', async () => {
+  const { retryRequest } = await import('../src/lib/occurrences.js')
+  const refused = row('k1', 6, 'result', { state: 'result', accept_refused: { run_id: 4, reason: 'A newer message…' } })
+  assert.deepEqual(retryRequest(refused), { action: 'retry', occurrence_id: 'k1', run_id: 4 })
+  assert.deepEqual(occurrenceAttention(ok([refused]), 't_k1').refused, { run_id: 4, reason: 'A newer message…' })
+  // A newer attempt replaced it: no refusal left to retry.
+  assert.equal(occurrenceAttention(ok([{ ...refused, state: 'active' }]), 't_k1').refused, null)
+  assert.equal(retryRequest({ ...refused, state: 'active' }), null)
+})
+
+test('a recurring stop or pause Hermes couldn’t confirm offers Stop again in its Needs-you footer (review round 7)', async () => {
+  const { unconfirmedStop } = await import('../src/lib/occurrences.js')
+  // The stop gave up: Stop is the only retry.
+  assert.equal(unconfirmedStop(row('k1', 6, 'needs_reconciliation', { stop_intent: true, stop_progress: 'unverified' })), true)
+  // A pause (a changed reminder) that gave up, too.
+  assert.equal(unconfirmedStop(row('k1', 6, 'needs_reconciliation', { reason: 'source_occurrence_changed', stop_progress: 'unverified' })), true)
+  // Verified, or still clearing: not this footer.
+  assert.equal(unconfirmedStop(row('k1', 6, 'needs_reconciliation', { reason: 'source_occurrence_changed', stop_progress: null })), false)
+  assert.equal(unconfirmedStop(row('k1', 6, 'stopped', { stop_intent: true })), false)
 })

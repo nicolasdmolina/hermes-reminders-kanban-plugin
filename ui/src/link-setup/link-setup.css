@@ -61,9 +61,12 @@
   font-size: 0.6875rem;
   color: var(--rk-text-secondary);
 }
-.rk-facts dd > .rk-link-host,
-.rk-pickup-facts dd > .rk-link-host {
+.rk-facts dd > .rk-link-host {
   max-width: 14rem;
+}
+/* The popover row also holds its Change button. */
+.rk-pickup-facts dd > .rk-link-host {
+  max-width: 7.5rem;
 }
 .rk-pickup-local {
   color: var(--rk-text-tertiary);

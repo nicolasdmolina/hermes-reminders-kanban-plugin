@@ -18,6 +18,7 @@ import { sourceIdFor } from './task-link.js'
 import { STATUS } from './placement.js'
 import { SOURCE_TEXT } from './reconciliation.js'
 import { currentRecovery, recoveryView } from './recovery.js'
+import { holdSince } from './waiting.js'
 
 export const SCOPES = {
   this_occurrence: 'This occurrence',
@@ -34,7 +35,19 @@ const rowsOf = occ => (occ?.status === 'ok' && Array.isArray(occ.tasks) ? occ.ta
 export const acceptUnsure = row => row?.status === 'needs_reconciliation' && Boolean(row.accepted) && !row.stop_intent
 
 export const sourcePaused = row =>
-  Boolean(row) && !row.stop_intent && row.reason === 'source_occurrence_changed' && (row.status === 'needs_reconciliation' || row.status === 'paused')
+  Boolean(row) && !row.stop_intent && !stopUnsettled(row) && row.reason === 'source_occurrence_changed' && (row.status === 'needs_reconciliation' || row.status === 'paused')
+
+/** A stop or pause Hermes hasn't verified (GET /occurrences `stop_progress`: `stopping` while it
+ *  clears the chat, `unverified` once it gave up). Never Paused or Stopped until it is. */
+export const stopUnsettled = row => Boolean(row?.stop_progress)
+
+/** A stop or pause Hermes couldn't confirm (it gave up): the occurrence's Needs-you footer says so
+ *  and offers Stop, the only retry (a board tick never sends it again on its own). */
+export const unconfirmedStop = row =>
+  row?.status === 'needs_reconciliation' && Boolean(row.task_id) && (Boolean(row.stop_intent) || row.stop_progress === 'unverified')
+
+/** Held by a Reminders change (or another check) with its pause verified: the card says Paused. */
+const heldPaused = row => row.status === 'needs_reconciliation' && !row.stop_intent && !acceptUnsure(row) && !stopUnsettled(row)
 
 /** An Every occurrence row admission holds until its due time (recurring-contract.md: `not_due`;
  *  the task's view reads `waiting_due`). It can't run yet, so it waits in To do. */
@@ -62,7 +75,8 @@ export function occurrenceAttention(occ, taskId) {
   if (occ?.status !== 'ok' || !Array.isArray(occ.tasks)) return undefined
   const row = taskId ? rowsOf(occ).find(task => task.task_id === taskId) : null
   if (!row) return null
-  return { key: row.key, review: row.review_available === true, question: row.required_action === 'reply' && row.state === 'question' }
+  // refused: Accept refused this result for good (its reason and run); the dialog offers Retry.
+  return { key: row.key, review: row.review_available === true, question: row.required_action === 'reply' && row.state === 'question', refused: row.state === 'result' ? (row.accept_refused ?? null) : null }
 }
 
 /** Whether an occurrence's footer offers Stop: queued or running work (agent: agentState of its row).
@@ -84,7 +98,11 @@ export const resolveRequest = (row, answer) => ({
 /** POST /recurring/actions retry (recurring-contract.md) for an occurrence whose failed run the
  *  owner reconciled: the occurrence key and that run, never the reusable Apple ID. null when the
  *  row has no failed run to retry. */
-export const retryRequest = row => (row?.key && row.recovery?.run_id != null ? { action: 'retry', occurrence_id: row.key, run_id: row.recovery.run_id } : null)
+/** A result Accept refused for good retries that result's run (recovery.py retry_result). */
+export const retryRequest = row => {
+  const run = row?.state === 'result' && row.accept_refused?.run_id != null ? row.accept_refused.run_id : row?.recovery?.run_id
+  return row?.key && run != null ? { action: 'retry', occurrence_id: row.key, run_id: run } : null
+}
 
 const RESOLVE_REFUSALS = {
   stale_advance: 'Reminders changed again. Check the date, then answer again.',
@@ -179,7 +197,7 @@ export function occurrenceEntry(row, now = new Date()) {
     overdue: Boolean(due?.overdue),
     status: row.status,
     // Paused by a Reminders change: the picker says Paused, as the card and the pill do.
-    state: row.status === 'done' ? 'Accepted' : sourcePaused(row) || (row.status === 'needs_reconciliation' && !row.stop_intent && !acceptUnsure(row)) ? 'Paused' : notDue(row) ? 'Not started' : (recoveryLabel(row) ?? STATUS[liveStatus(row)]?.label ?? 'Check this task'),
+    state: row.status === 'done' ? 'Accepted' : sourcePaused(row) || heldPaused(row) ? 'Paused' : notDue(row) ? 'Not started' : (recoveryLabel(row) ?? STATUS[liveStatus(row)]?.label ?? 'Check this task'),
     scope: row.scope ?? 'this_occurrence',
     series: row.authorization_id ?? null,
     ended: row.series_state === 'ended'
@@ -194,7 +212,8 @@ const NOT_DUE = 'Not due yet'
 const LIVE = new Set(['active', 'question', 'result', 'waiting_source'])
 // Queued work is parked in Hermes (row status paused, live state ready): the picker says Queued, as the pill does.
 const queuedLive = row => row.status === 'paused' && row.state === 'ready' && row.guard?.status === 'active'
-const liveStatus = row => (queuedLive(row) ? 'ready' : LIVE.has(row.state) && !['stopped', 'needs_reconciliation', 'preparation_attention'].includes(row.status) ? row.state : row.status)
+// A pause or stop Hermes is still clearing still works.
+const liveStatus = row => (row.stop_progress === 'stopping' ? 'active' : queuedLive(row) ? 'ready' : LIVE.has(row.state) && !['stopped', 'needs_reconciliation', 'preparation_attention'].includes(row.status) ? row.state : row.status)
 
 // A failed attempt's recovery names the occurrence while it applies ("Waiting for capacity"), as on
 // its card; a new attempt that runs, asks or delivers replaces it.
@@ -285,12 +304,13 @@ export function withOccurrences(cards, occ, now = new Date()) {
       const series = seriesOf(row.authorization_id)
       // A Reminders change paused it: the card, the dialog pill and its notice all say Paused.
       // (An uncertain Stop keeps ticket 13's own label.)
-      const paused = (row.status === 'needs_reconciliation' && !row.stop_intent && !acceptUnsure(row)) || sourcePaused(row)
+      // Only once Hermes verified the pause: until then Working (or Needs you if it gave up).
+      const paused = heldPaused(row) || sourcePaused(row)
       // Every occurrence before its due time: Hermes has it, but it can't run until then.
       // GET /attention may read it live as waiting_due before the row carries the marker.
       const waiting = !paused && (notDue(row) || card.agent?.status === 'waiting_due')
       const agent = paused
-        ? { ...card.agent, label: 'Paused', tone: 'attention' }
+        ? { ...card.agent, label: 'Paused', tone: 'attention', waitingText: card.agent.column === 'Needs you' ? pauseText(row, card.source, now) : null }
         : waiting
           ? // Queued until its date: the card and pill say Not due yet, the thread's line says when.
             { ...card.agent, status: 'ready', column: 'To do', label: NOT_DUE, line: `Starts ${entryOf(row).date}`, tone: 'agent', action: null, waiting: false, notDue: true }
@@ -355,11 +375,13 @@ export function withOccurrences(cards, occ, now = new Date()) {
       : reading
         ? { column: 'In progress', label: SERIES_READING, tone: 'running', action: null }
         : { column: 'To do', label: 'Up next', tone: 'agent', action: null }
+    // A held series waits on you from its hold (#157): why, and since when (null when unrecorded).
+    const waits = held ? { waitingText: seriesHeldText(latest), waitingSince: holdSince(latest) } : {}
     return {
       ...card,
       owner: 'agent',
       column: card.source?.completed ? card.column : state.column,
-      agent: { ...state, status: series.status, waiting: false, queueIndex: null, nextCheckAt: null, row: series },
+      agent: { ...state, status: series.status, waiting: false, queueIndex: null, nextCheckAt: null, row: series, ...waits },
       occurrence: { ...occurrence, role: 'series', scope: 'every_occurrence' }
     }
   })
@@ -618,20 +640,23 @@ function short(message) {
 
 /**
  * Where Accept goes for the task behind a link: ticket 13's one-off route, or this occurrence's.
- * api: { get(path) } resolving JSON. Returns [path, body] or null when neither knows the task.
+ * api: { get(path) } resolving JSON. shown: the run whose result is on screen (taskView's
+ * resultRun); the board refuses Accept when a newer result replaced it. Returns [path, body] or
+ * null when neither knows the task.
  */
-export async function acceptRequest(api, taskId, { task, occurrence, occurrenceTaskId } = {}) {
+export async function acceptRequest(api, taskId, { task, occurrence, occurrenceTaskId, shown = null } = {}) {
+  const seen = shown == null ? {} : { run_id: shown }
   if (task?.task_id === taskId && !task.scope && task.expected?.id) {
-    return ['/delegation/actions', { action: 'accept', expected: { id: task.expected.id } }]
+    return ['/delegation/actions', { action: 'accept', expected: { id: task.expected.id }, ...seen }]
   }
   if (occurrenceTaskId === taskId && occurrence?.key && occurrence.review) {
-    return ['/occurrences/actions', { action: 'accept', occurrence_id: occurrence.key }]
+    return ['/occurrences/actions', { action: 'accept', occurrence_id: occurrence.key, ...seen }]
   }
   const [single, occ] = await Promise.allSettled([api.get('/delegation'), api.get('/occurrences')])
   const sourceId = single.status === 'fulfilled' ? sourceIdFor(single.value, taskId) : null
-  if (sourceId) return ['/delegation/actions', { action: 'accept', expected: { id: sourceId } }]
+  if (sourceId) return ['/delegation/actions', { action: 'accept', expected: { id: sourceId }, ...seen }]
   const row = occ.status === 'fulfilled' ? rowsOf(occ.value).find(task => task.task_id === taskId) : null
-  if (row) return ['/occurrences/actions', { action: 'accept', occurrence_id: row.key }]
+  if (row) return ['/occurrences/actions', { action: 'accept', occurrence_id: row.key, ...seen }]
   if (single.status === 'rejected') throw single.reason
   return null
 }

@@ -1,21 +1,33 @@
 // The /reminders-kanban page: picks setup, board, or a recovery screen from
 // the backend state (lib/state.js) and owns page-level UI state.
-import { Button, Codicon, Tip } from '@hermes/plugin-sdk'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Codicon, SearchField, SegmentedControl, Tip } from '@hermes/plugin-sdk'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useBoardData } from '../api/board-data.js'
 import { openPrivacySettings } from '../api/client.js'
-import { Board } from '../board/Board.jsx'
+import { usePreferences } from '../api/preferences.js'
+import { Board, FoldedRail } from '../board/Board.jsx'
 import { AgentActions, DelegateAction, ElsewhereActions, TheirTaskAction } from '../delegation/Agent.jsx'
 import { PickupControl, PickupReview } from '../delegation/Pickup.jsx'
+import { useAgentSettings } from '../delegation/useAgentSettings.js'
+import { useOpenElsewhere } from '../delegation/openElsewhere.js'
 import { useDelegation } from '../delegation/useDelegation.js'
 import { EditorCardActions, EditorHeaderActions, EditorLayer } from '../editor/Editor.jsx'
 import { useEditor } from '../editor/useEditor.js'
-import { selectedListNames, setTitleLabels, splitTitle } from '../lib/cards.js'
-import { BOARD_FOCUS, focusLeftBehind, refocus } from '../lib/focus.js'
+import { markNotPicked } from '../lib/agent-settings.js'
+import { groupCards, selectedListNames, selectedLists, setTitleLabels, splitTitle, withListDots } from '../lib/cards.js'
+import { boardCoverage, isListFailure, noticeText } from '../lib/coverage.js'
+import { BOARD_FOCUS, dialogReturn, focusLeftBehind, layoutLanding, layoutStop, refocus } from '../lib/focus.js'
 import { keepAgentOrder } from '../lib/placement.js'
-import { holdQueued, isStale, QUEUED_CHECKING, QUEUED_PICKUP_OFF, QUEUED_STALE, listsWithWork, startableReady } from '../lib/reconciliation.js'
-import { deriveView, NOTICES, PROBLEMS } from '../lib/state.js'
+import { holdQueued, isStale, QUEUED_BLOCKED, QUEUED_CHECKING, QUEUED_PICKUP_OFF, QUEUED_STALE, listsWithWork, startableReady } from '../lib/reconciliation.js'
+import { ariaShortcut } from '../lib/keys.js'
+import { LAYOUT_OPTIONS, shownLayout } from '../lib/layout.js'
+import { isFolded } from '../lib/preferences.js'
+import { focusesSearch, isSearching, overlayOpen, searchColumns, titleMatches } from '../lib/search.js'
+import { cardTaskId, splitSnoozed } from '../lib/snooze.js'
+import { deriveView, PROBLEMS } from '../lib/state.js'
+import { usePageKeys } from '../keyboard/Keyboard.jsx'
+import { List, ListPending } from '../list/List.jsx'
 import { Setup } from '../onboarding/Setup.jsx'
 import { needsYouKey } from '../lib/attention.js'
 import { AttentionChip, LooseTaskDialog, useTaskOpener } from '../questions/Attention.jsx'
@@ -24,13 +36,23 @@ import { ReconnectNotice } from '../reconcile/Reconnect.jsx'
 import { useReconnect } from '../reconcile/useReconnect.js'
 import { DelegateChoice, OccurrenceActions } from '../recurring/Occurrence.jsx'
 import { useRecurring } from '../recurring/useRecurring.js'
+import { SnoozeMenu } from '../snooze/SnoozeMenu.jsx'
+import { useSnoozes } from '../snooze/useSnoozes.js'
+import { ListsControl } from '../spotlight/ListsControl.jsx'
+import { useSpotlight } from '../spotlight/useSpotlight.js'
 import { defineStyles } from '../styles.js'
 import { TaskDialog } from '../task/TaskDialog.jsx'
+import { FilterChips } from '../views/FilterChips.jsx'
 import { useBoardView } from '../views/useBoardView.js'
 import { ViewControl, ViewNotice } from '../views/ViewControl.jsx'
 import css from './page.css'
+import { usePageWidth } from './usePageWidth.js'
 
 defineStyles(css)
+
+// Back from the search box: the card or row Tab stop, else Done's rail, a collapsed section's
+// header or Done's fold button (a View that hides every card leaves no card), else the lists button.
+const BOARD_RETURN = ['.rk-page [data-rk-card][tabindex="0"]', '.rk-page [data-rk-rail]', '.rk-page .rk-board .rk-fold', '.rk-page .rk-lists-trigger']
 
 // The time alone for today; with its day otherwise, so yesterday's read doesn't pass for today's.
 const timeOf = iso => {
@@ -55,16 +77,42 @@ function BoardScreen({ data }) {
   const [askRerunId, setAskRerunId] = useState(null)
   // A first-run save that fails keeps the picker (and its draft) up, and still ends on Review.
   const [firstRunSave, setFirstRunSave] = useState(false)
+  const [preferences, setPreference] = usePreferences()
+  // A page too narrow for the board shows the list, each width with its own pick (lib/layout.js). A
+  // reminder focused when resizing swaps the layout keeps focus in the other one.
+  const pageNode = useRef(null)
+  const carried = useRef(null)
+  const [measurePage, width, rows] = usePageWidth(next => {
+    carried.current = shownLayout(preferences, next) === layout ? null : layoutStop(document.activeElement)
+  })
+  const layout = shownLayout(preferences, width)
+  useLayoutEffect(() => {
+    const stop = carried.current
+    carried.current = null
+    // The landing can be off screen: a narrow board scrolls sideways.
+    if (stop && pageNode.current && refocus(document, layoutLanding(pageNode.current, stop))) document.activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [layout])
 
   const derived = deriveView({ ...data, reviewing, choosing })
   const view = firstRunSave && derived.step === 'lists' ? { ...derived, revising: false } : derived
   const envelope = view.envelope
+  // Which selected lists this board is missing: the notice names them, empty lanes stay quiet. A
+  // read that finds a list gone no longer returns it, so names seen this visit are kept to name it.
+  const seenLists = useRef(new Map())
+  for (const list of data.setup?.lists ?? []) if (!seenLists.current.has(list.id)) seenLists.current.set(list.id, list)
+  for (const list of envelope?.lists ?? []) seenLists.current.set(list.id, list)
+  const coverage = boardCoverage(view, [...seenLists.current.values()])
   // Titles drop the board's own labels, not only the default ones, everywhere below.
   setTitleLabels(envelope?.title_labels)
   // Occurrences still out (from useRecurring, which reads after useDelegation): with pickup off the
   // live task states still have to come in for them.
   const [occurrencesOut, setOccurrencesOut] = useState(false)
   const delegation = useDelegation(data.scope, data.previewUpdatedAt, { watching: occurrencesOut })
+  const agent = useAgentSettings(data.scope)
+  const boardIds = envelope?.setup?.selected_list_ids
+  const boardLists = useMemo(() => selectedLists(envelope), [envelope])
+  const spotlight = useSpotlight(boardIds ?? [])
+  const pickupLists = agent.settings?.pickup_lists
   // Repeating reminders' occurrences (ticket 21): their own read and tick, routed through one agent door.
   const recurring = useRecurring(data.scope, delegation, { onChoose: setOpenId })
   useEffect(() => setOccurrencesOut(Boolean(recurring.watching)), [recurring.watching])
@@ -79,7 +127,9 @@ function BoardScreen({ data }) {
     recurringQueued: (recurring.data?.tasks ?? []).some(row => row.status === 'ready')
   })
   const pickupOff = delegation.data?.status === 'ok' && delegation.data.pickup_enabled === false
-  const queuedHold = stale ? QUEUED_STALE : reconnect.checking ? QUEUED_CHECKING : pickupOff ? QUEUED_PICKUP_OFF : null
+  // Hermes refuses to start work here: the read answers with `blocked`, or (an older backend) not at all.
+  const blocked = delegation.data?.status === 'attention' || Boolean(delegation.data?.blocked)
+  const queuedHold = stale ? QUEUED_STALE : reconnect.checking ? QUEUED_CHECKING : blocked ? QUEUED_BLOCKED : pickupOff ? QUEUED_PICKUP_OFF : null
   // A task whose reminder is gone (deleted, found by the reconnect check) opens through its link.
   const [loose, setLoose] = useState(null)
   // The open task's own link, so a reminder deleted while its dialog is open keeps its conversation.
@@ -93,7 +143,7 @@ function BoardScreen({ data }) {
     if (view.checking) return
     lastScreen.current = view.screen
     if (view.screen !== 'board' || from === 'board') return
-    refocus(document, ['.rk-lists-trigger', '.rk-card'])
+    refocus(document, ['.rk-lists-trigger', '[data-rk-card]'])
   }, [view.screen, view.checking])
   // Refresh and Check again are disabled while Reminders answers, and Check again goes with its
   // notice when access is back: either way focus would fall to the page. Once the answer is in,
@@ -113,15 +163,42 @@ function BoardScreen({ data }) {
   })
   // Delegated work sits where its Hermes task is (lib/placement.js), not where its title puts it.
   const placed = useMemo(
-    () => holdQueued(recurring.place(envelope?.cards, delegation.live), queuedHold),
-    [envelope?.cards, recurring.place, delegation.live, queuedHold]
+    () => markNotPicked(holdQueued(recurring.place(envelope?.cards, delegation.live), queuedHold), pickupLists, boardIds, envelope?.title_labels?.ready),
+    [envelope?.cards, recurring.place, delegation.live, queuedHold, pickupLists, boardIds, envelope?.title_labels?.ready]
   )
   const askRerun = card => {
     setAskRerunId(card.id)
     setOpenId(card.id)
   }
   const editor = useEditor({ scope: data.scope, cards: placed, updatedAt: data.previewUpdatedAt, agent: { ...recurring.agent, askRerun } })
-  const cards = editor.cards
+  const cards = useMemo(() => withListDots(editor.cards, envelope?.lists), [editor.cards, envelope?.lists])
+  // C: a new reminder for the focused column, once lists are chosen (as the header's New).
+  const createIn = (column, from) => {
+    if (!(envelope?.setup?.selected_list_ids?.length > 0)) return
+    formOpener.current = from
+    editor.openCreate(column)
+  }
+  // Snoozes (ui/src/snooze/) share the move toast and its undo, so Z takes back whichever shows.
+  // The open dialog's task clears its Woke mark.
+  const snoozes = useSnoozes({ toasts: editor.undoToast, opened: openId ? cardTaskId(cards.find(card => card.id === openId)) : null })
+  // S: the focused card's snooze menu, on a Needs you card only.
+  const snoozeCard = cardId => snoozes.ask(cards.find(card => card.id === cardId))
+  // V: the other layout at this width, with focus on the same reminder there.
+  const toggleLayout = from => {
+    if (view.screen !== 'board') return false
+    carried.current = layoutStop(from)
+    setPreference({ type: 'layout', layout: layout === 'list' ? 'board' : 'list', width: width ?? 'wide' })
+    return true
+  }
+  const keys = usePageKeys({ editor, onOpen: setOpenId, onCreate: createIn, onSnooze: snoozeCard, onLayout: toggleLayout })
+  const pageRef = useCallback(
+    node => {
+      pageNode.current = node
+      keys.root(node)
+      measurePage(node)
+    },
+    [keys.root]
+  )
   // The View query filters and counts by owner and column, so it gets the placed cards; a
   // placement change (a task moved columns) asks it again.
   const placedKey = useMemo(() => placed.filter(card => card.agent).map(card => `${card.id}:${card.column}:${card.owner}`).join('|'), [placed])
@@ -136,11 +213,64 @@ function BoardScreen({ data }) {
     scope: data.scope,
     envelope: view.screen === 'board' ? { ...envelope, cards: placed } : null,
     cards,
-    updatedAt: `${data.previewUpdatedAt}|${placedKey}`
+    updatedAt: `${data.previewUpdatedAt}|${placedKey}`,
+    complete: coverage.complete
   })
   // Default order keeps the admission queue in Ready for Agent and active work before waits.
   const arranged = useMemo(() => (board.view.sort === 'default' ? keepAgentOrder(board.arranged) : board.arranged), [board.arranged, board.view.sort])
+  // Snoozed Needs you cards (ui/src/snooze/) leave the column and its count for the Snoozed group,
+  // before the search: a view or a search hiding one doesn't count it as hidden attention.
+  const split = useMemo(
+    () =>
+      view.screen === 'board'
+        ? splitSnoozed(arranged?.groups ?? groupCards(envelope?.columns, cards), arranged?.needsYou ?? null, cards, card => snoozes.byTask.get(cardTaskId(card)) ?? null)
+        : null,
+    [view.screen, arranged, envelope?.columns, cards, snoozes.byTask]
+  )
+  const awake = useMemo(() => (arranged && split && split.groups !== arranged.groups ? { ...arranged, groups: split.groups, needsYou: split.needsYou } : arranged), [arranged, split])
+  const viewBoard = useMemo(() => (board.arranged && awake !== arranged ? { ...board, arranged: { ...board.arranged, needsYou: awake.needsYou } } : board), [board, arranged, awake])
   const toggleDone = () => board.setView(current => ({ ...current, done: current.done === 'all' ? 'recent' : 'all' }))
+  // Title search (lib/search.js) narrows what the View arranged. Page state only: never saved,
+  // never sent, gone with the page.
+  const [searchText, setSearchText] = useState('')
+  const searchBox = useRef(null)
+  const searched = useMemo(
+    () => (split ? searchColumns(split.groups, searchText) : null),
+    [split, searchText]
+  )
+  const snoozed = useMemo(() => (split && isSearching(searchText) ? split.snoozed.filter(entry => titleMatches(entry.card, searchText)) : split?.snoozed), [split, searchText])
+  // A cleared search puts cards back; focus goes to them once they are on screen.
+  const focusAfterSearch = useRef(null)
+  const leaveSearch = () => {
+    const targets = focusAfterSearch.current
+    if (!targets) return
+    focusAfterSearch.current = null
+    if (document.activeElement === searchBox.current) searchBox.current.blur()
+    refocus(document, targets)
+  }
+  useEffect(leaveSearch)
+  const clearSearch = targets => {
+    focusAfterSearch.current = targets
+    if (searchText) setSearchText('')
+    else leaveSearch()
+  }
+  useEffect(() => {
+    if (view.screen !== 'board') return
+    const onKey = event => {
+      if (!focusesSearch(event) || overlayOpen(document)) return
+      event.preventDefault()
+      searchBox.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [view.screen])
+  // Setup or a lasting problem on the destination has no task to open: [] sends it to the browser.
+  // A host not answering yet (a backend restarting) or a failed read is waited out instead.
+  const settledElsewhere = view.screen === 'problem' || (view.screen === 'onboarding' && !view.checking)
+  const lasting = view.screen === 'problem' ? !['unavailable_host', 'read_failure'].includes(view.problem.kind) : settledElsewhere
+  // Only a current answer says a task isn't here: not a passing failure, nor a board shown from before.
+  const current = (['ready', 'empty_list', 'select_lists'].includes(envelope?.status) && !data.previewError) || lasting
+  useOpenElsewhere({ connection: data.scope[0], cards: view.screen === 'board' ? cards : settledElsewhere ? [] : null, readAt: current ? data.answeredAt : 0, reading: data.previewPending, refresh: data.refresh, setOpenId })
   const looseTask = useTaskOpener({ cards: view.screen === 'board' ? cards : null, occurrences: recurring.data, occurrencesFailed: Boolean(recurring.error), openId, refresh: data.refresh, setOpenId })
   // A task opened from the reconnect notice is on screen too: its own toast stays away.
   useEffect(() => {
@@ -180,18 +310,20 @@ function BoardScreen({ data }) {
 
   // Radix returns focus only to a DialogTrigger; put it back on the card that opened the dialog
   // (unless a control outside it has focus by the time Radix reports the close).
+  const snoozedInDialog = useRef(null)
   const restoreCardFocus = event => {
     event.preventDefault()
+    const snoozed = snoozedInDialog.current === openId
+    snoozedInDialog.current = null
     if (!focusLeftBehind(event, document)) return
-    const card = openId && document.querySelector(`[data-card-id="${CSS.escape(openId)}"]`)
-    ;(card || document.querySelector('.rk-card'))?.focus()
+    dialogReturn(document, { card: openId, column: cards.find(card => card.id === openId)?.column, snoozed })?.focus()
   }
 
   // A task with no card (opened from "N need you", a notice or a notification): back to that chip.
   const restoreChipFocus = event => {
     event.preventDefault()
     if (!focusLeftBehind(event, document)) return
-    ;(document.querySelector('button.rk-attn-chip') ?? document.querySelector('.rk-card'))?.focus()
+    ;(document.querySelector('button.rk-attn-chip') ?? document.querySelector('[data-rk-card]'))?.focus()
   }
 
   // Forms return focus to the card they edited, or to the button that opened them (New until the
@@ -211,19 +343,46 @@ function BoardScreen({ data }) {
 
   // A repeating reminder waiting on your decision sits in Needs you with no task waiting behind it,
   // so the attention feed doesn't count it: the header chip adds those cards itself.
-  const heldSeries = useMemo(() => (view.screen === 'board' ? cards.filter(card => card.agent?.status === 'series_held').map(card => ({ id: card.id, title: splitTitle(card.source.title).text })) : []), [cards, view.screen])
+  const heldSeries = useMemo(() => (view.screen === 'board' ? cards.filter(card => card.agent?.status === 'series_held').map(card => ({ id: card.id, title: splitTitle(card.source.title).text, tone: card.agent.tone, since: card.agent.waitingSince ?? null })) : []), [cards, view.screen])
   const header = (
     <PageHeader
       actions={<EditorHeaderActions editor={editor} envelope={envelope} />}
-      attention={<AttentionChip held={heldSeries} onOpenCard={setOpenId} />}
+      attention={<AttentionChip cards={view.screen === 'board' ? cards : null} held={heldSeries} occurrences={recurring.data} onOpenCard={setOpenId} snoozes={snoozes} />}
       envelope={envelope}
+      layoutControl={
+        <div aria-keyshortcuts={ariaShortcut('layout.toggle')} aria-label="Layout" role="group">
+          <SegmentedControl className="rk-layout-switch" onChange={next => setPreference({ type: 'layout', layout: next, width: width ?? 'wide' })} options={LAYOUT_OPTIONS} value={layout} />
+        </div>
+      }
+      lists={boardLists}
       // While the board can't be read (Hermes unreachable), the picker can't open: say so by disabling, not by opening it minutes later.
       listsDisabled={deriveView({ ...data, reviewing, choosing: true }).screen === 'board'}
       onChangeLists={() => setChoosing(true)}
       onRefresh={refreshFrom}
+      onSpotlight={spotlight.toggle}
       pending={data.previewPending}
-      pickup={<PickupControl delegation={delegation} fallbackReady={startableReady(view.screen === 'board' ? cards : envelope?.cards)} />}
+      search={
+        <SearchField
+          aria-label="Find reminders"
+          containerClassName="rk-search"
+          inputRef={searchBox}
+          onChange={setSearchText}
+          onClear={() => {
+            setSearchText('')
+            searchBox.current?.focus()
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            clearSearch(BOARD_RETURN)
+          }}
+          placeholder="Find reminders"
+          value={searchText}
+        />
+      }
+      pickup={<PickupControl agent={agent} delegation={delegation} fallbackReady={startableReady(view.screen === 'board' ? cards : markNotPicked(envelope?.cards, pickupLists, boardIds))} lists={boardLists} scope={data.scope} />}
       showBoardControls={view.screen === 'board'}
+      spotlight={spotlight.listId}
       viewControl={<ViewControl board={board} />}
     />
   )
@@ -250,7 +409,7 @@ function BoardScreen({ data }) {
             onRetry={data.refresh}
             onSave={save}
             pending={data.previewPending}
-            pickup={<PickupReview delegation={delegation} fallbackReady={envelope?.ready_count ?? 0} fallbackStart={startableReady(envelope?.cards)} />}
+            pickup={<PickupReview agent={agent} delegation={delegation} fallbackReady={envelope?.ready_count ?? 0} fallbackStart={startableReady(markNotPicked(envelope?.cards, pickupLists, boardIds))} scope={data.scope} />}
             saving={data.save}
             view={view}
           />
@@ -279,6 +438,8 @@ function BoardScreen({ data }) {
 
   const openCard = openId ? cards.find(card => card.id === openId) : null
   if (openCard) lastOpen.current = taskOf(openCard)
+  // A Needs you card can be snoozed from its dialog too, with the same menu.
+  const dialogSnooze = openCard ? snoozes.targetOf(openCard) : null
   const openedGone = openId && !openCard && lastOpen.current?.cardId === openId && lastOpen.current.destination?.link_id ? lastOpen.current : null
   const openFinding = item => {
     const card = cards.find(entry => (item.occurrence ? entry.occurrence?.key === item.occurrence : entry.agent?.row?.key === item.key))
@@ -286,10 +447,15 @@ function BoardScreen({ data }) {
     if (item.destination?.link_id) setLoose({ taskId: item.taskId, occurrence: item.occurrence, destination: item.destination, title: item.title })
   }
 
+  // Board and list take the same props: one arrangement, two layouts (lib/layout.js).
+  const Layout = layout === 'list' ? List : Board
+
   return (
-    <div className="rk-page">
+    <div className="rk-page" data-rows={rows ?? undefined} data-width={width ?? undefined} onKeyDown={keys.onKeyDown} ref={pageRef} tabIndex={-1}>
       {header}
+      <FilterChips board={board} onClearSearch={() => setSearchText('')} searchText={searchText} />
       <Notice
+        coverage={coverage}
         envelope={envelope}
         notice={view.notice}
         onChooseLists={() => setChoosing(true)}
@@ -301,28 +467,46 @@ function BoardScreen({ data }) {
         pending={data.previewPending}
       />
       {!view.notice && <ReconnectNotice onOpen={openFinding} reconnect={reconnect} />}
-      <ViewNotice board={board} />
+      <ViewNotice board={viewBoard} />
       {board.arranged || board.failed ? (
-        <Board
-          arranged={arranged}
+        <Layout
+          arranged={awake}
           cards={cards}
           columns={envelope.columns}
+          complete={coverage.complete}
           editor={editor}
           filtered={board.customized}
           lists={envelope.setup.selected_list_ids}
+          nav={keys.board}
           onOpen={setOpenId}
           onToggleDone={toggleDone}
+          search={{
+            groups: searched.groups,
+            active: isSearching(searchText),
+            onClear: () => clearSearch(['.rk-page [data-rk-column="Needs you"] [data-rk-card]', ...BOARD_RETURN])
+          }}
+          snoozed={snoozed}
+          snoozes={snoozes}
+          spotlight={spotlight.listId}
         />
+      ) : layout === 'list' ? (
+        <ListPending columns={envelope.columns} />
       ) : (
         // The lanes are there while the first view answer is out; cards land in them.
         <div aria-busy="true" aria-label="Reminders board" className="rk-board" role="group">
-          {envelope.columns.map(name => (
-            <section className="rk-column" key={name}>
-              <header className="rk-column-header">
-                <span className="rk-column-name">{name}</span>
-              </header>
-            </section>
-          ))}
+          {envelope.columns.map(name =>
+            isFolded(preferences, name) ? (
+              <section className="rk-column" data-folded="" key={name}>
+                <FoldedRail name={name} />
+              </section>
+            ) : (
+              <section className="rk-column" key={name}>
+                <header className="rk-column-header">
+                  <span className="rk-column-name">{name}</span>
+                </header>
+              </section>
+            )
+          )}
         </div>
       )}
       {openedGone && (
@@ -362,6 +546,20 @@ function BoardScreen({ data }) {
             </>
           }
           card={openCard}
+          headActions={
+            dialogSnooze && (
+              <SnoozeMenu
+                label="Snooze"
+                onSnooze={until => {
+                  snoozes.snooze(dialogSnooze, until, splitTitle(openCard.source.title).text)
+                  snoozedInDialog.current = openId
+                  setOpenId(null)
+                  setAskRerunId(null)
+                }}
+                title={splitTitle(openCard.source.title).text}
+              />
+            )
+          }
           onClose={() => {
             setOpenId(null)
             setAskRerunId(null)
@@ -370,6 +568,7 @@ function BoardScreen({ data }) {
         />
       )}
       {looseTask}
+      {keys.dialog}
       <EditorLayer cards={cards} editor={editor} envelope={envelope} onCloseAutoFocus={restoreFormFocus} />
     </div>
   )
@@ -387,22 +586,16 @@ function taskOf(card) {
   }
 }
 
-function PageHeader({ actions, attention, envelope, listsDisabled, onChangeLists, onRefresh, pending, pickup, showBoardControls, viewControl }) {
-  const names = selectedListNames(envelope)
+function PageHeader({ actions, attention, envelope, layoutControl, lists, listsDisabled, onChangeLists, onRefresh, onSpotlight, pending, pickup, search, showBoardControls, spotlight, viewControl }) {
   const updated = timeOf(envelope?.observed_at)
 
   return (
     <header className="rk-header">
       <h1>Reminders</h1>
-      {showBoardControls && (
-        <Tip label={names.length > 1 ? `Choose lists · ${names.join(', ')}` : 'Choose lists'}>
-          <Button aria-label={`Choose lists: ${names.join(', ') || 'none chosen'}`} className="rk-lists-trigger" disabled={listsDisabled} onClick={onChangeLists} size="sm" variant="ghost">
-            <Codicon name="list-unordered" size="0.8rem" />
-            <span>{names.length ? names.join(', ') : 'Choose lists'}</span>
-          </Button>
-        </Tip>
-      )}
+      {showBoardControls && <ListsControl disabled={listsDisabled} lists={lists} onChoose={onChangeLists} onSpotlight={onSpotlight} spotlight={spotlight} />}
       {showBoardControls && viewControl}
+      {showBoardControls && layoutControl}
+      {showBoardControls && search}
       {showBoardControls && (
         <div className="rk-header-actions">
           {attention}
@@ -419,7 +612,7 @@ function PageHeader({ actions, attention, envelope, listsDisabled, onChangeLists
   )
 }
 
-function Notice({ envelope, notice, onChooseLists, onNew, onRefresh, pending }) {
+function Notice({ coverage, envelope, notice, onChooseLists, onNew, onRefresh, pending }) {
   if (!notice) {
     if (envelope.status === 'empty_list') {
       const names = selectedListNames(envelope)
@@ -448,8 +641,9 @@ function Notice({ envelope, notice, onChooseLists, onNew, onRefresh, pending }) 
   }
 
   const time = timeOf(envelope.observed_at) ?? 'earlier'
-  const text = (NOTICES[notice.kind] ?? NOTICES.refresh_failed).replace('{time}', time)
+  const text = noticeText(notice, coverage, time)
   const checking = notice.kind === 'checking'
+  const retry = isListFailure(notice)
 
   return (
     <div className="rk-notice rk-enter" data-tone={checking ? undefined : 'warn'} role="status">
@@ -462,13 +656,18 @@ function Notice({ envelope, notice, onChooseLists, onNew, onRefresh, pending }) 
               Open Privacy Settings
             </Button>
           )}
+          {notice.kind === 'list_unavailable' && (
+            <Button disabled={pending} onClick={onRefresh} size="xs" variant="ghost">
+              {pending ? 'Checking…' : 'Retry'}
+            </Button>
+          )}
           {notice.kind === 'list_unavailable' ? (
             <Button onClick={onChooseLists} size="xs" variant="secondary">
               Choose lists
             </Button>
           ) : (
             <Button disabled={pending} onClick={onRefresh} size="xs" variant="secondary">
-              {pending ? 'Checking…' : notice.kind === 'access_denied' ? 'Check again' : 'Try again'}
+              {pending ? 'Checking…' : notice.kind === 'access_denied' ? 'Check again' : retry ? 'Retry' : 'Try again'}
             </Button>
           )}
         </div>

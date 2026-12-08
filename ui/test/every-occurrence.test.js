@@ -151,6 +151,17 @@ test('read live as waiting_due before the row says so, it still waits in To do',
   assert.equal(live.agent.notDue, true)
 })
 
+test('a held series says why on its card and how long it has waited (#157)', async () => {
+  const { cardMeta } = await import('../src/lib/card-meta.js')
+  const since = '2026-11-08T09:30:00+00:00'
+  // Read from the row's saved hold start, which a tick's bare rows carry too (no view fields).
+  const [held] = place([card(reminder('R', 7))], ok([accepted('k1', 6, 'H1', { series_state: 'needs_reconciliation', held_reason: 'changed_instructions', hold_id: 'h1', held_since: since })]))
+  assert.deepEqual(cardMeta(held, NOW).waiting, { text: "The reminder's notes changed in Reminders", since: Date.parse(since) })
+  // A hold saved before its start was recorded: the reason, and no wait time rather than a guess.
+  const [old] = place([card(reminder('R', 7))], ok([accepted('k1', 6, 'H1', { series_state: 'needs_reconciliation', held_reason: 'changed_instructions', hold_id: 'h1' })]))
+  assert.deepEqual(cardMeta(old, NOW).waiting, { text: "The reminder's notes changed in Reminders", since: null })
+})
+
 test('a held series needs you even after its repeat was removed', () => {
   const occ = ok([accepted('k1', 6, 'H1', { series_state: 'needs_reconciliation', held_reason: 'Successor needs reconciliation' })])
   const [held] = place([card(reminder('R', 7, { rules: [] }))], occ)
@@ -280,4 +291,8 @@ test('a stopped occurrence whose reminder moved on shows the reminder’s own da
   const movedOn = { ...stopped, source: { due: { year: 2026, month: 11, day: 16 } } }
   assert.equal(occurrenceDateLabel(movedOn), null)
   assert.equal(repeatLabel(movedOn), 'Repeats')
+})
+
+test('boardPill: work Hermes refuses to start reads Can\'t start, not Queued', () => {
+  assert.deepEqual(boardPill({ agent: { column: 'Ready for Agent', status: 'ready', blocked: true, label: "Can't start right now" } }), { label: "Can't start", tone: 'attention' })
 })

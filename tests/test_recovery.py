@@ -11,12 +11,9 @@ from reminders_kanban.execution.recovery import Recovery
 
 
 class Control:
-    backend = SimpleNamespace(_resolve_rate_limit_cooldown_seconds=lambda: 300)
-
-    def __init__(self, code=75, outcome="rate_limited"):
-        self.observed = dict(state="paused", host_status="scheduled", runs=[dict(
-            id=1, ended_at=int(time.time()) - 301, outcome=outcome,
-            metadata=dict(exit_code=code))])
+    def __init__(self, outcome="crashed"):
+        self.observed = dict(state="failed", host_status="scheduled", runs=[dict(
+            id=1, ended_at=int(time.time()) - 301, outcome=outcome)])
         self.alive = False
         self.comments = []
 
@@ -31,28 +28,20 @@ class Control:
             self.comments.append(args)
 
 
-@pytest.mark.parametrize('cause,code,outcome', [
-    ('capacity', 75, 'rate_limited'), ('balance', 75, 'rate_limited'),
-    ('access', 78, 'crashed'), ('ordinary', 1, 'crashed')])
-def test_policy_and_restart(cause, code, outcome):
-    control = Control(code, outcome)
+@pytest.mark.parametrize('outcome', ['crashed', 'reclaimed', 'timed_out'])
+def test_policy_and_restart(outcome):
+    control = Control(outcome)
     row = dict(task_id='t')
     recovery = Recovery(control)
     assert not recovery.permit(row)
     assert row['recovery']['action'] == 'reconcile'
-    recovery.reconcile(row, run_id=1, evidence='No external writes in inspected worker',
-                       cause=cause if code == 75 else None)
+    recovery.reconcile(row, run_id=1, evidence='No external writes in inspected worker')
     recovery = Recovery(control)
-    assert row['recovery']['column'] == ('In progress' if cause == 'capacity' else 'Needs you')
-    if cause == 'access':
-        assert not recovery.permit(row)
-        recovery.reconcile(row, run_id=1, evidence='No external writes; access verified',
-                           access_repaired=True)
-    if cause == 'ordinary':
-        assert not recovery.permit(row)
-        assert not recovery.permit(row, deliberate=True, run_id=2)
-        assert recovery.permit(row, deliberate=True, run_id=1)
-    assert recovery.permit(row)
+    assert row['recovery']['column'] == 'Needs you'
+    assert row['recovery']['action'] == 'retry'
+    assert not recovery.permit(row)
+    assert not recovery.permit(row, deliberate=True, run_id=2)
+    assert recovery.permit(row, deliberate=True, run_id=1)
     assert recovery.permit(row)
     assert len(control.comments) == 1
     control.observed['runs'][-1]['id'] = 2
@@ -60,7 +49,7 @@ def test_policy_and_restart(cause, code, outcome):
     assert row['recovery']['reconciliation'] == 'required'
 
 
-def test_cooldown_and_surviving_worker():
+def test_surviving_worker_blocks_reconciliation():
     control = Control()
     row = dict(task_id='t')
     recovery = Recovery(control)
@@ -69,16 +58,27 @@ def test_cooldown_and_surviving_worker():
         recovery.reconcile(row, run_id=1, evidence='Inspected')
     assert row['recovery']['occupied']
     control.alive = False
-    control.observed['runs'][-1]['ended_at'] = int(time.time())
     recovery.reconcile(row, run_id=1, evidence='Inspected')
     assert not recovery.permit(row)
-    assert row['recovery']['next_check_at']
     control.observed.update(state='active', host_status='running')
     assert recovery.observe(row).get('recovery') is None
 
 
+def test_a_cause_saved_by_an_older_version_becomes_an_ordinary_retry():
+    control = Control()
+    row = dict(task_id='t', recovery=dict(
+        run_id=1, cause='capacity', reconciliation='resolved', evidence='Inspected',
+        access_repaired=False, authorized=False, next_check_at='2026-11-06T16:05:00+00:00'))
+    recovery = Recovery(control)
+    recovery.observe(row)
+    assert row['recovery']['cause'] == 'ordinary' and row['recovery']['next_check_at'] is None
+    assert row['recovery']['action'] == 'retry' and row['recovery']['column'] == 'Needs you'
+    assert not recovery.permit(row)
+    assert recovery.permit(row, deliberate=True, run_id=1)
+
+
 def test_explicit_transient_block_never_automatically_retries():
-    control = Control(None, 'blocked')
+    control = Control('blocked')
     control.observed['state'] = 'failed'
     row = dict(task_id='t')
     recovery = Recovery(control)
@@ -185,6 +185,7 @@ def test_retry_acts_on_the_current_run_not_the_stopped_one_kept_beside_it():
         control_factory=lambda conn, kb: Control(),
         _active=lambda db: True,
         _rows=lambda db: [stopped, current],
+        pickup_refusal=lambda db, source: None,
         _observe=lambda db, row, conn: seen.append(row["key"]) or row,
     )
     assert api.retry(owner, "a", 1)["task"]["key"] == "new"

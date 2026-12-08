@@ -27,6 +27,10 @@ def run(owner, **arguments):
         return dict(status="setup_required", reason="owner_board_unavailable")
     try:
         service = Attention(owner)
+        if "snooze" in arguments:
+            return service.snooze(**arguments["snooze"])
+        if "acknowledge" in arguments:
+            return service.acknowledge(**arguments["acknowledge"])
         return service.submit(**arguments) if "action" in arguments else service.feed(**arguments)
     except helper.HelperError as exc:
         return dict(status=exc.code, current=exc.current)

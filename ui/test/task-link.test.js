@@ -24,7 +24,9 @@ import {
   settledSubmission, submissionOutcome,
   taskLinkOf,
   taskView,
-  threadOf
+  threadOf,
+  cancelledLabel,
+  resultTexts
 } from '../src/lib/task-link.js'
 
 const OWNER = '307e8bbb-424c-49fb-89cf-058fe70dc685'
@@ -238,6 +240,48 @@ test('the conversation is oldest first, says each thing once and hides internal 
   assert.equal(thread.at(-1).current, true)
   assert.equal(thread.filter(item => item.current).length, 1)
   assert.ok(!thread.some(item => /pid/.test(item.text)))
+})
+
+test('a message typed in the chat reads as yours, and a stop says it cancelled the queue', () => {
+  const view = taskView(
+    resolved({
+      state: 'stopped',
+      actions: [],
+      question: null,
+      result: null,
+      comments: [],
+      attempts: [
+        { id: 1, outcome: 'review_requested', summary: 'Painted it.', started_at: 1, ended_at: 2 },
+        { id: 2, outcome: 'review_requested', summary: 'Not yet, give it an hour.', metadata: { typed: { admission: 'a', text: 'Is the deck dry yet?' } }, started_at: 10, ended_at: 12 },
+        { id: 3, outcome: 'reclaimed', summary: null, metadata: { typed: { admission: 'b', text: 'Paint the rail too' }, stop_cancelled: 2 }, started_at: 20, ended_at: 25 }
+      ]
+    })
+  )
+  assert.deepEqual(threadOf(view).map(item => [item.type, item.text ?? item.label]), [
+    ['activity', 'Worked for 1s'],
+    ['hermes', 'Painted it.'],
+    ['you', 'Is the deck dry yet?'],
+    ['activity', 'Worked for 2s'],
+    ['hermes', 'Not yet, give it an hour.'],
+    ['you', 'Paint the rail too'],
+    ['activity', 'Stopped'],
+    ['activity', 'Your 2 queued messages were cancelled too']
+  ])
+  assert.equal(cancelledLabel(1), 'Your queued message was cancelled too')
+  assert.deepEqual(resultTexts(view), ['Painted it.', 'Not yet, give it an hour.'])
+})
+
+test('a stop Hermes gave up on still says what it withdrew; one still clearing says nothing yet', () => {
+  const attempts = progress => [
+    { id: 1, outcome: 'review_requested', summary: 'Painted it.', started_at: 1, ended_at: 2 },
+    { id: 2, outcome: 'reclaimed', summary: null, stop_progress: progress, metadata: progress === 'stopping' ? {} : { stop_cancelled: 1 }, started_at: 20, ended_at: 25 }
+  ]
+  const lines = progress => threadOf(taskView(resolved({ state: 'stopped', actions: [], question: null, result: null, comments: [], attempts: attempts(progress) })))
+    .filter(item => item.type === 'activity')
+    .map(item => [item.label, item.board ?? null])
+  assert.deepEqual(lines('unverified'), [['Worked for 1s', null], ['Worked for 5s', null], ['Your queued message was cancelled too', 'cancelled']])
+  assert.deepEqual(lines('verified'), [['Worked for 1s', null], ['Stopped', null], ['Your queued message was cancelled too', 'cancelled']])
+  assert.deepEqual(lines('stopping'), [['Worked for 1s', null]])
 })
 
 test('the approval step reads as You accepted and a missing current message is added once', () => {
@@ -546,6 +590,9 @@ test('a screen reader hears when Hermes adds to an open thread, never your own w
 test('a failed Accept never talks about sending or drafts; a locked Mac is not "access off"', async () => {
   const { submissionOutcome, attentionFor } = await import('../src/lib/task-link.js')
   assert.equal(submissionOutcome({ status: 'attention', reason: 'x' }, 'accept', 't1').message, "Couldn't accept yet. Try again.")
+  // Refused for good: the backend's own sentence, and the dialog offers Retry instead of Accept.
+  const stale = 'Hermes answered a newer message after this. Retry to update the result.'
+  assert.deepEqual(submissionOutcome({ status: 'attention', reason: stale }, 'accept', 't1'), { kind: 'refused', keepDraft: true, reread: true, message: stale })
   assert.doesNotMatch(submissionOutcome({ status: 'conflict' }, 'accept', 't1').message, /draft/)
   assert.match(submissionOutcome({ status: 'conflict' }, 'comment', 't1').message, /draft is kept/)
   const denied = submissionOutcome({ status: 'access_denied' }, 'accept', 't1').message
@@ -555,4 +602,52 @@ test('a failed Accept never talks about sending or drafts; a locked Mac is not "
   assert.equal(attentionFor({ status: 'attention', reason: 'x' }, 't1').failed, true)
   assert.equal(attentionFor({ status: 'setup_required' }, 't1').failed, false)
   assert.equal(attentionFor(null, 't1').failed, false)
+})
+
+test('a stop Hermes could not confirm reads Needs you on the task page, never Stopped (review round 7)', async () => {
+  const { liveActivity, stateInfo } = await import('../src/lib/task-link.js')
+  assert.deepEqual(stateInfo('needs_reconciliation'), { label: 'Needs you', tone: 'danger' })
+  const gaveUp = taskView(resolved({ state: 'needs_reconciliation', question: null, comments: [], attempts: [] }))
+  assert.deepEqual(liveActivity(gaveUp), { kind: 'notice', label: "Hermes couldn't confirm it stopped", since: null })
+  // In Desktop the board's footer says it beside Stop: not twice.
+  assert.equal(liveActivity(gaveUp, { boardFooter: true }), null)
+})
+
+test('an attempt reads Stopped only once its stop is verified', () => {
+  const lines = progress =>
+    threadOf(taskView(resolved({ state: 'needs_reconciliation', question: null, comments: [], attempts: [{ id: 1, outcome: 'archived', started_at: 10, ended_at: 15, stop_progress: progress }] }))).map(item => [item.label, item.meta])
+  assert.deepEqual(lines('verified'), [['Stopped', '5s']])
+  assert.deepEqual(lines(undefined), [['Stopped', '5s']])
+  // Gave up (round 7 evidence: "Stopped 5s" beside "couldn't confirm it stopped"): no stop claimed.
+  assert.deepEqual(lines('unverified'), [['Worked for 5s', null]])
+  // Still clearing: the live line speaks for it.
+  assert.deepEqual(lines('stopping'), [])
+})
+
+test('Result ready is heard when the board has the result for review, not when the chat shows a finish', async () => {
+  const { arrivalLine } = await import('../src/lib/task-link.js')
+  const note = { type: 'hermes', kind: 'note', text: 'Painted.' }
+  const you = { type: 'you', text: 'Paint' }
+  // The chat poll shows the handback first: a reply, not a result.
+  assert.equal(arrivalLine({ scope: 's', count: 1, ready: false }, { scope: 's', count: 2, items: [you, note], ready: false }), 'Hermes replied')
+  // The board then offers Accept: now it is heard, once.
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: false }, { scope: 's', count: 2, items: [you, note], ready: true }), 'Result ready')
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: true }, { scope: 's', count: 2, items: [you, note], ready: true }), null)
+  // Opening a task already up for review, or another occurrence, says nothing.
+  assert.equal(arrivalLine({ scope: null, count: 0, ready: false }, { scope: 's', count: 2, items: [you, note], ready: true }), '')
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: false }, { scope: 't', count: 2, items: [you, note], ready: true }), '')
+})
+
+test("a chat answer for another task than the one shown is ignored", async () => {
+  const { chatOf } = await import('../src/lib/task-link.js')
+  const answer = { status: 'resolved', task_id: 't_new', now: 100, chat: { entries: [], running: false } }
+  assert.equal(chatOf(answer, 't_old'), undefined)
+  assert.deepEqual(chatOf(answer, 't_new', 101_000), { entries: [], running: false, taskId: 't_new', skew: 1 })
+  assert.equal(chatOf({ ...answer, chat: null }, 't_new'), null)
+  assert.equal(chatOf({ status: 'unavailable_owner' }, 't_new'), undefined)
+})
+
+test('an attempt carries the board prompt it sent', () => {
+  const view = taskView({ status: 'resolved', state: 'active', attempts: [{ id: 1, status: 'running', metadata: { submit: { request: 'r1' } }, stop_progress: 'verified' }], comments: [], actions: [] })
+  assert.equal(view.attempts[0].request, 'r1')
 })

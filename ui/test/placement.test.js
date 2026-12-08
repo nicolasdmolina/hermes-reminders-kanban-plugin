@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import { groupCards } from '../src/lib/cards.js'
 import { moveVerdict } from '../src/lib/moves.js'
-import { AGENT_REFUSALS, agentState, agentVerdict, keepAgentOrder, placeCards, rowFor, STATUS } from '../src/lib/placement.js'
+import { AGENT_REFUSALS, agentState, agentVerdict, keepAgentOrder, placeCards, queueLabel, rowFor, STATUS } from '../src/lib/placement.js'
 import { holdQueued, listsWithWork, QUEUED_PICKUP_OFF, startableReady } from '../src/lib/reconciliation.js'
 
 const card = (id, extra = {}) => ({
@@ -82,6 +82,39 @@ test('Ready for Agent follows the admission queue and names the wait', () => {
   const ready = groupCards(null, placed).find(g => g.name === 'Ready for Agent').cards
   assert.deepEqual(ready.map(c => c.id), ['c-c', 'c-a', 'c-b', 'c-d'])
   assert.deepEqual(ready.map(c => c.agent.label), ['Up next', 'Waiting for a free slot', 'Waiting on shared work', 'Linking to Hermes'])
+})
+
+test('an answered task the queue puts first reads Up next while it waits for a slot (#26)', () => {
+  const limits = {
+    queue: [
+      { task_id: 't_b', reason: 'board_capacity', resumed: true },
+      { task_id: 't_a', reason: 'board_capacity', resumed: true },
+      { task_id: 't_c', reason: 'board_capacity', resumed: false }
+    ]
+  }
+  const placed = placeCards([card('a'), card('c'), card('b')], {
+    limits,
+    tasks: [row('a', 'ready'), row('c', 'ready'), row('b', 'paused', { guard: { status: 'active', worker_stop_verified: true } })]
+  })
+  const ready = groupCards(null, placed).find(g => g.name === 'Ready for Agent').cards
+  assert.deepEqual(ready.map(c => c.id), ['c-b', 'c-a', 'c-c'])
+  assert.deepEqual(ready.map(c => c.agent.label), ['Up next', 'Waiting for a free slot', 'Waiting for a free slot'])
+})
+
+test('queueLabel: only work the next pass starts, or answered work first in line for a slot, is next', () => {
+  const entry = (reason, resumed = false) => ({ task_id: 't', reason, resumed })
+  const labels = queue => queue.map((_, at) => queueLabel(queue, at))
+  // A task about to start takes the free slot; the answered task waits for the one after (#200).
+  assert.deepEqual(labels([entry(null, true), entry('board_capacity', true)]), ['Up next', 'Waiting for a free slot'])
+  assert.deepEqual(labels([entry(null), entry(null), entry('board_capacity')]), ['Up next', 'Up next', 'Waiting for a free slot'])
+  // Its owner held it back, so the free slot went to the task behind it, if any (#200).
+  assert.deepEqual(labels([entry('held_back', true), entry(null)]), ['Queued', 'Up next'])
+  assert.deepEqual(labels([entry('held_back', true)]), ['Queued'])
+  assert.deepEqual(labels([entry('board_capacity'), entry('board_capacity', true)]), ['Waiting for a free slot', 'Waiting for a free slot'])
+  // Shared work or a run still stopping holds it whatever the slots do; the next one is up.
+  assert.deepEqual(labels([entry('resource_busy', true), entry('worker_still_alive', true), entry('board_capacity', true)]), ['Waiting on shared work', 'Waiting for the last run to stop', 'Up next'])
+  assert.deepEqual(labels([entry('resource_busy'), entry('board_capacity')]), ['Waiting on shared work', 'Waiting for a free slot'])
+  assert.equal(queueLabel([entry('unknown_reason', true)], 0), null)
 })
 
 test('usage waits sit in In progress, labeled, after active work', () => {
@@ -416,4 +449,32 @@ test('the other Mac’s work is not counted as Needs you, Ready, or work to stop
   assert.deepEqual(listsWithWork(placed), {})
   // Pickup off relabels this Mac's waits, never the other Mac's card.
   assert.equal(holdQueued(placed, QUEUED_PICKUP_OFF).find(c => c.id === 'c-a').agent.label, 'On Studio')
+})
+
+test('a result Accept refused for good asks for a retry on the card; a newer result does not', () => {
+  const refused = { run_id: 4, reason: 'Hermes answered a newer message after this. Retry to update the result.', kind: 'stale' }
+  const row = { task_id: 't', status: 'result', guard: { status: 'active' }, accept_refused: refused }
+  const state = agentState(row)
+  assert.equal(state.column, 'Needs you')
+  assert.equal(state.label, 'New message since')
+  // Any other refusal (a deleted chat, an unproven result) keeps the general retry words.
+  assert.equal(agentState({ ...row, accept_refused: { run_id: 4, reason: 'x', kind: 'retry' } }).label, 'Needs a retry')
+  assert.equal(state.action, 'retry')
+  assert.deepEqual(state.acceptRefused, refused)
+  // The live read wins: it says the refused result was replaced by a newer one.
+  assert.equal(agentState(row, null, { state: 'result', accept_refused: null }).label, 'Review result')
+})
+
+test('a stop still being cleared stays Working in In progress', () => {
+  const state = agentState({ task_id: 't', status: 'active', stop_intent: true, guard: { status: 'stopped' } }, null, { state: 'active' })
+  assert.equal(state.column, 'In progress')
+  assert.equal(state.label, 'Working')
+})
+
+test('the dialog pill names a refused result the way its card does', async () => {
+  const { boardPill } = await import('../src/recurring/dialog.js')
+  const row = { task_id: 't', status: 'result', guard: { status: 'active' }, accept_refused: { run_id: 4, reason: 'x' } }
+  assert.deepEqual(boardPill({ agent: { ...agentState(row), row } }), { label: 'Needs a retry', tone: 'danger' })
+  const fresh = { ...row, accept_refused: null }
+  assert.equal(boardPill({ agent: { ...agentState(fresh), row: fresh } }), null)
 })

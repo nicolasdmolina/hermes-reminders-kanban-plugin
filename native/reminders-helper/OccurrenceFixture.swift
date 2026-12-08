@@ -7,31 +7,38 @@ func occurrenceFixture(_ request: [String: Any], _ store: EKEventStore) throws -
           let action = request["action"] as? String else {
         throw HelperError.badRequest("Fixture run UUID and action required")
     }
-    let calendars = store.calendars(for: .reminder).filter {
-        $0.title == "RK Test" && $0.allowsContentModifications
-    }
-    guard calendars.count == 1, let calendar = calendars.first else {
-        throw HelperError.badRequest("One writable RK Test required")
+    // Only the designated proof lists, one writable list per title. A fixture is made in RK Test
+    // unless "list" names RK Test 2; it is found again in either, since a proof may move it.
+    let lists = store.calendars(for: .reminder).filter { testListTitles.contains($0.title) }
+    guard testListTitles.allSatisfy({ title in lists.filter { $0.title == title }.count <= 1 }),
+          lists.allSatisfy({ $0.allowsContentModifications }),
+          let calendar = lists.first(where: { $0.title == (request["list"] as? String ?? "RK Test") }) else {
+        throw HelperError.badRequest("One writable RK Test or RK Test 2 required")
     }
     let ticket = request["ticket"] as? Int ?? 20
-    guard [20, 21, 22, 23, 24, 26, 27, 34, 35].contains(ticket) else { throw HelperError.badRequest("Invalid ticket") }
-    // Tickets 21, 23 and 34's screen evidence uses a readable title; the run UUID in the notes marks ownership.
-    let named = ticket == 21 || ticket == 23 || ticket == 34
+    guard (1...99_999).contains(ticket) else { throw HelperError.badRequest("Invalid ticket") }
+    // The first tickets titled their fixtures by run UUID. Every other ticket, and 21, 23 and 34,
+    // uses a readable title for its screen evidence; the run UUID in the notes marks ownership.
+    let named = ![20, 22, 24, 26, 27, 35].contains(ticket)
     let name = named ? (request["name"] as? String ?? "") : ""
     guard !named || (!name.isEmpty && name.count <= 60 && !name.contains("\n")) else {
         throw HelperError.badRequest("Named fixtures need a short name")
     }
+    let notes = request["notes"] as? String
+    guard notes == nil || (named && notes!.contains(run) && notes!.count <= 2000) else {
+        throw HelperError.badRequest("Fixture notes must keep the run UUID")
+    }
     let title = "[RK-\(ticket)] " + (named ? name : run)
-    let owned = try completionFetch(calendar, store).filter {
+    let owned = try lists.flatMap { try completionFetch($0, store) }.filter {
         $0.title == title && (!named || ($0.notes ?? "").contains(run))
     }
     if action == "create" {
         guard owned.isEmpty else { throw HelperError.badRequest("Fixture exists") }
         let r = EKReminder(eventStore: store)
         r.calendar = calendar; r.title = title
-        r.notes = named
+        r.notes = notes ?? (named
             ? "Synthetic RK-\(ticket) test reminder. Reply with a short draft for review. Run " + run
-            : "Synthetic verification only. Do not read files, use network, run terminal, or delegate. Immediately call kanban_request_review with summary RK20 verified. " + run
+            : "Synthetic verification only. Do not read files, use network, run terminal, or delegate. Immediately call kanban_request_review with summary RK20 verified. " + run)
         r.url = URL(string: "https://example.invalid/" + run)
         let mode = request["mode"] as? String ?? "daily"
         var calendarDate = Calendar(identifier: .gregorian)

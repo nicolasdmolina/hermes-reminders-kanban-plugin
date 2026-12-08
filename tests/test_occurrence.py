@@ -1,4 +1,5 @@
 import copy
+from datetime import UTC, datetime
 
 import pytest
 from test_delegation import Admission, Owner, Source
@@ -242,15 +243,15 @@ def test_source_checkoff_waits_for_worker_and_recovers_lost_accept(setup):
     source("complete-occurrence", expected=copy.deepcopy(source.rows[0]))
     accept = owner.accept
 
-    def unsettled(task):
+    def unsettled(task, **_):
         raise UnsupportedControl("worker still alive")
 
     owner.accept = unsettled
     assert service.apply("tick")["tasks"][0]["status"] == "result"
     assert owner.accepts == 0
 
-    def lost_response(task):
-        accept(task)
+    def lost_response(task, **kwargs):
+        accept(task, **kwargs)
         raise RuntimeError("response lost")
 
     owner.accept = lost_response
@@ -259,6 +260,121 @@ def test_source_checkoff_waits_for_worker_and_recovers_lost_accept(setup):
     owner.accept = accept
     assert service.apply("tick")["tasks"][0]["status"] == "done"
     assert owner.accepts == source.writes == 1
+
+
+def refuse_unless_checked_off(owner):
+    """Like the real control for a result whose turn was interrupted after it handed back:
+    the board's own Accept can never pass, a check-off in Reminders can."""
+    from reminders_kanban.execution import UNPROVEN_RESULT, AcceptRefused
+
+    accept, asked = owner.accept, []
+
+    def accept_unless_checked_off(task, checked_off=False, **kwargs):
+        asked.append(checked_off)
+        if not checked_off:
+            raise AcceptRefused(UNPROVEN_RESULT)
+        return accept(task, checked_off=checked_off, **kwargs)
+
+    owner.accept = accept_unless_checked_off
+    return asked
+
+
+def test_checking_off_a_reviewed_occurrence_in_reminders_is_acceptance(setup):
+    """Review round 8 (regression against main): Nicky checking a reviewed occurrence off in
+    Reminders is his own decision, so it is accepted with no staleness check and goes to Done,
+    even when the board's own Accept could never take that result."""
+    service, source, owner, admission = setup
+    first = ready(setup)
+    owner.tasks[first["task_id"]] = "result"
+    asked = refuse_unless_checked_off(owner)
+    source("complete-occurrence", expected=copy.deepcopy(source.rows[0]))  # Nicky, in Reminders
+    row = service.apply("tick")["tasks"][0]
+    assert row["status"] == "done" and row["accepted"] and not row.get("accept_refused")
+    assert asked == [True] and owner.accepts == 1 and source.writes == 1
+    assert service.preview()["tasks"][0]["state"] == "done"
+
+
+@pytest.mark.parametrize("order", ["typed_then_checked_off", "checked_off_then_typed"])
+def test_a_check_off_while_a_typed_follow_up_runs_waits_then_accepts(setup, order):
+    """Gate review at d7ce2e94: Nicky types a follow-up on a reviewed occurrence and checks it
+    off in Reminders while Hermes answers. That is his acceptance: the board never pauses the
+    chat for it, the card stays Working, and once the turn's result lands it is Done."""
+    from test_delegation import chat_busy_until_told
+
+    service, source, owner, admission = setup
+    first = ready(setup)
+    task = first["task_id"]
+    owner.tasks[task] = "result"
+    sent = chat_busy_until_told(owner)
+    if order == "checked_off_then_typed":
+        owner.busy = True  # the typed message is queued in Hermes, not yet followed
+        source("complete-occurrence", expected=copy.deepcopy(source.rows[0]))
+        assert service.apply("tick")["tasks"][0]["status"] == "result"
+    owner.tasks[task] = "active"  # the typed turn took the task back (runner.adopt)
+    owner.typed.add(task)
+    if order == "typed_then_checked_off":
+        source("complete-occurrence", expected=copy.deepcopy(source.rows[0]))  # Nicky
+    for _ in range(2):
+        row = service.apply("tick")["tasks"][0]
+        assert row["status"] == "active" and not row["accepted"], row
+    assert sent == [] and owner.accepts == 0
+    owner.tasks[task], owner.busy = "result", False  # the follow-up's result landed
+    row = service.apply("tick")["tasks"][0]
+    assert row["status"] == "done" and row["accepted"]
+    assert sent == [] and owner.accepts == 1 and source.writes == 1
+
+
+def test_accept_refuses_an_occurrence_result_newer_than_the_one_on_screen(setup):
+    """Gate review at d7ce2e94, recurring: Accept names the result on screen (its run id). A
+    newer result is refused as ``conflict`` (no Retry, nothing accepted), and accepting the
+    newer one goes through."""
+    from reminders_kanban.api.delegation import run
+    from reminders_kanban.api.occurrence import Action
+    from reminders_kanban.execution import ResultChanged
+
+    service, source, owner, admission = setup
+    first = ready(setup)
+    task = first["task_id"]
+    owner.tasks[task], owner.results[task] = "result", 7  # B landed; the popup shows run 5
+    with pytest.raises(ResultChanged):
+        service.apply("accept", occurrence_id=first["key"], run_id="5")
+    answer = run(service, Action(action="accept", occurrence_id=first["key"], run_id=5))
+    assert answer == {"status": "conflict", "reason": "result_changed"}
+    row = service.preview()["tasks"][0]
+    assert row["status"] == "result" and not row.get("accept_refused")
+    assert not row.get("accept_intent") and owner.accepts == source.writes == 0
+    row = service.apply("accept", occurrence_id=first["key"], run_id=7)["tasks"][0]
+    assert row["status"] == "done" and owner.accepts == source.writes == 1
+
+
+def test_an_automatic_pause_that_gave_up_is_never_sent_again_by_a_tick(setup):
+    """Review round 8: a source edit paused the occurrence and that pause's stop gave up. While
+    the reminder still differs, later ticks only re-read the verdict: sending the pause again
+    could cancel a message typed into the chat since. Only Nicky's own Stop retries it."""
+    from test_delegation import Stopping
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    owner.tasks[row["task_id"]] = "active"
+    stopping = Stopping(owner)
+    pauses = []
+
+    def pause(task, origin="user", key=None):
+        pauses.append((task, origin))
+        owner.tasks[task] = "paused"
+        return dict(worker_stop_verified=False)
+
+    owner.pause = pause
+    source.rows[0]["notes"] = "changed"
+    assert service.apply("tick")["tasks"][0]["status"] == "needs_reconciliation"
+    stopping.progress = "unverified"
+    for _ in range(3):
+        assert service.apply("tick")["tasks"][0]["status"] == "needs_reconciliation"
+    assert set(pauses) == {(row["task_id"], "automatic")}  # sent once by the owner
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "needs_reconciliation" and view["stop_progress"] == "unverified"
+    assert service.apply("stop", occurrence_id=row["key"])["outcome"] == "stopping"
+    assert stopping.stops == 1  # the person's Stop is what tries again
 
 
 @pytest.mark.parametrize("phase", ["queued", "active", "result"])
@@ -304,7 +420,7 @@ def test_stop_reconciles_uncertain_exit_and_durable_intent(setup):
     row = ready(setup)
     stop = owner.stop
 
-    def uncertain(task):
+    def uncertain(task, **_):
         import json
         import sqlite3
 
@@ -710,3 +826,109 @@ def test_finished_occurrences_are_not_read_from_hermes_again(setup):
     task = next(t for t in Attention(service).feed()["tasks"] if t["task_id"] == first["task_id"])
     assert task["state"] == "done" and task["attention"] is None
     assert task["history"]["task"]["title"] == first["expected"]["title"]
+
+
+def test_a_refused_accept_on_an_occurrence_offers_retry(setup):
+    """Review round 7: Accept refused for good on a recurring occurrence left ``accept_intent``
+    set, so the occurrence could never retry. It clears, records the refusal, and Retry (the
+    occurrence's own action) asks the chat again, as a one-off's does."""
+    from reminders_kanban.execution import STALE_RESULT, AcceptRefused
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    task = row["task_id"]
+    owner.tasks[task] = "result"
+    runs = [dict(id=4, outcome="review_requested", ended_at=1)]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs)
+
+    def refuse(task, **_):
+        raise AcceptRefused(STALE_RESULT, kind="stale")
+
+    owner.accept = refuse
+    with pytest.raises(AcceptRefused):
+        service.apply("accept", occurrence_id=row["key"])
+    view = service.preview()["tasks"][0]
+    assert not view.get("accept_intent") and view["accept_refused"] == dict(
+        run_id=4, reason=STALE_RESULT, kind="stale")
+    assert view["state"] == "result" and view["required_action"] == "retry"
+    assert service.apply("tick")["tasks"][0]["status"] == "result"  # never accepted on its own
+    assert source.writes == 0
+    reopened = []
+
+    def retry_result(task):
+        reopened.append(task)
+        owner.tasks[task] = "ready"
+        return True
+
+    owner.retry_result = retry_result
+    with pytest.raises(ValueError):
+        service.apply("retry", occurrence_id=row["key"], run_id=3)  # not this result's run
+    service.apply("retry", occurrence_id=row["key"], run_id=4)
+    assert reopened == [task] and admission.starts == 2
+    view = service.preview()["tasks"][0]
+    assert view.get("accept_refused") is None and view["state"] != "result"
+
+
+def test_a_recurring_stop_that_gave_up_needs_you_and_stop_again_retries(setup):
+    from test_delegation import Stopping
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    stopping = Stopping(owner)
+    assert service.apply("stop", occurrence_id=row["key"])["outcome"] == "stopping"
+    assert service.preview()["tasks"][0]["state"] == "active"
+    stopping.progress = "unverified"
+    for _ in range(2):  # ticks only re-read the verdict
+        assert service.apply("tick")["tasks"][0]["status"] == "needs_reconciliation"
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "needs_reconciliation" and view["stop_progress"] == "unverified"
+    assert stopping.stops == 1
+    assert service.apply("stop", occurrence_id=row["key"])["outcome"] == "stopping"
+    assert stopping.stops == 2
+    stopping.progress = None
+    assert service.apply("stop", occurrence_id=row["key"])["outcome"] == "stopped"
+    assert service.preview()["tasks"][0]["state"] == "stopped" and source.writes == 0
+
+
+def test_a_changed_recurring_reminder_shows_paused_only_once_the_stop_verified(setup):
+    """Review round 7: a reminder changed while its occurrence ran is held
+    (``needs_reconciliation``), and its pause must read Working while Hermes clears the chat,
+    Needs you if that gave up, and Paused only once verified (``stop_progress`` says which)."""
+    from test_delegation import Stopping
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    owner.tasks[row["task_id"]] = "active"
+    stopping = Stopping(owner)
+    pauses = []
+
+    def pause(task, origin="user", key=None):
+        pauses.append((task, origin))
+        owner.tasks[task] = "paused"
+        return dict(worker_stop_verified=False)
+
+    owner.pause = pause
+    source.rows[0]["notes"] = "changed"
+    assert service.apply("tick")["tasks"][0]["status"] == "needs_reconciliation"
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "active" and view["stop_progress"] == "stopping"
+    stopping.progress = "unverified"
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "needs_reconciliation" and view["stop_progress"] == "unverified"
+    stopping.progress = None
+    view = service.preview()["tasks"][0]
+    assert view["status"] == "needs_reconciliation" and view["stop_progress"] is None
+    assert set(pauses) == {(row["task_id"], "automatic")} and source.writes == 0
+
+
+def test_an_occurrence_held_for_a_check_waits_from_when_it_was_held(setup):
+    service, source, _, _ = setup
+    ready(setup)
+    source.rows[0]["notes"] = "changed"
+    before = datetime.now(UTC)
+    assert service.apply("tick")["tasks"][0]["status"] == "needs_reconciliation"
+    view = service.preview()["tasks"][0]
+    assert view["required_action"] == "reconcile"
+    assert before <= datetime.fromisoformat(view["waiting_since"]) <= datetime.now(UTC)
+    service.apply("tick")
+    assert service.preview()["tasks"][0]["waiting_since"] == view["waiting_since"]

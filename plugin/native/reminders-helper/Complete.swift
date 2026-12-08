@@ -33,10 +33,23 @@ func completeOccurrence(_ request: [String: Any], _ store: EKEventStore) throws 
           NSDictionary(dictionary: snapshot(reminder)).isEqual(to: expected) else {
         throw HelperError.conflict("Occurrence changed", current: snapshot(reminder))
     }
+    // A repeating reminder gains a completed copy when marked done. The ids in its list before the
+    // save tell that copy apart by identifier alone; a list that can't be read only costs the undo.
+    let repeating = !(expected["rules"] as? [Any] ?? []).isEmpty
+    let known = repeating ? (try? completionFetch(reminder.calendar, store))
+        .map { Set($0.map(\.calendarItemIdentifier)) } : nil
     // EventKit provides no atomic compare-and-save. Another client can still race here.
     reminder.isCompleted = true
     try store.save(reminder, commit: true)
     var receipt: [String: Any] = ["saved": true]
+    if let known, let now = try? completionFetch(reminder.calendar, store) {
+        let created = now.filter { !known.contains($0.calendarItemIdentifier) }.map(snapshot)
+        let after = snapshot(reminder)
+        // Undo (UndoCompletion.swift) is offered only for exactly this reminder and copy.
+        if created.count == 1, completionUndoable(expected, after, created[0]) {
+            receipt["undo"] = ["after": after, "copy": created[0]]
+        }
+    }
     if let rules = expected["rules"] as? [Any], rules.isEmpty {
         receipt["rows"] = [snapshot(reminder)]
     } else if let rows = try? completionRead(["calendarId": reminder.calendar.calendarIdentifier,

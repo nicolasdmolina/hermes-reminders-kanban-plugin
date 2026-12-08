@@ -60,6 +60,9 @@ export const QUEUED_CHECKING = 'Checking Reminders first'
 // Pickup was turned off with work still queued: nothing new starts until it is back on, so a
 // queued or waiting card must not promise "Up next" or a next check time.
 export const QUEUED_PICKUP_OFF = 'Waiting for pickup'
+// Hermes answers, but refuses to start work on this board (GET /delegation status `attention`).
+// Queued cards say so instead of promising "Up next" while nothing can start.
+export const QUEUED_BLOCKED = "Can't start right now"
 
 /**
  * Queued work while the board can't read Reminders, or while it rereads them after reconnecting:
@@ -70,7 +73,8 @@ export function holdQueued(cards, label) {
   if (!label) return cards
   return cards.map(card => {
     const agent = card.agent
-    if (!agent) return card
+    // A card pickup holds (its list or label left pickup) keeps saying so: Delegate starts it.
+    if (!agent || agent.pickupHeld) return card
     // With pickup off, a usage or slot wait is held too, and its next check time no longer applies.
     // A wait on Reminders keeps its own words (it resumes when Reminders is back, whatever pickup is).
     if (label === QUEUED_PICKUP_OFF && agent.waiting && agent.column !== 'Needs you' && agent.action !== 'source_wait') return { ...card, agent: { ...agent, label, line: label, nextCheckAt: null, pickupOff: true } }
@@ -81,7 +85,7 @@ export function holdQueued(cards, label) {
     // A requeued task that needs you (an empty balance, a sign-in to repair, a check) keeps saying
     // so whatever holds the queue: that is the thing to act on, and its dialog keeps the button for it.
     if (agent.column === 'Needs you') return card
-    return { ...card, agent: { ...agent, label, line: label, pickupOff: label === QUEUED_PICKUP_OFF } }
+    return { ...card, agent: { ...agent, label, line: label, pickupOff: label === QUEUED_PICKUP_OFF, blocked: label === QUEUED_BLOCKED } }
   })
 }
 
@@ -181,6 +185,8 @@ export function holdActivity(agent) {
   if (agent?.action === 'held' && agent.label) {
     return { kind: 'held', label: `Held: ${agent.label.charAt(0).toLowerCase()}${agent.label.slice(1)}`, since: null, blocks: true, pill: agent.label, line: Object.values(HELD).find(entry => entry.label === agent.label)?.line ?? null }
   }
+  // Pickup holds it before its first prompt: the card's words, not the parked task's "Paused".
+  if (agent?.pickupHeld && agent.label) return { kind: 'waiting', label: agent.label, since: null, pill: agent.label }
   if (agent?.action === 'source_wait') return { kind: 'waiting', label: SOURCE_WAIT.label, since: null, blocks: true, pill: SOURCE_WAIT.label, line: SOURCE_WAIT.line }
   // Held by pickup being off (holdQueued): the dialog says what the card says, not a retry time.
   // (A repeating reminder between occurrences says it on its own next-occurrence line instead.)
@@ -253,5 +259,5 @@ export function readyCount(delegation, fallback = 0) {
 export function startableReady(cards) {
   // Placed cards say what Hermes already has: work that is out (a question, a result, running) or
   // was stopped is not started again by turning pickup on. Queued work is.
-  return (cards ?? []).filter(card => card && card.column !== 'Done' && !card.source?.completed && !(card.source?.rules?.length) && ((card.imported_ready && !card.agent && !card.finishedBefore) || card.agent?.status === 'ready')).length
+  return (cards ?? []).filter(card => card && card.column !== 'Done' && !card.source?.completed && !(card.source?.rules?.length) && ((card.imported_ready && !card.agent && !card.finishedBefore && !card.notPicked) || card.agent?.status === 'ready')).length
 }

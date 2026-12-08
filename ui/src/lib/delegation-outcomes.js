@@ -45,6 +45,17 @@ export function dialogQueuedLabel(agent, recurring = false) {
   return undefined
 }
 
+// Accept refusals that can never pass: a newer message in the chat outran the result, Hermes
+// can't show it answers the chat, or the chat was deleted. The backend's own sentence is shown,
+// and Retry takes Accept's place (execution/README.md, accept).
+const FOR_GOOD = [/answered a newer message after this/, /cannot show this result answers the newest message/, /chat for this task was removed/]
+
+/** The backend's own sentence when Accept was refused for good, else null. */
+export function acceptRefusal(answer) {
+  const reason = String(answer?.reason ?? '')
+  return answer?.status === 'attention' && FOR_GOOD.some(pattern => pattern.test(reason)) ? reason : null
+}
+
 /** Why a non-ok answer (or a transport failure `kind`) stopped an action, in plain words. */
 export function problemText(answer, kind = null) {
   if (kind) return PROBLEMS[kind.kind] ?? PROBLEMS.unreachable
@@ -58,6 +69,8 @@ export function problemText(answer, kind = null) {
 
 function attentionText(reason) {
   const text = String(reason ?? '')
+  if (FOR_GOOD.some(pattern => pattern.test(text))) return text
+  if (/pickup_lists_unreadable|agent settings unreadable/.test(text)) return "This Mac's saved pickup lists can't be read, so pickup won't start tasks by itself here."
   if (/source changed/.test(text)) return 'The reminder changed in Reminders. Try again.'
   if (/external effects need reconciliation/.test(text)) return 'Hermes was partway through. Confirm running it again first.'
   if (/completion needs reconciliation/.test(text)) return "Hermes was finishing this reminder. It can't run again yet."
@@ -67,6 +80,7 @@ function attentionText(reason) {
   if (/selected list unavailable/.test(text)) return "One of the board's lists is unavailable."
   if (/not delegated/.test(text)) return "This reminder isn't delegated."
   if (/completion already attempted/.test(text)) return 'Hermes already started completing this reminder.'
+  if (/admission refused/.test(text)) return "Hermes can't start tasks on this board right now."
   if (/gateway dispatch|automatic review/.test(text)) return 'Hermes is set to start tasks by itself, so agent pickup is off here.'
   return "Hermes couldn't do that. Try again."
 }
@@ -162,6 +176,8 @@ function short(message) {
 // termination is uncertain, so the card stays in Needs you and the reason shows.
 const STOP_DONE = {
   stopped: 'Stopped. The reminder stays open.',
+  // Hermes is still clearing the chat: the card keeps Working until it confirms.
+  stopping: 'Stopping.',
   already_stopped: 'Already stopped.',
   already_finished: 'Already finished. Its accepted result is kept.',
   already_deleted: 'This task was deleted in Reminders.'
@@ -210,6 +226,13 @@ export function confirmOutcome(answer, kind = null) {
   if (answer?.status === 'not_found') return { message: "Hermes doesn't have this task any more. Refresh the board." }
   if (answer?.status === 'attention' && RERUN_REFUSALS[answer.reason]) return { message: RERUN_REFUSALS[answer.reason] }
   return { message: problemText(answer) }
+}
+
+/** Whether a newer admission queue dropped a task the cached one held: it started, or stopped
+ *  waiting. Its live state still reads queued until the board rereads it (#200). */
+export function leftQueue(cached, fresh) {
+  const now = new Set((fresh?.queue ?? []).map(entry => entry.task_id))
+  return (cached?.queue ?? []).some(entry => !now.has(entry.task_id))
 }
 
 /** Owner tick rows over the cached GET /delegation rows, matched by `key`: the tick's fields win,

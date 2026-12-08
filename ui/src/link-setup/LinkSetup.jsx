@@ -35,10 +35,9 @@ function Row({ label, state, tone, spinning, mono }) {
   )
 }
 
-/** The Task links row for a facts list (review step, Pickup popover). Null on an older backend.
- *  inline: the Set up button sits in the row; the narrow popover puts it in its footer instead
- *  (TaskLinksButton). */
-export function TaskLinksFact({ delegation, onSetUp, inline = true }) {
+/** The Task links row for a facts list (review step, Pickup popover), with its Set up or Change
+ *  button in the row. Null on an older backend. */
+export function TaskLinksFact({ delegation, onSetUp }) {
   const links = useTaskLinks(delegation)
   const ready = links?.status === 'ready'
   // The delegation read has no address; one setup read names the host once links are ready.
@@ -56,24 +55,13 @@ export function TaskLinksFact({ delegation, onSetUp, inline = true }) {
         ) : (
           <span>{fact.text}</span>
         )}
-        {inline && fact.action && (
+        {fact.action && (
           <Button onClick={onSetUp} size="xs" variant="secondary">
             {fact.action}
           </Button>
         )}
       </dd>
     </div>
-  )
-}
-
-/** The Task links row's button on its own (the Pickup popover's footer), or null. */
-export function TaskLinksButton({ delegation, onSetUp }) {
-  const fact = linksFact(useTaskLinks(delegation))
-  if (!fact?.action) return null
-  return (
-    <Button onClick={onSetUp} size="sm" variant="secondary">
-      {fact.action === 'Change' ? 'Change task links' : fact.action}
-    </Button>
   )
 }
 

@@ -28,6 +28,8 @@ import socket
 import subprocess
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from reminders_kanban.process_env import child_env
+
 LINK = "Open in Hermes: "
 # How long a new claim sits in the notes before its task may start, on an install that has seen
 # another install's claim: time for the other Mac's write to arrive through iCloud.
@@ -60,7 +62,7 @@ def mac_name():
         try:
             name = subprocess.run(
                 ["/usr/sbin/scutil", "--get", "ComputerName"],
-                capture_output=True, text=True, timeout=5, check=False,
+                capture_output=True, text=True, timeout=5, check=False, env=child_env(),
             ).stdout
         except (OSError, subprocess.SubprocessError):
             pass

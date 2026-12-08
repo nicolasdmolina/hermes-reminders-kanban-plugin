@@ -1,0 +1,184 @@
+/* Hermes controls on plugin surfaces (#231). The board, dialogs, panels and menus draw the host's
+   own Button, Input, Textarea, Select and menu item, whose inks are not checked against the surface
+   under them. The 27-look sweep (theme-sweep.mjs --phases surfaces) measured, before this sheet: a field
+   hint (Add notes, Search shortcuts) at 2.2:1 and a quiet button (Cancel) at 2.22:1 in Everforest
+   light, a secondary button (Set up) at 4.23:1 on its own fill, the primary button (Create) at
+   2.0:1 where a dark preset paints white on a light accent, and every disabled button and field
+   (Save 1.51, Delegate 2.14, an empty time field 1.95) in all 27 looks, faded to half opacity; and
+   the snooze menu's highlighted row at 4.06:1 in Everforest light.
+
+   Each control keeps the host's ink (--rk-host-ink) over its own fill (--rk-host-fill) and the
+   surface under it (--rk-surface). Where that already reads at 4.6:1 (the 4.5 bar and a margin for
+   rounding) it paints unchanged; where it does not, its luminance moves just far enough, in XYZ
+   so the hue stays. Rules are zero-specificity (:where), so a feature's own rule for one control still
+   wins; the disabled state alone outranks them, so a feature's color never makes a disabled
+   button look live, and so does a highlighted menu row, to beat Hermes's own unlayered rule. */
+
+/* The surface under a control. The page; a host dialog or menu, --ui-bg-elevated at 96% (Hermes
+   styles.css), a dialog's over the page its 22% black overlay dims; a popover, its own
+   --popover-surface over the page; the task dialog, which paints the host's chrome (task/task.css);
+   the chat card, inside the composer's --composer-fill. */
+:root {
+  --rk-surface: var(--ui-surface-background);
+}
+:where([data-slot='dialog-content']) {
+  --rk-surface: color-mix(
+    in srgb,
+    var(--ui-bg-elevated) 96%,
+    color-mix(in srgb, oklab(from var(--ui-surface-background) 0 0 0) 22%, var(--ui-surface-background))
+  );
+}
+:where([data-slot='dropdown-menu-content'], [data-slot='select-content']) {
+  --rk-surface: color-mix(in srgb, var(--ui-bg-elevated) 96%, var(--ui-surface-background));
+}
+:where([data-slot='popover-content']) {
+  --rk-surface: color(from color-mix(
+        in srgb,
+        color(from var(--popover-surface, color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent)) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001)))
+          99.9%,
+        var(--ui-surface-background)
+      )
+      srgb r g b / 1);
+}
+:where(.rk-task-dialog) {
+  --rk-surface: var(--ui-bg-chrome);
+}
+:where(.rk-chat-card) {
+  --rk-surface: color(from color-mix(
+        in srgb,
+        color(from var(--composer-fill, transparent) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001))) 99.9%,
+        var(--ui-surface-background)
+      )
+      srgb r g b / 1);
+}
+
+/* The readable ink. CSS reads one color's channels at a time, so two tricks carry the second
+   color through a mix:
+   - Compositing a translucent color A over B: A's alpha is rescaled to a / (999 (1 - a)) and
+     mixed 99.9% with B, which weights A by a and B by 1 - a (exact up to a = 0.999).
+   - Ink against ground: the ground rides along as transparent black whose alpha is its luminance
+     (XYZ y). A 50% mix in XYZ then holds both: the ground's luminance Yg is 2 alpha - 1 and the
+     ink's XYZ is 2 alpha times the mix's.
+   An ink that reads at 4.6:1 either way keeps its luminance. One that does not moves to the side
+   of the ground where 4.6:1 is reachable: lighter, to 4.6 (Yg + 0.05) - 0.05, on a ground darker
+   than 0.179; darker, to (Yg + 0.05) / 4.6 - 0.05, on any other. --rk-reach (0 to 1) carries it
+   further, to white or black at 1. x and z scale with the luminance, so the hue stays. */
+:where([class^='rk-'], [class*=' rk-'])
+  :where([data-slot='button'], [data-slot$='-trigger'][data-variant], input, textarea, [data-slot='select-trigger'], [data-slot='dropdown-menu-item']) {
+  --rk-ground: color(from color-mix(
+        in srgb,
+        color(from var(--rk-host-fill, transparent) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001))) 99.9%,
+        var(--rk-surface)
+      )
+      srgb r g b / 1);
+  /* In the mix's channels: the ink's luminance 2 alpha y, the targets 9.2 alpha - 4.42 (lighter)
+     and (2 alpha - 0.95) / 4.6 - 0.05 (darker), and whether the ground is under 0.179. */
+  --rk-keep: (
+    clamp(0, (2 * alpha * y - 9.2 * alpha + 4.42) * 100000, 1) + clamp(0, ((2 * alpha - 0.95) / 4.6 - 0.05 - 2 * alpha * y) * 100000, 1)
+  );
+  --rk-light: clamp(0, (1.179 - 2 * alpha) * 100000, 1);
+  --rk-lift: calc(
+    var(--rk-keep) * 2 * alpha * y + (1 - var(--rk-keep)) *
+      (
+        var(--rk-light) * min(1, 9.2 * alpha - 4.42 + var(--rk-reach, 0) * (5.42 - 9.2 * alpha)) + (1 - var(--rk-light)) *
+          max(0, ((2 * alpha - 0.95) / 4.6 - 0.05) * (1 - var(--rk-reach, 0)))
+      )
+  );
+  --rk-readable: color(from color-mix(
+        in xyz-d65,
+        color(from color-mix(
+              in srgb,
+              color(from var(--rk-host-ink) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001))) 99.9%,
+              var(--rk-ground)
+            )
+            srgb r g b / 1)
+          50%,
+        color(from var(--rk-ground) xyz-d65 0 0 0 / y)
+      )
+      xyz-d65 calc(x * var(--rk-lift) / max(y, 0.0000001)) var(--rk-lift) calc(z * var(--rk-lift) / max(y, 0.0000001)) / 1);
+}
+
+/* Buttons. Inside a host trigger (a menu, dialog or tooltip opened from the button) the trigger
+   renames the button's data-slot, so a trigger that carries a button variant counts too. Each
+   variant names the ink and fill Hermes paints it with (button.tsx), hover included. */
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='ghost']) {
+  --rk-host-ink: var(--ui-text-secondary);
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='text'], [data-variant='textStrong'])) {
+  --rk-host-ink: var(--dt-muted-foreground);
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='ghost'], [data-variant='text'], [data-variant='textStrong']):hover) {
+  --rk-host-ink: var(--ui-text-primary);
+}
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='link']) {
+  --rk-host-ink: var(--dt-primary);
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='outline']) {
+  --rk-host-ink: var(--ui-text-primary);
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='secondary'], [data-variant='chip'])) {
+  --rk-host-ink: var(--ui-text-primary);
+  --rk-host-fill: var(--ui-bg-quaternary);
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-'])
+  :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='ghost'], [data-variant='outline'], [data-variant='secondary'], [data-variant='chip']):hover) {
+  --rk-host-fill: var(--chrome-action-hover);
+}
+
+/* The primary button's label is the host's --dt-primary-foreground on --dt-primary. GitHub,
+   Catppuccin, Everforest and Solarized dark paint white on a light accent: there it goes all the
+   way to black (or, on a dark accent, white), as a label on an accent should. */
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='default']) {
+  --rk-host-ink: var(--dt-primary-foreground);
+  --rk-host-fill: var(--dt-primary);
+  --rk-reach: 1;
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='default']:hover) {
+  --rk-host-fill: color-mix(in srgb, var(--dt-primary) 90%, transparent);
+}
+
+/* A highlighted menu row: Hermes paints it --ui-text-primary on --ui-bg-tertiary (styles.css, its
+   :focus rule, unlayered, so this rule needs the same weight). A plugin menu that repaints the row
+   names its fill in --rk-host-fill, as the snooze and Needs you menus do. */
+:where([class^='rk-'], [class*=' rk-']) :is([data-slot='dropdown-menu-item']):is(:focus, [data-highlighted]) {
+  --rk-host-ink: var(--ui-text-primary);
+  --rk-host-fill: var(--ui-bg-tertiary);
+  color: var(--rk-readable);
+}
+
+/* Disabled: full strength in the host's muted ink, made readable, and filled buttons at half the
+   quiet fill, so the label reads while the button still looks off. Covers a busy button too (the
+   host disables it). */
+:where([class^='rk-'], [class*=' rk-']) :is([data-slot='button'], [data-slot$='-trigger'][data-variant]):disabled {
+  --rk-host-ink: var(--dt-muted-foreground);
+  --rk-reach: 0;
+  opacity: 1;
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-'])
+  :is([data-slot='button'], [data-slot$='-trigger']):disabled:is([data-variant='default'], [data-variant='destructive'], [data-variant='secondary'], [data-variant='chip']) {
+  --rk-host-fill: color-mix(in srgb, var(--ui-bg-quaternary) 50%, transparent);
+  background: var(--rk-host-fill);
+}
+
+/* Fields: Input, Textarea and the Select trigger, on the fill Hermes gives them
+   (.desktop-input-chrome: --dt-card at --dt-input-bg). A hint (a placeholder, an empty Select) is
+   the host's muted ink, made readable; a disabled field stays at full strength in the same ink. */
+:where([class^='rk-'], [class*=' rk-']) :where([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger']) {
+  --rk-host-ink: var(--dt-muted-foreground);
+  --rk-host-fill: color-mix(in srgb, var(--dt-card) var(--dt-input-bg, 0%), transparent);
+}
+:where([class^='rk-'], [class*=' rk-']) :where([data-slot='input'], [data-slot='textarea'])::placeholder,
+:where([class^='rk-'], [class*=' rk-']) :where([data-slot='select-trigger'][data-placeholder]) {
+  color: var(--rk-readable);
+}
+:where([class^='rk-'], [class*=' rk-']) :is([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger']):disabled {
+  opacity: 1;
+  color: var(--rk-readable);
+}

@@ -1,27 +1,85 @@
-"""Agent runs through Hermes' public scheduled-job tool (``cronjob_manage``).
+"""Agent runs: each task is one ordinary Hermes chat (``chat.py``), and the chat is the task.
 
-Each attempt is one Hermes scheduled job created for it alone: a one-shot far in the future
-(so the scheduler never fires it on its own), started at once with the tool's ``run`` action,
-stopped with ``cancel`` and removed when the attempt is over. Hermes runs it unattended,
-under its own approval rules for scheduled jobs, on the profile's main model. The agent
-hands its result or question back through this plugin's tools (``tools.py``).
+The first attempt creates the chat and sends the task; a reply, a change request or a retry
+continues the same chat with one more turn. Any turn in that chat (one the board sent, one the
+person typed, a subagent of either) may hand the task back through this plugin's tools
+(``tools.py``) while the task runs. An attempt ends when it handed back, or when its own turn
+ended and the chat has nothing else queued or running. Pause and stop clear the whole chat.
+
+Each run's metadata records what the plugin knows, so any process can pick it up:
+``submit`` (the board prompt's request id, the Hermes owner generation it went to, the newest
+reply it carries, and Hermes' admission id once Hermes' store shows it, or ``refused``),
+``handback`` (the newest result or question, with ``chat.mark``: the turn it came from and
+every prompt claimed by then), and the stop (``stop.py``, the only code that stops a run).
+
+One rule decides whether a handback answers the chat (``chat.standing``), by identity: its own
+turn completed, nothing was steered into it, and no other prompt was claimed since. The tool
+settles with it at once when only its own turn is still running and the board's prompt is in
+Hermes' store; otherwise the run stays open until the chat is quiet, then settles with it or
+fails (stale, or unproven). Accept checks the same rule against the chat as it is then, and
+also needs the handback's turn to have completed.
+
+Attempts started before chats ran as Hermes scheduled jobs. ``LegacyCron`` only drains those:
+it stops, settles and removes them, and never creates one.
 """
 
 import contextvars
 import json
+import logging
+import sqlite3
 import threading
+import time
+import uuid
+from contextlib import AbstractContextManager, ExitStack
+from dataclasses import dataclass
 
-from reminders_kanban.execution import board
+from reminders_kanban.execution import board, result_files
+from reminders_kanban.execution.chat import (
+    LIVE,
+    STEERING,
+    ChatMissing,
+    Chats,
+    ChatUnavailable,
+    NoReply,
+    Turn,
+    claimed,
+    newest,
+    pending,
+    person,
+    said,
+    standing,
+)
 
+logger = logging.getLogger(__name__)
+
+# What the plugin's runner wrote on each scheduled job before chats: a name with this prefix, a
+# prompt opening with this line, and a one-shot schedule that never comes due.
 JOB_PREFIX = "Reminders: "
-NEVER = "2036-01-01T00:00:00"
+LEGACY_OPENING = ("A person handed you this task from their Apple Reminders. Do it now, on your "
+                  "own.")
+# Exactly as Hermes lists the never-due one-shot (``2036-01-01T00:00:00``) the old runner set.
+LEGACY_SCHEDULE = "once at 2036-01-01 00:00"
 # How long a run nobody here waits on (Hermes restarted) may stay silent before it is failed.
 ORPHAN_LIMIT = 2 * 3600
+# How often a run nobody here waits on is checked with Hermes.
+ORPHAN_CHECK = 60
+STALE = ("Hermes answered a newer message after this, without a new result. Retry to update "
+         "the result.")
+UNPROVEN = ("Hermes could not show that this result answers the newest message in this chat (a "
+            "message was steered into its turn, or the turn did not finish). Retry to get one "
+            "that does.")
+LOST_TURN = ("Hermes lost track of this message before it could confirm the result. "
+             "Choose Open in Hermes and check what already happened. Use Discard on the lost "
+             "message, then send only what still needs doing. Discard keeps your chat history.")
+# How often a running attempt looks at its chat.
+POLL = 0.5
 FINISH, ASK = "reminders_kanban_finish", "reminders_kanban_ask"
+REPLY = "reminders-kanban:"
 
-
-# Stores swept for leftover jobs since this process started; afterwards only while runs are pending.
+# Stores whose leftover scheduled jobs Hermes has listed as gone, in this process.
 _SWEPT = set()
+# Run id -> monotonic time of its last orphan check, in this process.
+_CHECKED = {}
 
 
 class CronUnavailable(RuntimeError):
@@ -29,7 +87,10 @@ class CronUnavailable(RuntimeError):
 
 
 def dispatch(args):
-    from tools.registry import discover_builtin_tools, registry
+    try:
+        from tools.registry import discover_builtin_tools, registry
+    except ImportError as exc:  # not inside Hermes
+        raise CronUnavailable("Hermes' scheduled-job tool is not available.") from exc
 
     if registry.get_entry("cronjob_manage") is None:
         discover_builtin_tools()
@@ -43,7 +104,140 @@ def dispatch(args):
     return answer
 
 
+class LegacyCron:
+    """Scheduled jobs left from before chats: stop, list and remove only. Tests replace it."""
+
+    def cancel(self, job_id, reason):
+        try:
+            return dispatch({"action": "cancel", "job_id": job_id, "reason": reason})
+        except CronUnavailable:
+            return None  # Not running: nothing to stop. ``jobs`` says whether it is.
+
+    def remove(self, job_id):
+        """Raises ``CronUnavailable`` unless Hermes removed it or never had it."""
+        try:
+            dispatch({"action": "remove", "job_id": job_id})
+        except CronUnavailable as exc:
+            if "not found" not in str(exc):
+                raise
+
+    def jobs(self):
+        return {j["job_id"]: j for j in dispatch({"action": "list"}).get("jobs", [])}
+
+    def running(self, job_id):
+        """Whether Hermes' scheduler still runs the job: its own live-execution lookup, since
+        a job's ``last_status`` can be written before its run has ended."""
+        try:
+            from cron.executions import cancellable_execution
+
+            return cancellable_execution(job_id) is not None
+        except Exception as exc:
+            raise CronUnavailable(f"Hermes' scheduler could not say: {exc}"[:300]) from exc
+
+
+def made_here(job):
+    """A scheduled job this plugin made before chats: all three of its marks. A name alone may
+    be one of the person's own jobs."""
+    return (str(job.get("name", "")).startswith(JOB_PREFIX)
+            and str(job.get("prompt_preview", "")).startswith(LEGACY_OPENING)
+            and job.get("schedule") == LEGACY_SCHEDULE)
+
+
+def ran_jobs(conn):
+    """Whether this store ever ran attempts as scheduled jobs: a run with a job id, or one the
+    old runner claimed without saving its job. Runs carried over from Hermes Kanban never had
+    one (they are stored as removed)."""
+    return conn.execute(
+        "SELECT 1 FROM task_runs r WHERE chat=0 AND (job_id IS NOT NULL OR (job_removed=0 AND "
+        "EXISTS (SELECT 1 FROM task_events e WHERE e.run_id=r.id AND e.kind='claimed'))) LIMIT 1"
+    ).fetchone() is not None
+
+
+def handback():
+    return [
+        f"When you are done, call the {FINISH} tool once with the result in plain words. If you "
+        f"cannot go on without an answer only the person can give, call the {ASK} tool with one "
+        "clear question instead, and stop. Do not use the clarify tool for that.",
+        CHOICES,
+        "These tools are not listed directly: call them through tool_call, for example "
+        f'tool_call {{"calls": [{{"name": "{FINISH}", "arguments": {{"summary": "..."}}}}]}}.',
+        FILES,
+        "Never mark the reminder complete yourself. The person accepts your result.",
+        LATER,
+    ]
+
+
+# Quick replies (#155): the person picks one with a click, or still types their own answer.
+CHOICES = (f"Only when the question is a real choice between a few answers, also pass {ASK} "
+           "choices: 2 to 6 different short answers (up to 80 characters each) the person can "
+           "pick with one click. They can still type their own answer.")
+# Files the agent made reach the person with its result (#172, ``result_files``).
+FILES = (f"If you made files for the person (a report, a document, an image), also pass {FINISH} "
+         f'"files": their absolute paths, at most {result_files.LIMIT}. Each must exist. The '
+         "person gets them with your result.")
+# Standing instructions for every later message in the chat, whoever sends it: the board sends
+# only the person's own words after the first message, like a message typed in Hermes.
+LATER = ("The person may write more in this chat later, from Hermes or from their board. Each new "
+         "message is what they want now: do that, then hand back again the same way. If it is a "
+         "question, answer it fully in your result instead of repeating your earlier work.")
+# The same, on every turn of a task's chat while the board follows it (``tools.follow_turn``),
+# so a chat whose first message was compressed away, or predates ``LATER``, still hands back.
+STANDING = ("This chat is a task the person handed you from Apple Reminders. When you have "
+            f"answered their newest message, hand it back with {FINISH} (your result, with "
+            f'"files" for any files you made for them) or {ASK} (one question only they can '
+            "answer; add choices only for a real choice between a few answers), through "
+            "tool_call. Never mark the reminder complete yourself.")
+
+
+def _note(conn, run_id, **fields):
+    """Merge ``fields`` into the run's metadata."""
+    with board.write_txn(conn):
+        row = conn.execute("SELECT metadata FROM task_runs WHERE id=?", (run_id,)).fetchone()
+        metadata = json.loads(row[0]) if row and row[0] else {}
+        metadata.update(fields)
+        conn.execute("UPDATE task_runs SET metadata=? WHERE id=?", (json.dumps(metadata), run_id))
+
+
+def replies(comments):
+    return [c for c in comments if c.author.startswith(REPLY)]
+
+
+@dataclass(frozen=True)
+class IssuerReply:
+    """A person's single accepted board comment, addressed to an already-issued task chat."""
+
+    session_id: str
+    comment: board.Comment
+
+
+@dataclass(frozen=True)
+class PickupPrompt:
+    """The first automatic prompt may be sent only while this guard grants it."""
+
+    submitting: AbstractContextManager[bool]
+
+
+class _PickupHeld(Exception):
+    """The task keeps its place and its empty chat for a later pass."""
+
+
+@dataclass
+class PendingChat:
+    """Hermes restores the same empty session on an exact retry of its creation request."""
+
+    conn: sqlite3.Connection
+    task_id: str
+    request: dict | None
+
+    def save(self, request):
+        with board.write_txn(self.conn):
+            self.conn.execute("INSERT OR REPLACE INTO rk_pending_chat VALUES (?, ?)",
+                              (self.task_id, json.dumps(request)))
+        self.request = request
+
+
 def prompt(task, comments):
+    """The chat's first message: the whole task, with anything from before the chat existed."""
     lines = [
         "A person handed you this task from their Apple Reminders. Do it now, on your own.",
         "",
@@ -51,56 +245,162 @@ def prompt(task, comments):
     ]
     if (task.body or "").strip():
         lines += ["", "Notes:", task.body.strip()]
-    replies = [c for c in comments if c.author.startswith("reminders-kanban:")]
-    if replies:
-        lines += ["", "Earlier in this task the person wrote:"]
-        lines += [f"- {c.body.strip()}" for c in replies]
     if task.result:
         lines += ["", "Your last result was:", task.result.strip()]
-    lines += [
-        "",
-        f"When you are done, call the {FINISH} tool once with a short summary of the result. "
-        f"If you cannot go on without an answer only the person can give, call the {ASK} tool "
-        "with one clear question instead, and stop.",
-        "These tools may not be listed directly: find them with tool_search, or call them "
-        "through tool_call.",
-        "Never mark the reminder complete yourself. The person accepts your result.",
-    ]
-    return "\n".join(lines)
+    said = replies(comments)
+    if said:
+        # The newest message is the instruction for this attempt: put it last and say so,
+        # or the agent redoes the original task and ignores what the person just asked.
+        lines += ["", "Earlier in this task the person wrote:"]
+        lines += [f"- {c.body.strip()}" for c in said]
+        lines += ["", LATEST]
+    return "\n".join(lines + [""] + handback())
 
 
-class Cron:
-    """Thin client for the scheduled-job tool. Tests replace it."""
+LATEST = ("The last line above is what the person wants now. Do exactly that. If it is a new "
+          "question or asks you to explain something, answer it fully in your result instead of "
+          "repeating or tweaking your earlier work.")
 
-    def create(self, name, text):
-        answer = dispatch({"action": "create", "name": name, "prompt": text, "schedule": NEVER,
-                           "deliver": "local"})
-        job_id = answer.get("job_id") or (answer.get("job") or {}).get("job_id")
-        if not job_id:
-            raise CronUnavailable("Hermes did not return a job")
-        return job_id
 
-    def run(self, job_id):
-        return dispatch({"action": "run", "job_id": job_id})
+def follow_up(new, superseded=False):
+    """A later turn in the same chat: only what changed since the last turn. A reply or change
+    request is the person's own words and nothing else, so it reads in the chat like a message
+    typed there; the standing instructions are in the first message (``LATER``) and in every
+    turn's context (``STANDING``). ``superseded``: the last attempt handed back a result that a
+    newer message in the chat outran (Retry)."""
+    if new:
+        return "\n\n".join(c.body.strip() for c in new)
+    return SUPERSEDED if superseded else RETRY
 
-    def cancel(self, job_id, reason):
-        try:
-            return dispatch({"action": "cancel", "job_id": job_id, "reason": reason})
-        except CronUnavailable:
-            return None  # Not running: nothing to stop.
 
-    def remove(self, job_id):
-        try:
-            dispatch({"action": "remove", "job_id": job_id})
-        except CronUnavailable:
-            pass  # Already gone.
+# The board's own retry prompts: the only later prompts that are not the person's words, so the
+# chat preview never shows them as something the person said (``chat_preview.entries``).
+SUPERSEDED = ("Your last result came before a newer message in this chat was answered. Hand back "
+              "a result that covers the newest message in this chat now.")
+RETRY = ("Your last attempt at this task ended without handing anything back. Try the task "
+         "again now.")
 
-    def jobs(self):
-        return {j["job_id"]: j for j in dispatch({"action": "list"}).get("jobs", [])}
+
+def _submitted(conn, run_id, **fields):
+    """Merge ``fields`` into the run's ``submit`` record, keeping what it already holds."""
+    with board.write_txn(conn):
+        run = board.get_run(conn, run_id)
+        submit = dict((run.metadata or {}).get("submit") or {})
+        submit.update({k: v for k, v in fields.items() if v is not None})
+        _note(conn, run_id, submit=submit)
+
+
+def settle_handback(conn, run_id, handback):
+    if handback.get("kind") == ASK:
+        return board.block_task(conn, run_id, kind="needs_input", reason=handback["text"],
+                                choices=handback.get("choices"))
+    return board.request_review(conn, run_id, handback["text"], files=handback.get("files"))
+
+
+def conclude(conn, chats, run_id, session_id):
+    """Settle the run with its handback once nothing in the chat can still answer after it: the
+    board's prompt is in Hermes' store (or refused, or proven never taken), nothing but the
+    handback's own turn waits, and no other prompt was claimed since (``chat.standing``). True
+    once settled. Raises ``ChatUnavailable``."""
+    metadata = board.get_run(conn, run_id).metadata or {}
+    handback, submit = metadata.get("handback"), metadata.get("submit") or {}
+    if not handback or not (submit.get("request") or metadata.get("typed")):
+        return False
+    if submit.get("request") and not (submit.get("admission") or submit.get("refused")) \
+            and chats.account(session_id, [submit]):
+        return False  # the board's prompt may still land after it
+    # Its own turn may still be winding down; Accept waits for it to complete.
+    if standing(chats.prompts(session_id), handback) not in ("current", "running"):
+        return False
+    return settle_handback(conn, run_id, handback)
+
+
+def unaccounted(conn, task_id):
+    """The task's board submits whose fate Hermes has not shown: no answer came, and they were
+    not refused. A stop must account for each before it counts."""
+    return [m["submit"] for m in ((r.metadata or {}) for r in board.list_runs(conn, task_id))
+            if (m.get("submit") or {}).get("request") and not m["submit"].get("admission")
+            and not m["submit"].get("refused")]
+
+
+def may_have_prompted(run):
+    metadata = run.metadata or {}
+    submit = metadata.get("submit") or {}
+    return bool(metadata.get("typed") or (submit.get("request") and not submit.get("refused")))
+
+
+def board_requests(conn, task_id):
+    """The request ids of every prompt the board sent in the task's chat."""
+    return {m["submit"]["request"] for m in ((r.metadata or {}) for r in board.list_runs(
+        conn, task_id)) if (m.get("submit") or {}).get("request")}
+
+
+def covered(conn, task_id):
+    """The prompts in the task's chat (admission ids) some run already accounts for: its board
+    prompt, the typed turn it followed, every prompt claimed when it handed back (``seen`` of its
+    handback), and every prompt claimed when it ended (``seen``, written once the chat was quiet).
+    A run settles only once nothing else in the chat waits, so a prompt none of these names came
+    after the task last settled."""
+    ids = set()
+    for run in board.list_runs(conn, task_id):
+        metadata = run.metadata or {}
+        for key in ("submit", "typed"):
+            if (metadata.get(key) or {}).get("admission"):
+                ids.add(metadata[key]["admission"])
+        ids.update(pair[0] for pair in (metadata.get("handback") or {}).get("seen") or ())
+        ids.update(metadata.get("seen") or ())
+    return ids
+
+
+def _seen(prompts):
+    return [p["admission_id"] for p in prompts if claimed(p)]
+
+
+def typed_since(conn, task, prompts):
+    """Messages a person sent in the task's chat since the task last settled: not the board's
+    own prompts, not Hermes waking the chat (a background process's notice), and covered by no
+    run. Only those still to run or running, or whose turn completed: one withdrawn or
+    interrupted before the board saw it changes nothing.
+
+    A store from before the board followed typed turns has runs that ended without ``seen``: the
+    first look counts everything that already ended in the chat as covered, once, so an old
+    result is not replaced by a message answered before the upgrade."""
+    runs = [r for r in board.list_runs(conn, task.id) if r.chat]
+    latest = runs[-1] if runs else None
+    if latest is not None and latest.ended_at is not None and not {
+            "follows", "seen"} & set(latest.metadata or {}):
+        _note(conn, latest.id, seen=[p["admission_id"] for p in prompts
+                                     if p["status"] == "terminal"])
+    known, requests = covered(conn, task.id), board_requests(conn, task.id)
+    return [p for p in prompts
+            if person(p) and p.get("request_id") not in requests
+            and p["admission_id"] not in known
+            and (pending(p) or (claimed(p) and p.get("outcome") == "completed"))]
+
+
+def adopt(conn, chats, task, prompts=None):
+    """A parked task (a question, a failed attempt or a result) whose chat has a message the
+    person typed since it settled is running again: a new attempt follows that turn, and the
+    agent's next handback (or, without one, its reply) lands on the card like a popup reply's.
+    Returns the new run's id, or None. Raises ``ChatUnavailable`` (``ChatMissing``)."""
+    if task is None or task.status not in board.FOLLOWED or not task.session_id:
+        return None
+    prompts = chats.prompts(task.session_id) if prompts is None else prompts
+    fresh = typed_since(conn, task, prompts)
+    if not fresh:
+        return None
+    first = fresh[0]
+    return board.adopt_run(conn, task.id, {"admission": first["admission_id"],
+                                           "text": said(first)[:4000]}, covered)
+
+
+def typed_turn(chats, task, run):
+    """The turn a followed run watches: the person's message it was made for."""
+    return Turn(chats, task.session_id, None, 0, (run.metadata or {})["typed"]["admission"])
 
 
 class Backend:
-    """The store's operations (``board``) plus the runner that stops its jobs."""
+    """The store's operations (``board``) plus the runner of its turns."""
 
     def __init__(self, runner):
         self.runner = runner
@@ -112,55 +412,311 @@ class Backend:
 class Runner:
     """Starts, watches and ends attempts for one store. All calls hold the admission lock."""
 
-    def __init__(self, path, cron=None):
-        self.path, self.cron = path, cron or Cron()
+    def __init__(self, path, chats=None, cron=None):
+        self.path = path
+        self.chats = chats or Chats(path.parent.parent)
+        self.cron = cron or LegacyCron()
 
-    def start(self, conn, task_id, profile):
-        run_id = board.start_run(conn, task_id, profile)
-        if run_id is None:
-            return None
+    def start(self, conn, task_id, profile, *, reply=None, pickup=None):
         task = board.get_task(conn, task_id)
+        if task is None or task.status not in {"ready", "todo"}:
+            return None
+        run_id = None if pickup else board.start_run(conn, task_id, profile)
+        if not pickup and run_id is None:
+            return None
+        comments = board.list_comments(conn, task_id)
+        said = replies(comments)
+        sent = {}
+
+        def ready(chat_id, submit):
+            nonlocal run_id
+            # Before anything is sent: the submit is on record, so any process can account for
+            # it, with the newest reply it carries. Those count as sent once Hermes' store shows
+            # the prompt (``_sent_through``); a refused or never-taken one leaves them unsent.
+            if reply and chat_id not in self.chats.keys(reply.session_id):
+                raise ChatMissing("The original task chat is no longer available.")
+            if pickup and not gate.enter_context(pickup.submitting):
+                raise _PickupHeld
+            with board.write_txn(conn):
+                if run_id is None:
+                    run_id = board.start_run(conn, task_id, profile)
+                    if run_id is None:
+                        raise _PickupHeld
+                sent.update(submit, through=reply.comment.id if reply else
+                            max((c.id for c in said), default=0))
+                _note(conn, run_id, submit=dict(sent))
+
+        def bind(chat_id, submit):
+            # A new chat is the task's before its first prompt goes out, so the agent's first
+            # handback finds the task. The conversation id starts as the chat's own id.
+            with board.write_txn(conn):
+                board.bind_chat(conn, task_id, chat_id, chat_id)
+                conn.execute("DELETE FROM rk_pending_chat WHERE task_id=?", (task_id,))
+            ready(chat_id, submit)
+
         try:
-            job_id = self.cron.create(JOB_PREFIX + task.title[:80],
-                                      prompt(task, board.list_comments(conn, task_id)))
-        except CronUnavailable as exc:
+            refused = self.chats.approval_gap()
+            if refused:
+                raise ChatUnavailable(refused)
+            request = uuid.uuid4().hex
+            if reply:
+                if task.session_id != reply.session_id:
+                    raise ChatMissing("The original task chat is no longer linked.")
+                # Never fall back to a new chat or a retry prompt after the issuer gave up pickup.
+                text, options = reply.comment.body, dict(session_id=reply.session_id, ready=ready)
+            elif task.session_id and self.chats.exists(task.session_id):
+                earlier = [r for r in board.list_runs(conn, task_id) if r.id != run_id]
+                if pickup or not any(may_have_prompted(run) for run in earlier):
+                    # A held first pickup bound this empty chat. An explicit Delegate can
+                    # also release it, and must send the original task in that same chat.
+                    text = prompt(task, comments)
+                else:
+                    seen = self._sent_through(conn, task, run_id)
+                    superseded = earlier[-1].outcome == "review_requested"
+                    text = follow_up([c for c in said if c.id > seen], superseded)
+                options = dict(session_id=task.session_id, ready=ready)
+            else:
+                # No chat yet, or the person deleted it: a new one gets the whole task.
+                board.bind_chat(conn, task_id, None, None)
+                text = prompt(task, comments)
+                options = dict(title=task.title, ready=bind, launch=self._launch_settings())
+                saved = conn.execute("SELECT request FROM rk_pending_chat WHERE task_id=?",
+                                     (task_id,)).fetchone()
+                if pickup or saved:
+                    options["creation"] = PendingChat(conn, task_id,
+                                                      json.loads(saved[0]) if saved else None)
+            # ready() enters the guard after session/model setup. Keep it through the
+            # gateway's submit response, including a lost response.
+            with ExitStack() as gate:
+                turn = self.chats.begin(text, request=request, **options)
+        except _PickupHeld:
+            return None
+        except ChatUnavailable as exc:
+            if run_id is None:
+                if isinstance(exc, NoReply):
+                    return None  # No prompt went out. Session creation can be replayed exactly.
+                run_id = board.start_run(conn, task_id, profile)
+                if run_id is None:
+                    return None
+            if sent:  # Hermes answered the prompt with a refusal: it will never run.
+                _note(conn, run_id, submit=dict(sent, refused=True))
             board.block_task(conn, run_id, kind="failed", reason="Hermes could not start the work.",
                              error=str(exc))
             return run_id
-        board.bind_job(conn, run_id, job_id)
-        self._launch(run_id, job_id)
+        _submitted(conn, run_id, admission=turn.admission)
+        self._launch(run_id, turn)
         return run_id
 
-    def _launch(self, run_id, job_id):
+    def _launch_settings(self):
+        try:
+            from reminders_kanban import agent_settings
+
+            return agent_settings.launch(self.path.parent.parent)
+        except Exception:
+            logger.warning("reminders-kanban: agent settings could not be read", exc_info=True)
+            return None
+
+    def _sent_through(self, conn, task, run_id):
+        """The newest reply an earlier prompt carried that reached the agent: Hermes' store shows
+        that prompt claimed by a turn. One still queued when a pause withdrew it never ran, so its
+        replies go out again, as do those of one Hermes refused (``rejected``). A prompt whose
+        answer was lost is looked up by its request id (and its admission recorded)."""
+        seen = 0
+        for run in board.list_runs(conn, task.id):
+            submit = (run.metadata or {}).get("submit") or {}
+            if run.id == run_id or submit.get("refused") or submit.get("through", 0) <= seen:
+                continue
+            row = self.chats.admission(task.session_id, submit["request"])
+            if row is None or not claimed(row) or row.get("outcome") == "rejected":
+                continue  # never reached the agent (a gateway refusal settles ``rejected``)
+            if not submit.get("admission"):
+                _submitted(conn, run.id, admission=row["admission_id"])
+            seen = submit["through"]
+        return seen
+
+    def _launch(self, run_id, turn):
         held = threading.Event()
         context = contextvars.copy_context()
 
         def work():
             with board.connect_closing(self.path) as conn, board.hold_run(conn, run_id):
                 held.set()
-                try:
-                    self.cron.run(job_id)
-                except CronUnavailable:
-                    pass  # The next pass reads the job's own status.
+                started = time.monotonic()
+                while True:
+                    run = board.get_run(conn, run_id)
+                    if run is None or run.ended_at is not None \
+                            or (run.metadata or {}).get("stop") == "pending":
+                        return  # Handed back, failed, or stopped: a stop settles the chat.
+                    if self._advance(conn, run, turn, time.monotonic() - started):
+                        return
+                    time.sleep(POLL)
 
         thread = threading.Thread(target=lambda: context.run(work), daemon=True,
                                   name=f"reminders-kanban-run-{run_id}")
         thread.start()
         held.wait(10)
 
-    def stop(self, conn, run, reason):
-        if run.job_id:
-            self.cron.cancel(run.job_id, reason)
+    def _advance(self, conn, run, turn, waited, orphan=False):
+        """One look at an open attempt. True once it is settled. Never starts anything."""
+        failed = "The run ended without a result."
+        try:
+            status, error = turn.state()
+            prompts = self.chats.prompts(turn.session_id)  # also: is the chat still there
+            watched = next((p["status"] for p in prompts if p["admission_id"] == turn.admission),
+                           None)
+            if status == "unknown" and watched == "terminal":
+                status, error = turn.state()  # Discard settled it between the two reads.
+        except ChatMissing:
+            return board.block_task(conn, run.id, kind="failed", reason=failed,
+                                    error="The Hermes chat for this task was removed.") or True
+        except ChatUnavailable:
+            return False  # Hermes cannot say now (restarting): look again later.
+        submit = (run.metadata or {}).get("submit") or {}
+        if turn.admission and submit.get("request") and not submit.get("admission"):
+            _submitted(conn, run.id, admission=turn.admission)
+        if status in ("unconfirmed", *LIVE) or any(
+                p["status"] in LIVE or p.get("outcome") == STEERING for p in prompts):
+            # The board's prompt may still land or is running, or another turn in the chat (one
+            # the person typed) may still hand back. Only Hermes' store ends the wait.
+            if not (orphan and waited >= ORPHAN_LIMIT):
+                return False
+            return board.block_task(conn, run.id, kind="failed", reason=failed,
+                                    error="Hermes stopped answering during this run.") or True
+        handback = (run.metadata or {}).get("handback")
+        verdict = standing(prompts, handback) if handback else None
+        if verdict == "current":
+            _note(conn, run.id, seen=_seen(prompts))
+            settle_handback(conn, run.id, handback)
+            return True
+        if verdict in (None, "stale"):
+            try:
+                if self._refresh(conn, run, prompts):
+                    return True
+            except ChatUnavailable:
+                return False  # Hermes cannot say now: look again later.
+        if watched == "unknown":
+            error = LOST_TURN
+        elif handback:
+            # A newer message ran after it with nothing newer back, or Hermes cannot show it
+            # answers the chat (a lost turn, a steer into its turn, a turn that did not finish).
+            error = STALE if verdict == "stale" else UNPROVEN
+        _note(conn, run.id, seen=_seen(prompts))
+        board.block_task(conn, run.id, kind="failed", reason=failed,
+                         error=error or "Hermes finished without handing back a result.")
+        return True
+
+    def _refresh(self, conn, run, prompts):
+        """A turn the person typed that ran last and ended without a handback (a quick question,
+        "is it dry yet?"): its reply, as Hermes stored it, is the attempt's result. Only on
+        Hermes' positive word, by the same rule as any handback (``chat.standing``): the turn
+        completed, nothing was steered into it, no other prompt is waiting, and it is the newest
+        turn the chat ran. True once settled. Raises ``ChatUnavailable``."""
+        last = newest(prompts)
+        if (last is None or last.get("outcome") != "completed" or not person(last)
+                or last.get("request_id") in board_requests(conn, run.task_id)):
+            return False  # the board's own turn handed nothing back, or Hermes woke the chat
+        text = self.chats.reply(last["admission_id"])
+        if not text:
+            return False
+        reply = {"kind": FINISH, "text": text[:20000], "reply": True,
+                 "claim": {"admission": last["admission_id"], "generation": last["generation"],
+                           "session": last["target_session_id"]},
+                 "seen": sorted([p["admission_id"], p["generation"]] for p in prompts
+                                if claimed(p))}
+        if standing(prompts, reply) != "current":
+            return False
+        _note(conn, run.id, handback=reply, seen=_seen(prompts))
+        return settle_handback(conn, run.id, reply)
 
     def reconcile(self, conn):
-        """Settle attempts whose job ended without a handback, and remove finished jobs."""
+        """Follow turns typed in task chats, and settle attempts nobody here waits on any more."""
+        self._follow(conn)
+        self._reconcile_chats(conn)
+        self._drain_jobs(conn)
+
+    def _follow(self, conn):
+        """A parked task whose chat has a message the person typed since it settled runs again
+        (``adopt``; the tool and the turn's hook may have done it first), and every followed
+        attempt nothing here watches gets a watcher. Watching only reads Hermes: it never sends
+        anything, so a new watcher after a restart is safe."""
+        for task in board.list_tasks(conn):
+            if not task.session_id:
+                continue
+            run_id = None
+            if task.status in board.FOLLOWED:
+                try:
+                    run_id = adopt(conn, self.chats, task)
+                except ChatUnavailable:
+                    continue  # Hermes cannot say now, or the chat was deleted
+            elif task.status == "running" and task.current_run_id:
+                run_id = task.current_run_id
+            run = board.get_run(conn, run_id) if run_id else None
+            if (run is None or run.ended_at is not None or not (run.metadata or {}).get("typed")
+                    or (run.metadata or {}).get("stop") or board.run_in_flight(conn, run.id)):
+                continue
+            self._launch(run.id, typed_turn(self.chats, board.get_task(conn, task.id), run))
+
+    def _reconcile_chats(self, conn):
+        """A turn whose runner died with its process (Hermes or the plugin restarted). Also a
+        scheduled-job attempt from before chats whose job was never saved (the plugin stopped
+        between creating it and saving its id); the sweep removes that job."""
+        for (run_id,) in conn.execute(
+                "SELECT id FROM task_runs WHERE ended_at IS NULL AND (chat=1 OR job_id IS NULL)"
+        ).fetchall():
+            if board.run_in_flight(conn, run_id):
+                continue
+            run = board.get_run(conn, run_id)
+            task = board.get_task(conn, run.task_id)
+            if (run.metadata or {}).get("typed"):
+                continue  # a followed turn: ``_follow`` watches it
+            if not run.chat:
+                board.block_task(conn, run_id, kind="failed",
+                                 reason="The run ended without a result.",
+                                 error="Hermes never confirmed this run's job.")
+                continue
+            submit = (run.metadata or {}).get("submit") or {}
+            if not (task and task.session_id and task.current_run_id == run_id
+                    and submit.get("request")):
+                # It died before sending anything.
+                board.block_task(conn, run_id, kind="failed",
+                                 reason="The run ended without a result.",
+                                 error="Hermes restarted before this run handed back a result.")
+                continue
+            last = _CHECKED.get(run_id)
+            if last is not None and time.monotonic() - last < ORPHAN_CHECK:
+                continue
+            _CHECKED[run_id] = time.monotonic()
+            turn = Turn(self.chats, task.session_id, submit["request"], submit.get("epoch", 0),
+                        submit.get("admission"))
+            with board.hold_run(conn, run_id):
+                if self._advance(conn, run, turn, board.now() - run.started_at, orphan=True):
+                    _CHECKED.pop(run_id, None)
+
+    def _drain_jobs(self, conn):
+        """Scheduled jobs from before chats: settle their runs, remove them, and sweep leftover
+        jobs this plugin made (``made_here``) once per process until Hermes lists none. A store
+        that never ran a job is never swept."""
         pending = conn.execute(
             "SELECT id FROM task_runs WHERE job_id IS NOT NULL AND job_removed=0").fetchall()
-        if not pending and str(self.path) in _SWEPT:
+        store = str(self.path)
+        if store not in _SWEPT and not ran_jobs(conn):
+            _SWEPT.add(store)
+        if not pending and store in _SWEPT:
             return
-        _SWEPT.add(str(self.path))
-        jobs = self.cron.jobs()
-        self._sweep(conn, jobs)
+        try:
+            jobs = self.cron.jobs()
+        except CronUnavailable:
+            return
+        if store not in _SWEPT:
+            owned = {board.get_run(conn, run_id).job_id for (run_id,) in pending}
+            try:
+                for job_id, job in jobs.items():
+                    if made_here(job) and job_id not in owned:
+                        self.cron.remove(job_id)
+            except CronUnavailable:
+                pass  # Kept for the next pass.
+            else:
+                _SWEPT.add(store)
         for (run_id,) in pending:
             run = board.get_run(conn, run_id)
             job = jobs.get(run.job_id)
@@ -183,14 +739,9 @@ class Runner:
             elif in_flight:
                 continue  # Ended here (stop, pause or handback); the job is winding down.
             if job is not None:
-                self.cron.remove(run.job_id)
+                try:
+                    self.cron.remove(run.job_id)
+                except CronUnavailable:
+                    continue  # Still listed: removed on a later pass.
             with board.write_txn(conn):
                 conn.execute("UPDATE task_runs SET job_removed=1 WHERE id=?", (run_id,))
-
-    def _sweep(self, conn, jobs):
-        """Remove leftover jobs this plugin made that no run owns (a crash before binding)."""
-        known = {r[0] for r in conn.execute(
-            "SELECT job_id FROM task_runs WHERE job_id IS NOT NULL")}
-        for job_id, job in jobs.items():
-            if str(job.get("name", "")).startswith(JOB_PREFIX) and job_id not in known:
-                self.cron.remove(job_id)

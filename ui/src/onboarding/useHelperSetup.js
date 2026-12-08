@@ -29,6 +29,9 @@ export function useHelperSetup(scope, enabled, onReady) {
     error: mutation.isError ? mutation.error : query.isError ? query.error : null,
     pending: query.isFetching || mutation.isPending,
     action: mutation.variables,
+    // A setup click that did not finish always says why, even when the status is unchanged.
+    // Check again only reads status, so its guidance never shows as an error.
+    message: mutation.variables === 'prepare' && !mutation.isPending && !mutation.isError && mutation.data && mutation.data.status !== 'ready' ? mutation.data.message ?? null : null,
     run: action => {
       if (busy.current || query.isFetching || !isRouted(scope)) return
       busy.current = true

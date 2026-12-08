@@ -15,10 +15,10 @@
 }
 .rk-column {
   display: flex;
-  /* Share the board width so all five lanes fit a normal window; below the minimum the
-     board scrolls sideways, and narrow split tiles switch to one lane at a time. */
+  /* Share the board width. A page too narrow for every lane at its minimum is narrow
+     (lib/layout.js `NARROW_WIDTH`), so the wide board never cuts one off. */
   flex: 1 1 0;
-  min-width: 13rem;
+  min-width: 11.5rem;
   max-width: 22rem;
   flex-direction: column;
   gap: 0.5rem;
@@ -68,20 +68,41 @@
   scrollbar-width: thin;
   scrollbar-color: var(--ui-stroke-secondary) transparent;
 }
-/* An empty lane is quiet: one line under its header, no frame. The lane's own drop wash
-   (editor.css) is what marks it as a target while dragging. */
+/* An empty lane holds a quiet dashed slot the size of a short tile, so the lane still reads as
+   a place cards go. The lane's own drop wash (editor.css) marks it while dragging. */
 .rk-column-empty {
-  flex: 1;
-  min-height: 4rem;
-  padding: 0.5rem 0.25rem;
+  display: flex;
+  min-height: 4.25rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  border: 1px dashed var(--ui-stroke-secondary);
+  border-radius: 0.625rem;
+  padding: 0.75rem;
+  text-align: center;
   font-size: 0.71875rem;
-  color: var(--rk-text-quaternary);
+  line-height: 1rem;
+  color: var(--rk-text-tertiary);
 }
 /* Show all under an empty Done window's line. */
 .rk-show-all.rk-show-all-inline {
-  display: block;
-  margin-top: 0.375rem;
-  padding-left: 0;
+  align-self: center;
+}
+/* Needs you cards the title search hid, right under the ones it kept: the lane body hugs its
+   cards instead of filling the lane, and still scrolls when they overflow. */
+.rk-column-body:has(+ .rk-search-hidden) {
+  flex: 0 1 auto;
+}
+.rk-search-hidden {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.25rem;
+  padding: 0 0.25rem;
+  font-size: 0.71875rem;
+  line-height: 1rem;
+  color: var(--rk-text-tertiary);
 }
 
 .rk-card {
@@ -139,6 +160,20 @@
   line-height: 1.35;
   color: var(--rk-text-primary);
 }
+/* What a Needs you card waits on: Hermes's question, or the reason, under the title. Two lines at
+   most; the dialog has it in full. */
+.rk-card-asks {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  text-align: start;
+  margin-top: -0.25rem;
+  font-size: 0.78125rem;
+  line-height: 1.35;
+  color: var(--rk-text-secondary);
+}
 .rk-card-meta {
   display: flex;
   min-width: 0;
@@ -182,6 +217,7 @@
 }
 .rk-show-all {
   align-self: flex-start;
+  color: var(--rk-accent-text);
   padding: 0.25rem;
   font-size: 0.78125rem;
 }
@@ -198,6 +234,10 @@
   background: var(--rk-danger-fill);
   color: var(--rk-danger-text);
 }
+.rk-card-wait {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .rk-meta-end {
   margin-left: auto;
   min-width: 0;
@@ -205,15 +245,125 @@
   text-align: right;
 }
 
-/* A narrow split tile shows one column at a time and snaps between them. */
-@container rk-page (max-width: 36rem) {
-  .rk-board {
-    scroll-snap-type: x mandatory;
+/* The Done header's fold button sits at the lane's right edge, without making the header taller
+   than its neighbours. */
+.rk-column-header .rk-fold {
+  margin: -0.1875rem 0 -0.1875rem auto;
+  color: var(--rk-text-tertiary);
+}
+
+/* Done folded into a rail (lib/preferences.js): about 44px, its name upright under its total. The
+   section keeps its 4px padding, so the drop wash still rings the rail while a card is over it. */
+.rk-column[data-folded] {
+  position: relative;
+  flex: 0 0 auto;
+  width: 2.75rem;
+  min-width: 0;
+  max-width: none;
+}
+.rk-rail {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 0.625rem;
+  background: var(--ui-bg-quinary);
+  padding: 0.5rem 0 0.75rem;
+  cursor: pointer;
+  color: var(--rk-text-tertiary);
+  transition:
+    background-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+.rk-rail:enabled:hover {
+  background: var(--ui-row-hover-background);
+}
+.rk-rail:disabled {
+  cursor: default;
+}
+.rk-rail:focus-visible {
+  outline: 1px solid var(--foreground);
+  outline-offset: -1px;
+  background: var(--ui-bg-secondary);
+}
+.rk-column[data-drop='ok'] .rk-rail {
+  background: color-mix(in srgb, var(--rk-done-tint) 12%, transparent);
+}
+.rk-rail-name {
+  writing-mode: vertical-rl;
+  font-size: 0.78125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--rk-text-primary);
+}
+.rk-rail .rk-column-count {
+  padding: 0.0625rem 0.3125rem;
+}
+/* The count reacts once the landing card has shrunk into the rail. */
+.rk-rail .rk-column-count[data-landed] {
+  animation: rk-rail-landed 420ms cubic-bezier(0.2, 0, 0, 1) 140ms;
+}
+@keyframes rk-rail-landed {
+  35% {
+    transform: scale(1.35);
+    background: color-mix(in srgb, var(--rk-done-tint) 22%, var(--ui-bg-tertiary));
+    color: var(--rk-done-text);
   }
-  .rk-column {
-    flex: 0 0 auto;
-    width: calc(100cqw - 3.5rem);
-    max-width: none;
-    scroll-snap-align: start;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rk-rail .rk-column-count[data-landed] {
+    animation: none;
+  }
+}
+/* A refused card's reason can't fit the rail: it hangs to the rail's left, and the pointer reads
+   through it to the lane underneath. */
+.rk-column[data-folded] .rk-drop-reason {
+  position: absolute;
+  top: 0.25rem;
+  right: calc(100% + 0.25rem);
+  z-index: 1;
+  margin: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* A narrow page that keeps the board (lib/layout.js) shows as many whole columns as fit, never
+   narrower than the wide board's, with the edge of the next in view, and snaps between them. With
+   Done folded, the columns leave room for the rail, so the last ones sit whole beside it. Each count
+   starts where it fits beside the rail, so folding Done never takes a column away. */
+.rk-page[data-width='narrow'] .rk-board {
+  --rk-lanes: 1;
+  --rk-aside: 3.5rem;
+  scroll-snap-type: x mandatory;
+}
+.rk-page[data-width='narrow'] .rk-board:has(> .rk-column[data-folded]) {
+  --rk-aside: 5.75rem;
+}
+.rk-page[data-width='narrow'] .rk-column {
+  flex: 0 0 auto;
+  width: calc((100cqw - var(--rk-aside) + 0.5rem) / var(--rk-lanes) - 0.5rem);
+  max-width: none;
+  scroll-snap-align: start;
+}
+.rk-page[data-width='narrow'] .rk-column[data-folded] {
+  width: 2.75rem;
+}
+@container rk-page (min-width: 29.25rem) {
+  .rk-page[data-width='narrow'] .rk-board {
+    --rk-lanes: 2;
+  }
+}
+@container rk-page (min-width: 41.25rem) {
+  .rk-page[data-width='narrow'] .rk-board {
+    --rk-lanes: 3;
+  }
+}
+@container rk-page (min-width: 53.25rem) {
+  .rk-page[data-width='narrow'] .rk-board {
+    --rk-lanes: 4;
   }
 }

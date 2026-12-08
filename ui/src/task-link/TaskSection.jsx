@@ -3,10 +3,12 @@
 // binding (no written link: "Only on this Mac", or not written yet). TaskDialog passes its title,
 // meta pills and the reminder's details; this fills the header pill, the body and the composer.
 import { host } from '@hermes/plugin-sdk'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 
-import { pluginContext, request, useScope } from '../api/client.js'
-import { bindingDest, claims, hasHermesTask, notesWithoutLink, taskLinkOf } from '../lib/task-link.js'
+import { pluginContext, request, useConnectionId, useScope } from '../api/client.js'
+import { openTaskChat } from '../lib/open-chat.js'
+import { filesHere } from '../lib/result-files.js'
+import { bindingDest, chatPath, claims, classifyLinkError, hasHermesTask, notesWithoutLink, taskLinkOf } from '../lib/task-link.js'
 import { DialogHead, StatusPill } from '../task/shell.jsx'
 import { BILLING_ROUTE, REPAIR_ROUTE } from '../recovery/Recovery.jsx'
 import { LinkProblem, TaskConversation } from './TaskPanel.jsx'
@@ -36,26 +38,55 @@ export const taskNotes = source => (taskLinkOf(source) || claims(source?.notes).
  *  earlier result). pill: the dialog's status pill when it isn't the task's. earlier: the task is
  *  an earlier occurrence of this reminder. knownLabels, paused, upcoming: what the board knows
  *  about a repeating reminder's occurrences (ticket 21, recurring/dialog.js). */
-/** recoveryRow: the task's delegation row, for ticket 17's recovery states (ui/src/recovery/). */
+/** recoveryRow: the task's delegation row, for ticket 17's recovery states (ui/src/recovery/).
+ *  hostState: the card's task state (TaskConversation). */
 /** binding: the task's stored destination ({ owner_id, link_id, url }) from its delegation or
- *  occurrence row, used when the reminder carries no written link. */
-export function TaskSection({ binding = null, foreign = false, details, earlier = false, footer, hold = null, knownLabels = null, meta, occurrence = null, onClose, paused = null, pill, previous = null, queuedLabel, recoveryRow = null, repeating = true, source, title, upcoming = null }) {
+ *  occurrence row, used when the reminder carries no written link. headActions: header controls
+ *  beside Open in Hermes (the dialog's Snooze). */
+export function TaskSection({ binding = null, foreign = false, details, earlier = false, footer, headActions = null, hold = null, hostState = null, knownLabels = null, meta, occurrence = null, onClose, paused = null, pill, previous = null, queuedLabel, recoveryRow = null, repeating = true, source, title, upcoming = null }) {
   const scope = useScope()
   const dest = useMemo(() => {
     // foreign: the link in the notes is the other Mac's; this Mac's own task is its stored binding.
     const link = (foreign ? null : taskLinkOf(source)) ?? bindingDest(binding, scope[1])
     return link && occurrence ? { ...link, occurrence } : link
   }, [foreign, source?.url, source?.notes, binding?.owner_id, binding?.link_id, binding?.url, occurrence, scope[1]])
-  // Open in Hermes goes to the occurrence on screen, not the reminder's newest one. A task with no
-  // phone address ("Only on this Mac") has no web page to open, so no button.
-  const open = dest?.url
-    ? shown => {
-        const url = new URL(dest.url)
-        if (shown) url.searchParams.set('occurrence', shown)
-        void pluginContext()?.os.openExternal(url.toString())
-      }
-    : undefined
   const api = useMemo(() => desktopApi(scope), [scope[0], scope[1]])
+  // Open in Hermes (real agent chats ticket 05, lib/open-chat.js): the task's own Hermes chat, in
+  // the app, on the Mac that runs it. A task with no chat (from before chats) says so in the popup.
+  // The conversation shows the button only when there is a chat or a web page ("Only on this Mac"
+  // without a chat has no web page).
+  const open = useCallback(
+    ({ shown, chatOccurrence, taskId }) =>
+      openTaskChat({
+        read: () => api.get(chatPath(dest, chatOccurrence)),
+        openSession: typeof host.openSession === 'function' ? (id, options) => host.openSession(id, options) : null,
+        openExternal: url => void pluginContext()?.os.openExternal(url),
+        onClose,
+        onNavigate: listener => {
+          window.addEventListener('hashchange', listener)
+          return () => window.removeEventListener('hashchange', listener)
+        },
+        isSuperseded: error => classifyLinkError(error) === 'superseded',
+        taskId,
+        url: dest?.url ?? null,
+        shown,
+        connection: scope[0],
+        profile: dest?.profile ?? scope[1]
+      }),
+    [api, dest, onClose, scope[0], scope[1]]
+  )
+  // Result files (ticket 172): Open launches a file in its default app, so only a Desktop on the Mac
+  // that runs Hermes (its local connection, in the app) gets it; elsewhere the row names that Mac.
+  // The host's own connection id, not the scope's: the scope reads a connection the host has not
+  // resolved yet as local, which may be a remote one.
+  const connectionId = useConnectionId()
+  const openFile = useMemo(
+    () =>
+      filesHere({ connection: connectionId, browserHosted: document.documentElement.dataset.hermesDesktopHost === 'browser' })
+        ? path => pluginContext()?.os.openExternal(path) ?? Promise.resolve(false)
+        : null,
+    [connectionId]
+  )
   // Repair sign-in and Open billing close the dialog and open that page of Hermes settings.
   const recovery = useMemo(() => {
     if (!recoveryRow) return null
@@ -78,11 +109,14 @@ export function TaskSection({ binding = null, foreign = false, details, earlier 
     <TaskConversation
       api={api}
       autoFocus
+      canOpenChat={typeof host.openSession === 'function'}
       dest={dest}
       details={details}
       earlier={earlier}
       footer={footer}
+      headActions={headActions}
       hold={hold}
+      hostState={hostState}
       knownLabels={knownLabels}
       paused={paused}
       previous={previous}
@@ -92,6 +126,7 @@ export function TaskSection({ binding = null, foreign = false, details, earlier 
       onClose={onClose}
       pill={pill}
       onOpen={open}
+      openFile={openFile}
       queuedLabel={queuedLabel}
       recovery={recovery}
       repeating={repeating}
