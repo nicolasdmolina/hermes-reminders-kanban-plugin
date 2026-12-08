@@ -99,11 +99,13 @@ test('list filters stay inside the integrated lists; all of them means no filter
   assert.deepEqual(toggleList(['a'], 'a', integrated), [])
 })
 
-test('filtered-empty means filters hid everything, not that Done only has old work', () => {
+test('filtered-empty means filters hid everything, not that Done only has old work or that a list is missing', () => {
   const nothing = { order: [], matched_count: 0, done: { total: 0, hidden: 0, window: { mode: 'recent' } }, attention: { hidden: [], reveal: null } }
   const empty = arrangeBoard(COLUMNS, cards, { response: nothing, sent: cards.map(c => c.id) })
   const agentOnly = { ...DEFAULT_VIEW, owner: 'agent' }
   assert.equal(filteredEmpty(agentOnly, empty, cards), true)
+  // A board missing a selected list can't say nothing matches: the missing list may.
+  assert.equal(filteredEmpty(agentOnly, empty, cards, false), false)
   // The untouched view never says "nothing matches", even when only old completions exist.
   assert.equal(filteredEmpty(DEFAULT_VIEW, empty, cards), false)
   const oldOnly = { ...nothing, done: { total: 3, hidden: 3, window: { mode: 'recent' } } }

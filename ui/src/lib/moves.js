@@ -68,6 +68,18 @@ export function moveVerdict(card, to, { pending = false, pickup, choose = false 
   return refuse('unknown')
 }
 
+/** What E does to a card: 'agent' on a delegated task (Hermes finishes those, and E never
+ *  accepts a result), 'done' on one already done, else 'complete'. */
+export function completeKey(card) {
+  if (card?.owner === 'agent') return 'agent'
+  if (card?.column === 'Done' || card?.source?.completed) return 'done'
+  return 'complete'
+}
+
+/** The column a reminder made with C lands in: In progress when C was pressed there, else To do.
+ *  A new reminder is the person's own work, so C in an agent column or in Done starts it in To do. */
+export const createColumn = column => (column === 'In progress' ? 'In progress' : 'To do')
+
 /** Keyboard step along To do → In progress → Done. `direction` is 1 or -1.
  *  Returns the target column, or null at either end of the path. */
 export function stepTarget(card, direction) {

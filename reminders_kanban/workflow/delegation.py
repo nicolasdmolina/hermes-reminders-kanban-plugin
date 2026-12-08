@@ -4,9 +4,11 @@ import fcntl
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from reminders_kanban import agent_settings
 from reminders_kanban.api.human import Human, HumanCompletion
 from reminders_kanban.claims import (
     LINK,
@@ -22,14 +24,25 @@ from reminders_kanban.claims import (
     with_claim,
     without,
 )
-from reminders_kanban.execution import TaskControl
-from reminders_kanban.execution.recovery import Recovery, failure
+from reminders_kanban.execution import (
+    AcceptRefused,
+    ResultChanged,
+    TaskControl,
+    UnsupportedControl,
+    same_run,
+)
+from reminders_kanban.execution.admission import DEFER, board_status
+from reminders_kanban.execution.recovery import Recovery, failure, result_run
+from reminders_kanban.execution.runner import PickupPrompt
+from reminders_kanban.execution.stop import AUTOMATIC, USER
 from reminders_kanban.links import Links, link_url, page_url
 from reminders_kanban.reminders import helper
 from reminders_kanban.reminders.completion import instructions, same_identity
 from reminders_kanban.reminders.edits import WRITE_LOCK
-from reminders_kanban.store import CompletionStore
+from reminders_kanban.workflow import pickup
+from reminders_kanban.workflow.attention import issued_chat, queued_issuer_reply
 from reminders_kanban.workflow.reconciliation import (
+    IDENTITY_ERRORS,
     completion_sources,
     fresh_source,
     invalidate_source,
@@ -41,10 +54,12 @@ from reminders_kanban.workflow.reconciliation import (
     terminal,
 )
 from reminders_kanban.workflow.source import SourceGuard
+from reminders_kanban.workflow.waiting import stamp_hold, waiting_since
 
 # After a release pass could not read or write Reminders: when it may try again, per store.
 _RELEASE_AFTER = {}
 RELEASE_BACKOFF_SECONDS = 60
+IMPORT_RETRY_SECONDS = 60
 RELEASES_PER_TICK = 3
 # A reminder found free of this install's line is looked at again after this long (a line can
 # come back with another Mac's late write), or at once when its rows here change.
@@ -89,7 +104,7 @@ class Delegation:
         self.origin, self.call, self.write_link = origin, call, write_link
         self.link_setup = link_setup
         self.control_factory = control_factory
-        self.store = CompletionStore(home / "reminders-kanban/delegation.sqlite3")
+        self.store = pickup.delegation_store(home)
         self.setup = Human(home, call=call).store
         self.completion = HumanCompletion(
             home / "reminders-kanban/delegation-completion.sqlite3", call=call
@@ -98,14 +113,18 @@ class Delegation:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS activation (id INTEGER PRIMARY KEY, board TEXT);
                 CREATE TABLE IF NOT EXISTS delegated (source TEXT PRIMARY KEY, state TEXT);
-            """)
+            """ + pickup.SCHEMA)
             migrate = "enabled" not in {r[1] for r in db.execute("PRAGMA table_info(activation)")}
+            legacy_import = "import_held" in pickup.state(db)
         if migrate:
             with self.store.locked() as db:
                 if "enabled" not in {r[1] for r in db.execute("PRAGMA table_info(activation)")}:
                     db.execute(
                         "ALTER TABLE activation ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
                     db.commit()
+        if legacy_import:
+            with self.store.locked() as db:
+                pickup.upgrade_import(db)
 
     @property
     def install(self):
@@ -256,9 +275,11 @@ class Delegation:
         recorded it (the line may be missing: another Mac's late write can drop it). A person's
         take over naming this install wins; otherwise the claim that started first keeps the
         reminder. The keeper removes the other lines and writes its own back if it is missing;
-        the other stops and never rewrites the notes. No claim at all: the keeper's line is
-        written back. Nothing here depends on what state the work is in.
+        the other stops and never rewrites the notes. With no claim the keeper writes its own
+        line back, unless a paired handoff is holding its duplicate queue.
         """
+        if self._held_queue(db, row, state):
+            return False
         source = row.get("source", row["expected"])
         try:
             fresh = read_source(self, source["id"])
@@ -509,10 +530,13 @@ class Delegation:
             for row in self._rows(db):
                 destination = row.get("destination")
                 if (not destination or destination.get("url") or row["status"] == "done"
+                        or row.get("handoff_import")  # Its first issue still needs the Ready check.
                         or row.get("released")
                         or row.get("stop_intent") or row["status"] in {"stopped", "deleted"}):
                     continue  # A finished task claims nothing (release_claims).
                 if not origin and row.get("claim"):
+                    continue
+                if self._held_queue(db, row, row["status"]):
                     continue
                 expected = row.get("source", row["expected"])
                 try:
@@ -611,6 +635,14 @@ class Delegation:
         with self.setup.connection() as db:
             return self.setup.read(db)["selected_list_ids"]
 
+    def pickup_lists(self, selected=None):
+        selected = self._selected() if selected is None else selected
+        chosen = agent_settings.read(self.home, strict=True)["pickup_lists"]
+        if chosen is None:
+            return list(selected)
+        picked = set(chosen)
+        return [list_id for list_id in selected if list_id in picked]
+
     def _save(self, db, row):
         # However a row came to be stopped (the Stop button, a task archived in Hermes, a reminder
         # checked off and reopened), remember when it was first seen so. `stopped_at` stays the
@@ -618,10 +650,12 @@ class Delegation:
         seen = row.get("stopped_at") or row.get("stopped_seen_at")
         if row.get("status") == "stopped" and not seen:
             row["stopped_seen_at"] = datetime.now(UTC).isoformat()
+        key = row.get("storage_key", row["expected"]["id"])
+        stamp_hold(db, key, row)
         db.execute(
             "INSERT INTO delegated VALUES (?, ?) "
             "ON CONFLICT(source) DO UPDATE SET state=excluded.state",
-            (row.get("storage_key", row["expected"]["id"]), json.dumps(row)),
+            (key, json.dumps(row)),
         )
         db.commit()
         return row
@@ -629,37 +663,81 @@ class Delegation:
     def _rows(self, db):
         return [json.loads(r[0]) for r in db.execute("SELECT state FROM delegated")]
 
-    def _active_to_dispatch(self, db):
-        """Pickup's state at the moment a worker would start, read inside the admission lock."""
-        return self._active(db)
+    @staticmethod
+    def replacements(rows):
+        """{task id: the task Run again started in its place}. A one-off's earlier runs are archived
+        under their own key; the row in the reminder's slot is its newest run."""
+        current = {r["expected"]["id"]: r.get("task_id") for r in rows if "storage_key" not in r}
+        return {r["task_id"]: current[r["expected"]["id"]] for r in rows
+                if "storage_key" in r and r.get("task_id")
+                and current.get(r["expected"]["id"]) not in (None, r["task_id"])}
 
-    def _active(self, db):
+    def _pickup_enabled(self, db, source=None):
         row = db.execute("SELECT board, enabled FROM activation WHERE id=1").fetchone()
         if row and row[0] != self.admission.board:
             raise ValueError("activation belongs to another board")
+        pickup.guard(db, self, source)
         return bool(row and row[1])
+
+    def _active(self, db):
+        try:
+            return self._pickup_enabled(db)
+        except pickup.Refusal:
+            return False
+
+    def _active_to_dispatch(self, db, row=None, conn=None):
+        """At final admission, grant pickup or the one authorized turn in an issued chat."""
+        try:
+            return self._pickup_enabled(db, row["expected"] if row else None)
+        except pickup.Refusal as exc:
+            if row and exc.answer["reason"] in pickup.ISSUER_MAY_REPLY:
+                return queued_issuer_reply(self, conn, row)
+            return False
+
+    def pickup_refusal(self, db, source=None):
+        try:
+            pickup.guard(db, self, source)
+        except pickup.Refusal as exc:
+            return exc.answer
+        return None
+
+    def _held_queue(self, db, row, status):
+        if status in {"ready", "paused"}:
+            refusal = self.pickup_refusal(db, row["expected"])
+            return refusal is not None and refusal["reason"] == "previously_owned"
+        return False
 
     @staticmethod
     def settled(row):
         """Accepted and checked off: nothing about it can change, so it needs no Hermes read.
 
         Every board poll used to re-read each task ever run (its comments, runs and events).
+        A Reminders wait left on the guard is stale: the completion that made it done was read.
         """
         guard = row.get("guard", {}).get("status", "active")
-        return row.get("status") == "done" and guard == "active"
+        return row.get("status") == "done" and guard in {"active", "waiting_source"}
 
     @staticmethod
     def settled_view(row):
         return dict(state="done", recovery=None, waiting=False, required_action=None,
-                    wait_reason=None, stopped_at=row.get("stopped_at"), work_before_stop=None)
+                    waiting_since=None, wait_reason=None, stopped_at=row.get("stopped_at"),
+                    work_before_stop=None)
+
+    def _stop_progress(self, conn, row, control=None):
+        """``stopping``, ``unverified`` or None (see ``TaskControl.stop_progress``)."""
+        control = control or self.control_factory(conn, self.admission.kb)
+        progress = getattr(control, "stop_progress", None)
+        return progress(row["task_id"]) if progress else None
 
     def task_view(self, row, conn, observed=None):
         """Project durable recovery only while its attempt still owns the failure."""
         if observed is None and self.settled(row):
             return self.settled_view(row)
+        control = self.control_factory(conn, self.admission.kb)
         if observed is None:
-            observed = self.control_factory(conn, self.admission.kb).observe(row["task_id"])
+            observed = control.observe(row["task_id"])
         state = observed["state"]
+        stop = self._stop_progress(conn, row, control)
         if state == "paused" and self.admission._parked(
             conn, self.admission.kb.get_task(conn, row["task_id"])
         ):
@@ -680,15 +758,33 @@ class Delegation:
         if (not current_failure or not recovery
                 or recovery.get("run_id") != current_failure[0]["id"]):
             recovery = None
+        if state == "failed":
+            # As the owner's next tick will save it: the state and what it needs in one read.
+            recovery = Recovery(control).current(row, observed)
         if state in {"failed", "ready"} and recovery:
             required = recovery.get("action", required)
-            waiting = required == "wait"
-            if waiting:
-                required = None
-        wait_reason = "source_unavailable" if guard.get("status") == "waiting_source" else None
+        wait_reason = None
+        if guard.get("status") == "waiting_source":
+            wait_reason = ("pickup_ineligible" if guard.get("reason") == "pickup_ineligible"
+                           else "source_unavailable")
         if wait_reason and state != "result":
             waiting, required = True, None
+        # A stop or pause shows as done only once Hermes verified it (ADR 004): until then the
+        # task is still winding down (Working), and a stop that gave up needs the person.
+        if stop and state in {"stopped", "paused", "ready", "needs_reconciliation"}:
+            state, waiting, recovery = ("active" if stop == "stopping"
+                                        else "needs_reconciliation"), False, None
+            required = None if state == "active" else "reconcile"
+        refused = row.get("accept_refused")
+        if state == "result" and refused and refused.get("run_id") == result_run(observed):
+            required = "retry"
+        else:
+            refused = None
+        # ``stop_progress``: a row whose own status says paused (a changed recurring reminder)
+        # shows Paused only once this is None (verified).
         return dict(state=state, recovery=recovery, waiting=waiting, required_action=required,
+                    waiting_since=waiting_since(state, required, observed, row),
+                    accept_refused=refused, stop_progress=stop,
                     wait_reason=wait_reason,
                     stopped_at=row.get("stopped_at"),
                     work_before_stop=observed if row["status"] == "stopped" else None)
@@ -699,28 +795,76 @@ class Delegation:
             for row in tasks:
                 if row.get("task_id"):
                     row.update(self.task_view(row, conn))
+                else:
+                    # A preparation held before its task exists waits from its hold too.
+                    row["waiting_since"] = row.get("held_since")
         return tasks
 
-    def _preview(self, db):
+    def writable_selection(self):
         selected = self._selected()
         lists = self.call("lists")
         if not set(selected) <= {r["id"] for r in lists if r["writable"]}:
             raise ValueError("selected list unavailable")
+        return selected
+
+    def _ready_label(self):
+        with self.setup.connection() as setup:
+            return Human.labels(setup)["ready"]
+
+    def _pickup_candidate(self, source, picked, label):
+        return (source["calendarId"] in picked and not source["completed"] and not source["rules"]
+                and source["title"].startswith(label))
+
+    def pickup_sources(self, selected):
         sources = self.call("read_many", calendarIds=selected) if selected else []
-        with self.setup.locked() as setup:
-            label = Human.labels(setup)["ready"]
+        picked, label = set(self.pickup_lists(selected)), self._ready_label()
+        return sources, [s for s in sources if self._pickup_candidate(s, picked, label)
+                         and not self._claims(s)["foreign"]]
+
+    @fresh_source()
+    def _still_ready_for_pickup(self, expected, *, settling_claims=False):
+        """Recheck the original Ready item before creating or first dispatching automatic work."""
+        try:
+            picked = self.pickup_lists()
+        except agent_settings.Unreadable:
+            return False
+        if expected["calendarId"] not in picked:
+            return False
+        limit_source(expected)
+        fresh = read_identity(self, self._adopt_current(expected))
+        return (same_but_claims(expected, fresh)
+                and self._pickup_candidate(fresh, picked, self._ready_label())
+                and (settling_claims or not self._claims(fresh)["foreign"]))
+
+    def _check_pickup_prompt(self, db, row, *, settling_claims=False):
+        reason = "pickup_ineligible"
+        try:
+            eligible = self._still_ready_for_pickup(row.get("source", row["expected"]),
+                                                    settling_claims=settling_claims)
+        except helper.HelperError as exc:
+            eligible = False
+            if exc.code == "source_unavailable":
+                reason = exc.code
+        if not eligible:
+            row.update(status="waiting_source",
+                       guard=dict(row.get("guard") or {}, status="waiting_source", reason=reason))
+            self._save(db, row)
+        return eligible
+
+    @contextmanager
+    def _submitting_pickup(self, db, row):
+        with agent_settings.locked(self.home):
+            yield self._check_pickup_prompt(db, row)
+
+    def _preview(self, db):
+        selected = self.writable_selection()
+        _, eligible = self.pickup_sources(selected)
         return dict(
             status="ok",
             pickup_enabled=self._active(db),
             selected_list_ids=selected,
-            limits=self.admission.observe(),
-            eligible=[
-                s
-                for s in sources
-                if not s["completed"] and not s["rules"] and s["title"].startswith(label)
-                # One another Mac's Hermes has is not this one's to start.
-                and not self._claims(s)["foreign"]
-            ],
+            **board_status(self.admission),
+            eligible=eligible,
             tasks=self._task_views(db),
         )
 
@@ -730,7 +874,7 @@ class Delegation:
             rows = self._task_views(db)
             return dict(status="ok", pickup_enabled=self._active(db),
                         selected_list_ids=state["selected_list_ids"],
-                        limits=self.admission.observe(), eligible=[], tasks=rows,
+                        **board_status(self.admission), eligible=[], tasks=rows,
                         stale=True, as_of=state.get("observed_at"),
                         task_links=self.link_readiness())
 
@@ -752,22 +896,121 @@ class Delegation:
             validate=lambda expected: read_identity(self, expected),
         )
 
+    def _adopt_removed_ready(self, db, row, expected, requested):
+        """Delegate the queued original after only its configured Ready prefix was removed."""
+        if (row["status"] not in {"ready", "waiting_source", "paused"}
+                or row.get("stop_intent") or row.get("released") or not row.get("task_id")):
+            raise ValueError("source changed")
+
+        with self.admission.serialized() as conn:
+            limit_source(expected)
+            fresh = read_identity(self, expected)
+            foreign = self._claims(fresh)["foreign"]
+            if foreign:
+                raise Elsewhere(holder(foreign))
+            label, title = self._ready_label(), fresh["title"]
+            if (fresh != requested or fresh["calendarId"] not in self._selected()
+                    or fresh["completed"] or fresh["rules"] or not title.strip()
+                    or expected["title"] not in (label + title, label + " " + title)
+                    or dict(expected, title=title, modified=fresh.get("modified")) != fresh):
+                raise ValueError("source changed")
+
+            control = self.control_factory(conn, self.admission.kb)
+            task = row["task_id"]
+            host = control.observe(task)
+            if host["runs"] or (host["state"] != "ready" and not self.admission._parked(
+                    conn, self.admission.kb.get_task(conn, task))):
+                raise ValueError("source changed")
+
+            # These one-off journals share the delegation lifecycle lock. Commit the new source,
+            # guard and completion baseline together so a crash cannot release half an override.
+            guard = self._guard(control)
+            db.execute("ATTACH DATABASE ? AS guard_db", (str(guard.store.path),))
+            db.execute("ATTACH DATABASE ? AS completion_db", (str(self.completion.store.path),))
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                saved = db.execute("SELECT state FROM guard_db.source_guards WHERE task=?",
+                                   (task,)).fetchone()
+                occurrence = db.execute(
+                    "SELECT state FROM completion_db.occurrences WHERE id=? AND series=id "
+                    "AND done=0 AND NOT EXISTS "
+                    "(SELECT 1 FROM completion_db.attempts WHERE occurrence=?)",
+                    (row["key"], row["key"])).fetchone()
+                if not saved or not occurrence:
+                    raise ValueError("source changed")
+                state, completion = json.loads(saved[0]), json.loads(occurrence[0])
+                prior = completion["expected"]
+                if (state["status"] != "active" or not same_but_claims(state["source"], expected)
+                        or not same_but_claims(prior, expected)
+                        or completion["baseline"].count(prior) != 1):
+                    raise ValueError("source changed")
+                state["source"] = completion["expected"] = fresh
+                completion["baseline"][completion["baseline"].index(prior)] = fresh
+                db.execute("UPDATE guard_db.source_guards SET state=? WHERE task=?",
+                           (json.dumps(state), task))
+                db.execute("UPDATE completion_db.occurrences SET state=? WHERE id=?",
+                           (json.dumps(completion), row["key"]))
+                row.update(source=fresh, guard=state, status="ready", handoff_import=False)
+                return self._save(db, row)
+
     @fresh_source()
-    def _prepare(self, db, source, resources=(), *, deliberate=False, takeover=False):
+    def _prepare(self, db, source, resources=(), *, deliberate=False, takeover=False,
+                 automatic=False):
         """takeover: the person chose Take over here, so another install's claim is replaced.
         Without it a reminder another install has is passed over by pickup (returns None, no
         error); a deliberate Delegate raises Elsewhere, so the person is told whose it is."""
+        prior = db.execute("SELECT state FROM delegated WHERE source=?", (source["id"],)).fetchone()
+        row = json.loads(prior[0]) if prior else None
+        try:
+            pickup.guard(db, self, source)
+            if row and row["expected"] != source:
+                pickup.guard(db, self, row["expected"])
+        except pickup.Refusal:
+            if deliberate:
+                raise
+            return None
+        if row and row["status"] == "preparation_attention" and not deliberate:
+            state = pickup.state(db)
+            if self.now() < state.get("import_retry_after", 0) and any(
+                item == source["id"] and calendar == source["calendarId"]
+                for item, calendar, _external in state.get("import_candidates", [])
+            ):
+                return row  # The handoff import already holds this exact preparation for retry.
+        if row and deliberate and not takeover and row.get("handoff_import"):
+            expected = row.get("source", row["expected"])
+            if expected["title"] != source["title"]:
+                return self._adopt_removed_ready(db, row, expected, source)
         limit_source(source)
         source = self._adopt_current(source)
-        prior = db.execute("SELECT state FROM delegated WHERE source=?", (source["id"],)).fetchone()
         view = self._claims(source)
 
         def elsewhere():
             if deliberate:
                 raise Elsewhere(holder(view["foreign"]))
 
-        if prior:
-            row = json.loads(prior[0])
+        if row:
+            if deliberate and row.get("handoff_import"):
+                if view["foreign"] and not takeover:
+                    return elsewhere()
+                expected = row.get("source", row["expected"])
+                fresh = read_identity(self, self._adopt_current(expected))
+                if (not same_but_claims(expected, fresh) or not same_but_claims(fresh, source)
+                        or fresh["calendarId"] not in self._selected() or fresh["completed"]
+                        or fresh["rules"]):
+                    raise ValueError("source changed")
+                row["handoff_import"] = False  # An explicit Delegate can choose an unpicked list.
+                self._save(db, row)
+            if row["status"] in {"preparing", "preparation_attention"}:
+                # A replay may find a landed claim or a newly duplicated item. Verify the
+                # original local identity before continuing an interrupted preparation.
+                if row.get("handoff_import"):
+                    if not self._still_ready_for_pickup(row["expected"]):
+                        if row.get("reason") != "pickup_ineligible":
+                            row.update(status="preparation_attention", reason="pickup_ineligible")
+                            self._save(db, row)
+                        return row
+                else:
+                    read_identity(self, self._adopt_current(row["expected"]))
             # Take over of a reminder this Mac had finished (accepted, then reopened and handed to
             # the other Mac), or let go of (whatever its stop came to): a new task, like one
             # stopped here.
@@ -806,7 +1049,11 @@ class Delegation:
                 if not deliberate:
                     return None
                 raise ValueError("unassociated task link requires reconciliation")
-            read_identity(self, source)
+            if automatic:
+                if not self._still_ready_for_pickup(source):
+                    return None
+            else:
+                read_identity(self, source)
             if (
                 source["completed"]
                 or source["rules"]
@@ -823,6 +1070,7 @@ class Delegation:
                 task_id=None,
                 accepted=False,
                 takeover=takeover,
+                handoff_import=automatic,
             )
             self._save(db, row)
         if row["status"] not in {"preparing", "preparation_attention"}:
@@ -909,6 +1157,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
             self.control_factory(conn, self.admission.kb).resume(task)
         self.admission.ready(task, resources=row["resources"])
         row["status"] = "ready"
+        row.pop("reason", None)
         return self._save(db, row)
 
     def _completion_matches(self, row, fresh):
@@ -926,7 +1175,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
         )
 
     @source_check()
-    def _accept(self, db, row, control):
+    def _accept(self, db, row, control, checked_off=False, result=None):
         observed = control.observe(row["task_id"])
         if not row["accepted"]:
             if observed["state"] != "result":
@@ -949,8 +1198,9 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     )
                     completion.commit()
             # Do not save source completion until native review acceptance proves worker exit.
-            control.accept(row["task_id"])
+            control.accept(row["task_id"], checked_off=checked_off, result=result)
             row["accepted"] = True
+            row.pop("accept_refused", None)
             self._save(db, row)
         baseline = completion_sources(self, row["source"]["calendarId"])
         with WRITE_LOCK.open("a") as lock:
@@ -1048,18 +1298,27 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     "external outcomes. Consult retained work before repeating actions.")
                 return dict(status="ok", receipt=receipt, **current)
 
+    def _press_stop(self, db, row):
+        """The person pressed Stop: a new press, saved before it is sent (``stop_press``)."""
+        row.update(stop_intent=True, stop_press=uuid4().hex)
+        self._save(db, row)
+
     def _finish_stop(self, db, row, conn):
+        """Settle a Stop through the one owner of stops (``execution.stop``). The person's press
+        (``stop_press``) is sent once: replaying it (a tick, a restart) only re-reads its verdict.
+        A row with no press is the board's own stop (another Mac took the reminder)."""
         control = self.control_factory(conn, self.admission.kb)
-        # Re-observe before replaying termination. Never replay worker work.
-        observed = control.observe(row["task_id"])
         conn.execute("UPDATE rk_admission SET park_event=NULL WHERE task_id=?", (row["task_id"],))
         conn.commit()
         receipt = row.get("stop_receipt", {})
-        if not receipt.get("worker_stop_verified"):
+        if not receipt.get("worker_stop_verified"):  # a verified stop is final
+            press = row.get("stop_press")
             try:
-                receipt = control.stop(row["task_id"])
+                receipt = control.stop(row["task_id"], origin=USER if press else AUTOMATIC,
+                                       key=press)
             except Exception as exc:
-                receipt = dict(observed, worker_stop_verified=False, reason=str(exc))
+                receipt = dict(control.observe(row["task_id"]), worker_stop_verified=False,
+                               reason=str(exc))
             row["stop_receipt"] = receipt
             if receipt.get("worker_stop_verified") and not row.get("stopped_at"):
                 row["stopped_at"] = datetime.now(UTC).isoformat()
@@ -1069,18 +1328,35 @@ self._body_notes(original) + "\nNever complete the source reminder."
         verified = receipt.get("worker_stop_verified", False)
         deleted = row.get("guard", {}).get("hidden", False)
         terminal = "deleted" if deleted else "stopped"
+        # Still being cleared in Hermes: it keeps working on the card until the verdict lands.
+        stopping = not verified and self._stop_progress(conn, row, control) == "stopping"
         row.update(
-            status=terminal if verified else "needs_reconciliation",
+            status=terminal if verified else "active" if stopping else "needs_reconciliation",
             guard=dict(row.get("guard", {}), status=terminal, hidden=deleted),
             recovery=None,
         )
         return self._save(db, row)
 
+    def _parked_status(self, conn, row, guard, control):
+        """The row's status for a task its guard stopped or paused: that status once Hermes
+        verified the stop, Working while it is still being cleared, and a check when it gave up
+        (a pause that gave up keeps its reason; the board offers no Resume then)."""
+        status = guard["status"]
+        if status not in {"stopped", "paused"} or guard.get("worker_stop_verified"):
+            return status
+        progress = self._stop_progress(conn, row, control)
+        if progress == "stopping":
+            return "active"
+        return "needs_reconciliation" if progress and status == "stopped" else status
+
     def _observe_before_stop(self, db, row, conn):
         if terminal(row):
             return row
-        observed = self.control_factory(conn, self.admission.kb).observe(row["task_id"])
-        if observed["state"] in {"done", "stopped"} and not row.get("accept_intent"):
+        control = self.control_factory(conn, self.admission.kb)
+        observed = control.observe(row["task_id"])
+        if (observed["state"] == "done" or (observed["state"] == "stopped"
+                                            and control._workers_stopped(row["task_id"]))) \
+                and not row.get("accept_intent"):
             row["status"] = observed["state"]
         return row
 
@@ -1097,6 +1373,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
             with self.admission.serialized() as conn:
                 if row.get("stop_intent"):
                     completed = row.get("stop_receipt", {}).get("worker_stop_verified")
+                    if not completed:
+                        self._press_stop(db, row)
                     row = self._finish_stop(db, row, conn)
                     outcome = "already_stopped" if completed else "stopped"
                 else:
@@ -1108,14 +1386,15 @@ self._body_notes(original) + "\nNever complete the source reminder."
                         "deleted": "already_deleted",
                     }.get(state)
                     if outcome is None:
-                        row["stop_intent"] = True
-                        self._save(db, row)
+                        self._press_stop(db, row)
                         row = self._finish_stop(db, row, conn)
                         outcome = "stopped"
                 if row["status"] == "deleted":
                     outcome = "already_deleted"
                 elif row["status"] == "needs_reconciliation":
                     outcome = "needs_reconciliation"
+                elif row["status"] == "active":
+                    outcome = "stopping"  # Hermes is still being cleared; not stopped yet
                 observed = self.control_factory(conn, self.admission.kb).observe(task_id)
             return dict(
                 status="ok",
@@ -1139,12 +1418,28 @@ self._body_notes(original) + "\nNever complete the source reminder."
             return row
         control = self.control_factory(conn, self.admission.kb)
         observed = control.observe(row["task_id"])
+        if observed["state"] != "result":
+            row.pop("accept_refused", None)  # that result is gone: a new attempt replaced it
         # Recover a crash after Hermes accepted but before our receipt committed.
         if observed["state"] == "done" and row.get("accept_intent"):
             row["accepted"] = True
         if row["accepted"]:
             with fresh_source():
                 return self._accept(db, row, control)
+        if row.get("handoff_import"):
+            # A queued task or a bound chat alone is not a submitted prompt. A lost response
+            # can also be confirmed from the linked chat's actual admissions.
+            submits = [(r.get("metadata") or {}).get("submit") or {}
+                       for r in observed.get("runs", [])]
+            in_flight = observed["state"] == "active" and any(
+                s.get("request") and not s.get("refused") for s in submits)
+            if any(s.get("admission") and not s.get("refused") for s in submits) or (
+                (observed.get("task") or {}).get("session_id")
+                and issued_chat(self, conn, self.admission.kb.get_task(conn, row["task_id"]))
+            ):
+                row["handoff_import"] = False
+            elif not in_flight and not self._check_pickup_prompt(db, row, settling_claims=True):
+                return row  # Also fence claim repair before the first prompt.
         if self._settle_claims(db, row, conn, observed["state"]):
             return row
         try:
@@ -1159,8 +1454,25 @@ self._body_notes(original) + "\nNever complete the source reminder."
         ):
             row["accept_intent"] = True
             self._save(db, row)
-            with fresh_source():
-                return self._accept(db, row, control)
+            try:
+                with fresh_source():
+                    # Checked off in Reminders: the person's own acceptance, no staleness check.
+                    return self._accept(db, row, control, checked_off=True)
+            except UnsupportedControl:
+                # The chat still runs a turn: accepted on a later tick, once Hermes shows it quiet.
+                row["status"] = "result"
+                return self._save(db, row)
+        if (
+            fresh
+            and fresh["completed"]
+            and observed["state"] == "active"
+            and self._completion_matches(row, fresh)
+            and control.following(row["task_id"])
+        ):
+            # Checked off while a message the person typed on its result runs: their acceptance
+            # waits for that turn (never a stop) and takes its result once it lands.
+            row["status"] = "active"
+            return self._save(db, row)
         guard = self._guard(control).observe(row["task_id"])
         row["guard"] = guard
         if guard["status"] == "waiting_source":
@@ -1170,17 +1482,78 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 "UPDATE rk_admission SET park_event=NULL WHERE task_id=?", (row["task_id"],)
             )
             conn.commit()
-            row["status"] = guard["status"]
+            row["status"] = self._parked_status(conn, row, guard, control)
         else:
             row["status"] = observed["state"]
             Recovery(control).observe(row)
         return self._save(db, row)
+
+    def _import_after_handoff(self):
+        def due(state):
+            return state.get("import_due") and self.now() >= state.get("import_retry_after", 0)
+
+        with self.store.connection() as snapshot:
+            if not due(pickup.state(snapshot)):
+                return
+        with self.store.locked() as db:
+            state = pickup.state(db)
+            if not due(state) or not self._active(db):
+                return
+            try:
+                _, eligible = self.pickup_sources(self.writable_selection())
+            except (helper.HelperError, ValueError):
+                return  # The import is still due. Issued tasks can finish this tick.
+            # Pin the first readable batch before preparing any task. A crash on another card
+            # must not turn an unidentified item or a later Ready card into authorized work.
+            batch = []
+            for source in eligible:
+                try:
+                    external = pickup.identity(source)
+                except pickup.Refusal:
+                    external = None
+                batch.append((source, external))
+            if "import_candidates" not in state:
+                state["import_candidates"] = [(s["id"], s["calendarId"], pin)
+                                              for s, pin in batch if pin]
+                pickup.save(db, state)
+                db.commit()
+            previous = {}
+            for item, calendar, external in state["import_candidates"]:
+                if external:  # An old null pin proves nothing about a later reminder.
+                    previous.setdefault((item, calendar), set()).add(external)
+            held = set()
+            for source, external in batch:
+                item = (source.get("id"), source.get("calendarId"))
+                if not all(isinstance(v, str) for v in item) or item not in previous:
+                    continue
+                if external is None:
+                    held.update((*item, pin) for pin in previous[item])
+                    continue
+                if external not in previous[item]:
+                    continue
+                try:
+                    self._prepare(db, source, automatic=True)
+                except helper.HelperError as exc:
+                    if exc.code not in IDENTITY_ERRORS | {"not_found", "copied_link", "conflict"}:
+                        raise
+                    held.add((*item, external))
+            state["import_due"] = bool(held)
+            if held:
+                state.update(import_candidates=list(held),
+                             import_retry_after=self.now() + IMPORT_RETRY_SECONDS)
+            else:
+                state.pop("import_candidates", None)
+                state.pop("import_retry_after", None)
+            pickup.save(db, state)
+            db.commit()
 
     def tick(self):
         if self.link_setup and self.local_mode and self.link_setup.configuration()[0]:
             self._refresh_link_setup()
         if self.write_link and (self.origin or self.local_mode):
             self.backfill_links(self.origin)
+        if not hasattr(self, "activation_store"):
+            self._import_after_handoff()
         # Source I/O precedes the lifecycle lock. Recheck the journal before using it.
         # Release the lock between tasks so actions never wait for an entire pass.
         with self.store.connection() as snapshot:
@@ -1188,10 +1561,12 @@ self._body_notes(original) + "\nNever complete the source reminder."
         # One pass per row that still has work: a finished row's own pass does nothing, so the
         # tick grows with open work, never with history. (No row due: one pass, for admission.)
         keys = [row["key"] for row in expected if self._due(row, expected)] or [None]
+        # A pass starts only its own row, so passes run in admission's queue order.
+        keys = self._in_queue_order(keys, expected)
         with source_check():
             # Shares this pass's read of the lists; holds no lock while reading.
             self._release_quietly()
-            for key in keys:
+            for at, key in enumerate(keys):
                 try:
                     if self._selected() and (any(not terminal(r) for r in expected)
                                              or hasattr(self, "activation_store")):
@@ -1201,7 +1576,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 with self.store.locked() as db:
                     if self._rows(db) != expected:
                         return self._action_result(db)
-                    result = self._tick(db, keys={key})
+                    result = self._tick(db, keys={key}, ahead=set(keys[:at]))
                     expected = self._rows(db)
             return result
 
@@ -1209,11 +1584,20 @@ self._body_notes(original) + "\nNever complete the source reminder."
         """Whether a pass for this row's key can do anything (see _tick): it is not finished."""
         return not terminal(row)
 
-    def _action_result(self, db):
-        return dict(status="ok", pickup_enabled=self._active(db), tasks=self._rows(db),
-                    limits=self.admission.observe())
+    def _in_queue_order(self, keys, rows):
+        queue = (board_status(self.admission)["limits"] or {}).get("queue", [])
+        rank = {q["task_id"]: at for at, q in enumerate(queue)}
+        task = {row["key"]: row.get("task_id") for row in rows}
+        return sorted(keys, key=lambda key: rank.get(task.get(key), len(rank)))
 
-    def _tick(self, db, *, keys=None):
+    def _action_result(self, db):
+        # The action is done; a store admission refuses only means nothing starts yet (blocked).
+        return dict(status="ok", pickup_enabled=self._active(db), tasks=self._rows(db),
+                    **board_status(self.admission))
+
+    def _tick(self, db, *, keys=None, ahead=()):
+        """``ahead``: rows queued ahead of ``keys``, whose tasks this pass may also start: a
+        slot or resource can free after their own pass."""
         with source_check():
             for row in self._rows(db):
                 if (keys is not None and row["key"] not in keys
@@ -1222,7 +1606,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 if terminal(row):
                     continue
                 if row["status"] in {"preparing", "preparation_attention"}:
-                    if not self._active(db):
+                    if not self._active(db) or self.pickup_refusal(db, row["expected"]):
                         continue
                     try:
                         self._prepare(db, row["expected"])
@@ -1235,8 +1619,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                         row = self._observe(db, row, conn)
                         state = row.get("recovery")
                         released = False
-                        if (state and state["cause"] in {"access", "ordinary"}
-                                and (state["cause"] == "access" or state["authorized"])
+                        if (state and state["authorized"]
                                 and row.get("guard", {}).get("status") == "active"):
                             recovery = Recovery(self.control_factory(conn, self.admission.kb))
                             if (recovery.control.observe(row["task_id"])["state"]
@@ -1248,11 +1631,15 @@ self._body_notes(original) + "\nNever complete the source reminder."
 
         @fresh_source()
         def before_dispatch(conn, task):
-            if not self._active_to_dispatch(db):
-                return False
             row = next((r for r in self._rows(db) if r["task_id"] == task), None)
             if row is None or (keys is not None and row["key"] not in keys
+                               and row["key"] not in ahead
                                and row.get("predecessor") not in keys):
+                return DEFER  # another owner's task, or a later pass's: it keeps its place
+            if row["status"] in {"preparing", "preparation_attention", "done"}:
+                return False
+            permission = self._active_to_dispatch(db, row, conn)
+            if not permission:
                 return False
             self._dispatching = True
             try:
@@ -1264,7 +1651,9 @@ self._body_notes(original) + "\nNever complete the source reminder."
                        and not self._settling(row)
                        and Recovery(self.control_factory(conn, self.admission.kb)).permit(row))
             self._save(db, row)
-            return allowed
+            if allowed and row.get("handoff_import") and permission is True:
+                return PickupPrompt(self._submitting_pickup(db, row))
+            return permission if allowed else False
 
         limits = self.admission.admit(before_dispatch=before_dispatch)
         return dict(status="ok", pickup_enabled=self._active(db),
@@ -1272,11 +1661,14 @@ self._body_notes(original) + "\nNever complete the source reminder."
 
     def apply(self, action, **fields):
         # (Releasing a claim is the tick's work: no action waits on Reminders for it.)
-        return self._apply(action, **fields)
+        try:
+            return self._apply(action, **fields)
+        except pickup.Refusal as exc:
+            return exc.answer
 
     @fresh_source()
     def _apply(self, action, *, expected=None, resources=(), maximum=None,
-               instruction_version=None, task_id=None, run_id=None):
+               instruction_version=None, task_id=None, run_id=None, ownership=None):
         if action == "tick":
             return self.tick()
         if action == "confirm_rerun":
@@ -1284,14 +1676,17 @@ self._body_notes(original) + "\nNever complete the source reminder."
         if action == "deactivate":
             # Occurrence passes hold this lock before reading activation. Drain them
             # before disabling pickup so no pass can dispatch after this returns.
-            occurrences = CompletionStore(
-                self.home / "reminders-kanban/current-occurrences.sqlite3")
-            with occurrences.locked(), self.store.locked() as db:
-                self._active(db)  # Validate the board binding even when already off.
-                db.execute("UPDATE activation SET enabled=0 WHERE id=1")
-                db.commit()
+            with pickup.drained(self) as (db, _):
+                state = pickup.legacy(db)
+                if self._active(db):
+                    pickup.set_power(db, self, False)
+                    state["import_due"] = False
+                    pickup.changed(db, state)
+                    db.commit()
                 return self._action_result(db)
         if action == "activate":
+            with self.store.connection() as check:
+                pickup.legacy(check)
             readiness = self._refresh_link_setup()
             if readiness["status"] not in {"ready", "local"}:
                 reason = ("task_link_origin_missing" if readiness["status"] == "missing"
@@ -1299,10 +1694,13 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 return dict(status="setup_required", reason=reason)
         with self.store.locked() as db:
             if action == "maximum":
+                pickup.standalone_settings(db, self.home, ownership)
                 self.admission.set_maximum(maximum)
                 return self._preview(db)
             if action == "activate":
-                if self._active(db):
+                state = pickup.legacy(db)
+                active = self._active(db)
+                if active:
                     for row in self._rows(db):
                         if row["status"] == "preparing":
                             self._prepare(db, row["expected"])
@@ -1313,16 +1711,15 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     return dict(status="setup_required", reason="task_link_writer_unavailable")
                 if not self.local_mode:
                     link_url(self.origin, "validate", "validate", self.profile)
-                db.execute(
-                    "INSERT INTO activation (id, board, enabled) VALUES (1, ?, 1) "
-                    "ON CONFLICT(id) DO UPDATE SET enabled=1", (self.admission.board,)
-                )
+                if not active:
+                    pickup.set_power(db, self, True)
+                    pickup.changed(db, state)
                 db.commit()
                 for source in preview["eligible"]:
-                    self._prepare(db, source)
+                    self._prepare(db, source, automatic=True)
             elif action in {"ready", "take_over"}:
                 if not self._active(db):
-                    return dict(status="inactive")
+                    return self.pickup_refusal(db) or dict(status="inactive")
                 try:
                     self._prepare(db, expected, resources, deliberate=True,
                                   takeover=action == "take_over")
@@ -1337,12 +1734,18 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 )
                 if row is None:
                     raise ValueError("not delegated")
+                if action == "resume" and (refusal := self.pickup_refusal(db, row["expected"])):
+                    return refusal
                 with self.admission.serialized() as conn:
                     control = self.control_factory(conn, self.admission.kb)
                     if action == "accept":
                         if row["status"] == "done" or row.get("stop_intent"):
                             return self._action_result(db)
-                        row["status"] = control.observe(row["task_id"])["state"]
+                        observed = control.observe(row["task_id"])
+                        row["status"] = observed["state"]
+                        if (run_id is not None and row["status"] == "result"
+                                and not same_run(run_id, result_run(observed))):
+                            raise ResultChanged()  # a newer result than the one on screen
                         limit_source(row.get("source", row["expected"]))
                         try:
                             fresh = read_identity(self, row.get("source", row["expected"]))
@@ -1359,7 +1762,19 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     if action == "accept" and row["status"] == "result":
                         row["accept_intent"] = True
                         self._save(db, row)
-                        self._accept(db, row, control)
+                        try:
+                            self._accept(db, row, control, result=run_id)
+                        except UnsupportedControl as exc:
+                            # Hermes did not accept: nothing is left to finish.
+                            row.pop("accept_intent", None)
+                            if isinstance(exc, AcceptRefused):
+                                # This result can never be accepted: the card offers Retry,
+                                # until a newer result replaces it.
+                                row["accept_refused"] = dict(
+                                    run_id=result_run(control.observe(row["task_id"])),
+                                    reason=str(exc), kind=exc.kind)
+                            self._save(db, row)
+                            raise
                     elif action == "resume" and not row.get("stop_intent"):
                         state = self._guard(control).resume(
                             row["task_id"], instruction_version=instruction_version

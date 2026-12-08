@@ -207,6 +207,14 @@ export function keptDraft(state) {
   return { ...state, outcome: null }
 }
 
+// Title labels and a card's column live only in the board's own store, with no Reminders
+// snapshot to compare against, so an unasked resend could undo a newer save from another window.
+const UNGUARDED = new Set(['labels', 'progress'])
+
+/** What to show when sending `action` failed. A late answer for an unguarded action reads as
+ *  unreachable and waits for a press. */
+export const describeFailure = (kind, action) => describeOutcome(null, UNGUARDED.has(action) ? { ...kind, timedOut: false } : kind)
+
 /**
  * Presentation for a /human/actions result, or for a thrown transport error that
  * `classifyError` turned into `{ kind }`.
@@ -226,6 +234,11 @@ export function describeOutcome(result, error = null) {
       return { ...base, short: 'Plugin is off', message: 'Reminders Kanban is off for this profile. Your changes are kept here.' }
     }
     if (kind === 'bad_request') return { ...base, replay: false, action: null, short: "Hermes didn't accept that", message: "Hermes didn't accept that request." }
+    // The request reached Hermes and is still running (a busy Mac waits on locks): its operation ID
+    // replays safely and returns the stored answer once it lands, so the board checks by itself.
+    if (error.timedOut) {
+      return { ...base, status: 'timeout', tone: 'warn', short: 'Checking whether it saved', message: 'This is taking longer than usual. Checking whether it saved…' }
+    }
     return { ...base, short: "Can't reach Hermes", message: "Can't reach Hermes, so this may not have saved. Your changes are kept; try again." }
   }
   const status = result?.status ?? 'unknown'
@@ -239,7 +252,11 @@ export function describeOutcome(result, error = null) {
       if (reason === 'agent_owned') return out('error', 'Hermes moves agent tasks', 'This is an agent task now, so Hermes moves it.')
       // Another Mac's Hermes is working on it (two Macs on one Reminders account).
       if (reason === 'other_mac') return out('error', `Hermes on ${result.mac ?? 'another Mac'} has this`, `Hermes on ${result.mac ?? 'another Mac'} has this.`)
+      // Undo of a repeating reminder marked done: it changed in Reminders since (#221).
+      if (reason === 'changed_since_done') return out('error', "Couldn't undo: it changed", "Couldn't undo, because it changed in Apple Reminders since.")
       return out('error', 'Changed in Apple Reminders', 'Not saved, because it changed in Apple Reminders. Check the changes, then save again.')
+    case 'undo_unavailable':
+      return out('warn', "Can't undo this", "Can't undo this here. Change it in Apple Reminders.", { action: 'reminders' })
     case 'reopen_recurring_unsupported':
     case 'reopen_origin_unverified':
       // Apple drops repeat details from completed history, so only reminders this plugin
@@ -307,19 +324,26 @@ export function describeOutcome(result, error = null) {
   }
 }
 
+// A saved create's reminder takes the form's column only when the backend knows it is the one this
+// create made: one it settled by title alone (human-contract.md, `matched`) may be another's.
+const createdBy = (unsure, result) =>
+  unsure.body?.action === 'create' && result?.card?.id && !result.matched ? { card: result.card, column: unsure.column ?? 'To do' } : null
+
 /**
  * What a replay of the unknown save settles. `unsure` is the stored request
- * ({ body, cardId?, draftKey? }); `status` and `shown` are the replay's answer.
+ * ({ body, cardId?, draftKey?, column? }); `status`, `shown` and `result` are the replay's answer.
  *   unsure     the next stored unknown save, or null when resolved
  *   clearDraft the originating form's draft is saved; drop it
  *   draft      fields to merge into the originating form's stored state
  *   notice     a reason to show on the originating card
+ *   created    a saved create: `{ card, column }`, the reminder it made and the column its form was
+ *              for (C in In progress), so it takes that step as a create answered at once does
  */
-export function replaySettlement(unsure, status, shown) {
+export function replaySettlement(unsure, status, shown, result = null) {
   if (shown?.replay) {
     return { unsure: { ...unsure, outcome: shown, checking: false }, clearDraft: false, draft: unsure.draftKey ? { outcome: shown } : null, notice: null }
   }
-  if (status === 'ok') return { unsure: null, clearDraft: Boolean(unsure.draftKey), draft: null, notice: null }
+  if (status === 'ok') return { unsure: null, clearDraft: Boolean(unsure.draftKey), draft: null, notice: null, created: createdBy(unsure, result) }
   return {
     unsure: null,
     clearDraft: false,
@@ -335,6 +359,30 @@ export const stuckMessage = unsure => {
   if (!(unsure?.tries > 0) || unsure.outcome?.status !== 'uncertain') return null
   // Every kind of save settles by itself once the Reminders writer has stopped (human-contract.md).
   return `Hermes is still checking whether "${unsure.title}" saved, and will keep checking. Changes here wait until it knows.`
+}
+
+/** How long a save runs before the form says "Still saving…". */
+export const SLOW_SAVE_MS = 8000
+
+/** Milliseconds until a save that started at `startedAt` counts as slow (0 once it does). */
+export const slowSaveDelay = (startedAt, now = Date.now()) => (startedAt ? Math.max(0, SLOW_SAVE_MS - (now - startedAt)) : SLOW_SAVE_MS)
+
+/** The form's in-flight label. */
+export const savingLabel = slow => (slow ? 'Still saving…' : 'Saving…')
+
+/**
+ * Whether the board checks an unknown save again by itself, and after how long (null: it waits for
+ * a press). A save Hermes holds as unsure, or one whose answer was only late, reached Hermes, so
+ * its replay can only return the stored answer. One that never reached Hermes waits for a press:
+ * sending it later, unasked, could duplicate what the user did by hand meanwhile.
+ */
+export function recheckDelay(unsure, every) {
+  if (!unsure || unsure.checking) return null
+  const status = unsure.outcome?.status
+  const reached = status === 'uncertain' || status === 'timeout' || (unsure.reached && unsure.outcome?.replay)
+  if (!reached) return null
+  // A late answer is checked at once, the first time: the person was already told it's checking.
+  return status === 'timeout' && !(unsure.tries > 0) ? 0 : every
 }
 
 /** True when the backend recorded a final outcome for that operation ID. */

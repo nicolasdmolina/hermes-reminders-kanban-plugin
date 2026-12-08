@@ -1,4 +1,5 @@
 import { ACCESS } from './access.js'
+import { acceptRefusal } from './delegation-outcomes.js'
 // The stable task link and its resolver response, as data the task view renders.
 // Pure: no host imports. Contracts: reminders_kanban/api/task-links-contract.md
 // (resolver) and attention-contract.md / delegation-contract.md (actions).
@@ -219,6 +220,12 @@ export function resolverPath(dest, occurrence = dest.occurrence) {
   return `/task-links/${encodeURIComponent(dest.owner)}/${encodeURIComponent(dest.link)}?${query}`
 }
 
+/** Backend path of the task's chat preview (reminders_kanban/api/task-chat-contract.md). */
+export function chatPath(dest, occurrence = dest.occurrence) {
+  const [path, query] = resolverPath(dest, occurrence).split('?')
+  return `${path}/chat?${query}`
+}
+
 /** Page URL (path + query) for the same destination, e.g. after choosing an occurrence. */
 export function pagePath(dest, occurrence = dest.occurrence) {
   const query = new URLSearchParams({ owner: dest.owner, link: dest.link, profile: dest.profile })
@@ -234,6 +241,8 @@ const STATES = {
   active: { label: 'Working', tone: 'active' },
   ready: { label: 'Queued', tone: 'muted' },
   stopped: { label: 'Stopped', tone: 'muted' },
+  // A stop or pause Hermes couldn't confirm (it gave up): never Stopped or Paused until it is.
+  needs_reconciliation: { label: 'Needs you', tone: 'danger' },
   done: { label: 'Done', tone: 'done' }
 }
 
@@ -311,7 +320,15 @@ export function taskView(response) {
     error: run.error ?? null,
     startedAt: run.started_at ?? null,
     endedAt: run.ended_at ?? null,
-    sessionId: run.session_id ?? null
+    sessionId: run.session_id ?? null,
+    // A message you typed into the task's chat in Hermes that this run followed (it is a reply).
+    typed: run.metadata?.typed?.text ?? null,
+    // Messages you had typed into the chat, still waiting, that this run's stop cancelled.
+    cancelled: run.metadata?.stop_cancelled ?? 0,
+    // Where this attempt's stop is (task-links-contract.md): null, stopping, verified or unverified.
+    stopProgress: run.stop_progress ?? null,
+    // The board prompt this attempt sent, so its chat turn finds it (turn-fold.js stops).
+    request: run.metadata?.submit?.request ?? null
   }))
   const comments = [...(response.comments ?? [])].sort(newestFirst).map(comment => ({
     id: comment.id,
@@ -347,6 +364,8 @@ export function taskView(response) {
     occurrences,
     actions: response.historical ? [] : (response.actions ?? []),
     current,
+    // The run whose result this shows: Accept names it, so a newer result is never accepted unseen.
+    resultRun: state === 'result' ? (response.result_run ?? null) : null,
     attempts,
     comments
   }
@@ -363,6 +382,12 @@ const ENDED = {
   reclaimed: { label: 'Stopped', glyph: 'stop' },
   archived: { label: 'Stopped', glyph: 'stop' }
 }
+
+/** The texts the board took as this task's results (its attempts' summaries), oldest first. */
+export const resultTexts = view => (view?.kind === 'resolved' ? [...view.attempts].reverse().filter(attempt => SPOKEN[attempt.outcome] === 'result' && attempt.summary).map(attempt => attempt.summary) : [])
+
+/** What a stop says about messages you had typed in the chat that were still waiting. */
+export const cancelledLabel = count => (count === 1 ? 'Your queued message was cancelled too' : `Your ${count} queued messages were cancelled too`)
 
 /** Core chat's elapsed format (components/chat/activity-timer.ts formatElapsed): "12s", "2:10". */
 export function formatElapsed(seconds) {
@@ -395,9 +420,11 @@ export function threadOf(view) {
   for (const attempt of attempts) {
     const end = attempt.endedAt ?? attempt.startedAt
     if (attempt.accepted) {
-      items.push({ type: 'activity', label: 'Accepted', glyph: 'check', meta: null, at: end })
+      items.push({ type: 'activity', label: 'Accepted', glyph: 'check', meta: null, at: end, board: 'accepted' })
       continue
     }
+    // What you typed in the chat comes first, like a reply sent from here.
+    if (attempt.typed) items.push({ type: 'you', text: attempt.typed, at: attempt.startedAt ?? end })
     // Still running: shown live, not as a settled line.
     if (attempt.outcome === 'running' || attempt.endedAt == null) continue
     const seconds = duration(attempt)
@@ -408,8 +435,17 @@ export function threadOf(view) {
       items.push({ type: 'activity', label: workedLabel(seconds), glyph: null, meta: null, at: attempt.startedAt ?? end })
     } else if (ENDED[attempt.outcome]) {
       const ended = ENDED[attempt.outcome]
-      items.push({ type: 'activity', label: ended.label, glyph: ended.glyph, meta: seconds != null && seconds >= 1 ? formatElapsed(seconds) : null, at: end, runId: attempt.id ?? null })
+      // Stopped only once Hermes verified it (ADR 004): a stop still clearing is the live line's,
+      // and one Hermes gave up on reads as a finished run; the footer or notice says why it waits.
+      if (ended.label === 'Stopped' && attempt.stopProgress === 'stopping') continue
+      if (ended.label === 'Stopped' && attempt.stopProgress === 'unverified') {
+        items.push({ type: 'activity', label: workedLabel(seconds), glyph: null, meta: null, at: attempt.startedAt ?? end })
+      } else {
+        items.push({ type: 'activity', label: ended.label, glyph: ended.glyph, meta: seconds != null && seconds >= 1 ? formatElapsed(seconds) : null, at: end, runId: attempt.id ?? null })
+      }
     }
+    // Hermes acknowledged withdrawing these, even when it gave up on the rest of the stop.
+    if (attempt.cancelled > 0) items.push({ type: 'activity', label: cancelledLabel(attempt.cancelled), glyph: null, meta: null, at: end, board: 'cancelled' })
   }
   // view.comments is newest first; a thread reads oldest first, and ids break same-second ties.
   const comments = [...view.comments].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.id ?? 0) - (b.id ?? 0))
@@ -452,8 +488,9 @@ function markAttempts(items) {
  * queued: waiting to run (queuedLabel, the board's wait reason when it knows one; `queued` says the
  *   board's queue holds it, which wins over Hermes' parked state, reported as paused);
  * paused: nothing runs until you act; stopped: shown only when no run already says so.
+ * needs_reconciliation (a stop Hermes couldn't confirm): only without the board's footer (boardFooter).
  */
-export function liveActivity(view, { queued = false, queuedLabel = 'Waiting for a free slot', pausedLabel = null } = {}) {
+export function liveActivity(view, { queued = false, queuedLabel = 'Waiting for a free slot', pausedLabel = null, boardFooter = false } = {}) {
   if (view?.kind !== 'resolved') return null
   // The board's queue wins over Hermes' parked (scheduled → paused) state: it is waiting, not paused.
   if (queued && (view.state === 'ready' || view.state === 'paused')) return { kind: 'queued', label: queuedLabel, since: null }
@@ -462,11 +499,27 @@ export function liveActivity(view, { queued = false, queuedLabel = 'Waiting for 
   if (view.state === 'ready') return { kind: 'queued', label: queuedLabel, since: null }
   // pausedLabel: what the board knows paused it ("Due date moved from Nov 7 to Nov 8").
   if (view.state === 'paused') return { kind: 'paused', label: pausedLabel ?? 'Paused', since: null }
+  // The board's footer says it beside its Stop; the browser page, which has none, says it here.
+  if (view.state === 'needs_reconciliation') return boardFooter ? null : { kind: 'notice', label: "Hermes couldn't confirm it stopped", since: null }
   if (view.state === 'stopped') {
     const said = view.attempts.some(attempt => ENDED[attempt.outcome]?.label === 'Stopped')
     return said ? null : { kind: 'stopped', label: 'Stopped', since: null }
   }
   return null
+}
+
+// What the host (the board's card, the browser page's row) can still say while Hermes has already
+// ended the run: it was working, asking or delivering when the host last read it.
+const BEFORE_FAILURE = new Set(['active', 'question', 'result'])
+
+/**
+ * The host's state when this conversation's read saw the run fail before the host's read did (#230),
+ * else null. A failed run's label comes with what the host offers for it (its recovery: Retry, Ask for
+ * changes), so until the host reads the failure the pill keeps the host's word for the task.
+ */
+export function hostBehind(view, hostState) {
+  if (view?.kind !== 'resolved' || view.historical || view.state !== 'failed') return null
+  return BEFORE_FAILURE.has(hostState) ? hostState : null
 }
 
 const copiesOf = (thread, text) => thread.filter(item => item.type === 'you' && item.text.trim() === text).length
@@ -501,9 +554,9 @@ export function settledSubmission(submission, token, text, thread) {
 // Links in plain message text, for the browser page (it has no markdown renderer): Markdown
 // [label](https://…) links and bare https:// URLs, keeping one level of balanced parentheses
 // (…/Mercury_(planet)). Returns text and { href, label } parts in order.
-const URL_CHAR = String.raw`[^\s<>()\x60*]|\([^\s<>()\x60*]*\)`
+const URL_CHAR = String.raw`[^\s<>()\x60]|\([^\s<>()\x60]*\)`
 const LINKS = new RegExp(
-  String.raw`\[([^\]\n]+)\]\((https?:\/\/(?:${URL_CHAR})+)\)|(https?:\/\/(?:${URL_CHAR})*(?:[^\s<>().,;:!?'"\x60*]|\([^\s<>()\x60*]*\)))`,
+  String.raw`\[([^\]\n]+)\]\((https?:\/\/(?:${URL_CHAR})+)\)|(https?:\/\/(?:${URL_CHAR})*(?:[^\s<>().,;:!?'"\x60]|\([^\s<>()\x60]*\)))`,
   'g'
 )
 export function linkParts(text) {
@@ -649,6 +702,9 @@ export function submissionOutcome(response, action, taskId) {
   if (status === 'access_denied') {
     return { kind: 'failed', keepDraft: true, reread: false, sameKey: true, message: action === 'accept' ? ACCESS.full : `${ACCESS.full} Your draft is kept.` }
   }
+  // Accept refused for good: say why in Hermes' own words; Retry takes Accept's place.
+  const refused = action === 'accept' ? acceptRefusal(response) : null
+  if (refused) return { kind: 'refused', keepDraft: true, reread: true, message: refused }
   // Accept sends nothing and has no draft: its own words, the ones a drag to Done uses.
   if (action === 'accept') return { kind: 'failed', keepDraft: true, reread: true, sameKey: true, message: "Couldn't accept yet. Try again." }
   return { kind: 'failed', keepDraft: true, reread: true, sameKey: true, message: "Couldn't send. Your draft is kept." }
@@ -670,4 +726,30 @@ export function threadArrival(before, items) {
   const last = added[added.length - 1]
   if (!last || last.type !== 'hermes') return null
   return last.kind === 'question' ? 'Hermes asked a question' : last.kind === 'result' ? 'Result ready' : 'Hermes replied'
+}
+
+/**
+ * The screen-reader line for an open thread, from its last look `was` to `now`, each
+ * { scope, count, items, ready }: ready is the board's own result being up for review (Accept
+ * offered). Returns the line, '' to clear it (another task or occurrence), or null to keep it.
+ * "Result ready" follows the board: it is heard when the board's result becomes reviewable,
+ * whether or not the chat has shown the handback yet.
+ */
+export function arrivalLine(was, now) {
+  if (now.scope == null || was.scope !== now.scope) return ''
+  if (now.ready && !was.ready) return 'Result ready'
+  if (now.count > was.count) return threadArrival(was.count, now.items) ?? ''
+  return null
+}
+
+/**
+ * The chat a GET /task-links/<owner>/<link>/chat answer gives for the task the panel shows:
+ * null when it has none, or undefined when the answer is not this task's (a repeating reminder's
+ * next occurrence started between the reads), to keep what is on screen.
+ */
+export function chatOf(response, taskId, nowMs = Date.now()) {
+  if (response?.status !== 'resolved') return undefined
+  if (taskId != null && response.task_id !== taskId) return undefined
+  if (!response.chat) return null
+  return { ...response.chat, taskId: response.task_id, skew: Number.isFinite(response.now) ? nowMs / 1000 - response.now : 0 }
 }

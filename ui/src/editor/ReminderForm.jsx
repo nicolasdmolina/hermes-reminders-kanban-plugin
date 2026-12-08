@@ -20,7 +20,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { openPrivacySettings, openRemindersApp } from '../api/client.js'
 import { dueInfo, repeatSummary } from '../lib/cards.js'
+import { isCommand } from '../lib/keys.js'
 import {
+  appendNotes,
   createFields,
   describeOutcome,
   draftFromSource,
@@ -32,6 +34,8 @@ import {
   keptDraft,
   PRIORITIES,
   rebaseDraft,
+  savingLabel,
+  slowSaveDelay,
   sourceChanges,
   stuckMessage,
   validateDraft,
@@ -155,6 +159,15 @@ function Form({ editor, mode, card, lists, labels, onClose, storeKey }) {
   const unresolved = editor.unsure
   const mine = unresolved?.draftKey === storeKey
   const saving = Boolean(state.pending) || Boolean(mine && unresolved.checking)
+  // A save still out after SLOW_SAVE_MS says so; one whose answer came late stays that way while it's checked.
+  const [slowNow, setSlowNow] = useState(() => Boolean(state.pending) && slowSaveDelay(state.pendingAt) === 0)
+  useEffect(() => {
+    setSlowNow(Boolean(state.pending) && slowSaveDelay(state.pendingAt) === 0)
+    if (!state.pending) return undefined
+    const timer = setTimeout(() => setSlowNow(true), slowSaveDelay(state.pendingAt))
+    return () => clearTimeout(timer)
+  }, [state.pending, state.pendingAt])
+  const slow = slowNow || Boolean(mine && unresolved.outcome?.status === 'timeout')
   const titleRef = useRef(null)
   const { draft, base } = state
   const editing = mode === 'edit'
@@ -274,7 +287,9 @@ function Form({ editor, mode, card, lists, labels, onClose, storeKey }) {
     // same pending request instead of allowing a second one.
     const body = { operation_id: newOperationId(), ...core }
     const title = draft.title.trim()
-    setState(current => ({ ...current, pending: body, outcome: null }))
+    // C in In progress: the new reminder takes that step once it is made (useEditor's markCreated).
+    const column = editing ? null : editor.form?.column
+    setState(current => ({ ...current, pending: body, pendingAt: Date.now(), outcome: null }))
     const answer = await sendAction(editor.scope, body)
     // A profile switch drops the answer, not the request: it may have saved, so keep it
     // as this scope's unknown save and allow only a verbatim replay.
@@ -285,15 +300,15 @@ function Form({ editor, mode, card, lists, labels, onClose, storeKey }) {
       editor.announce(editing ? `Saved ${title}.` : `Created ${title}.`)
       if (result.card?.id) {
         editor.focusCard(result.card.id)
-        if (!editing) editor.markCreated(result.card)
+        if (!editing) editor.markCreated(result.card, column ?? undefined)
         else editor.patchSource(result.card)
       }
       void editor.refreshBoard()
       editor.closeFormFor(storeKey)
       return
     }
-    setState(current => current && { ...current, pending: null, outcome: shown })
-    if (shown.replay) editor.setUnsure({ body, outcome: shown, title, draftKey: storeKey })
+    setState(current => current && { ...current, pending: null, pendingAt: null, outcome: shown })
+    if (shown.replay) editor.setUnsure({ body, outcome: shown, title, draftKey: storeKey, column })
     // A refused move reports the unchanged source; show it under the kept draft.
     if (result?.status === 'move_refused' && result.current && editing) {
       setState(current => {
@@ -309,7 +324,7 @@ function Form({ editor, mode, card, lists, labels, onClose, storeKey }) {
   }
 
   const onKeyDown = event => {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submit(event)
+    if (isCommand(event, 'form.save')) submit(event)
   }
 
   const listName = id => lists.find(entry => entry.id === id)?.title ?? card?.source?.calendarTitle ?? 'Unavailable list'
@@ -351,7 +366,7 @@ function Form({ editor, mode, card, lists, labels, onClose, storeKey }) {
               {/* The other Mac claimed it while this form was open: the pill says whose it is. */}
               {card.agent?.status === 'elsewhere' ? <StatusPill label={card.agent.label} tone="muted" /> : <StatusPill label={card.column} tone={COLUMN_TONES[card.column]} />}
               <DialogTitle aria-label="Edit reminder" className="rk-form-kind">
-                {saving ? 'Saving…' : 'Editing'}
+                {saving ? savingLabel(slow) : 'Editing'}
               </DialogTitle>
             </>
           }
@@ -359,8 +374,9 @@ function Form({ editor, mode, card, lists, labels, onClose, storeKey }) {
         />
       ) : (
         <div className="rk-form-bar">
+          {editor.form?.column === 'In progress' && <StatusPill label="In progress" tone={COLUMN_TONES['In progress']} />}
           <DialogTitle className="rk-form-kind">New reminder</DialogTitle>
-          {saving && <Badge variant="muted">Saving…</Badge>}
+          {saving && <Badge variant="muted">{savingLabel(slow)}</Badge>}
           <CloseButton onClose={onClose} />
         </div>
       )}

@@ -1,0 +1,381 @@
+{
+ "_source": "Hermes state.db rows from an isolated probe (scripted-model-04.py), 2026-11-27",
+ "running": [
+  {
+   "id": 1,
+   "role": "user",
+   "content": "Task: paint the fence\n\nNotes: [none]",
+   "tool_calls": null,
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825359.330544,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": {
+    "gateway_input_owner": "ea213d00-1a67-5dfd-be4a-bdb42511968b",
+    "submission_id": "bc791b879be24719af2a4c54983b8417"
+   }
+  },
+  {
+   "id": 2,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_2",
+     "call_id": "call_2",
+     "response_item_id": "fc_2",
+     "type": "function",
+     "function": {
+      "name": "terminal",
+      "arguments": "{\"command\": \"echo fence looks dry\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825364.789697,
+   "finish_reason": "tool_calls",
+   "reasoning": "The reminder asks for the fence. I'll check the shed first, then pick a paint.",
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 3,
+   "role": "tool",
+   "content": "{\"output\": \"fence looks dry\", \"exit_code\": 0, \"error\": null}",
+   "tool_calls": null,
+   "tool_name": "terminal",
+   "tool_call_id": "call_2",
+   "timestamp": 1795825364.9737751,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 4,
+   "role": "assistant",
+   "content": "The fence is dry. Looking for the paint list next.",
+   "tool_calls": [
+    {
+     "id": "call_4",
+     "call_id": "call_4",
+     "response_item_id": "fc_4",
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "arguments": "{\"path\": \"/nonexistent/rk-04/paint-colors.txt\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825369.649378,
+   "finish_reason": "tool_calls",
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 5,
+   "role": "tool",
+   "content": "{\"content\": \"\", \"total_lines\": 0, \"file_size\": 0, \"truncated\": false, \"is_binary\": false, \"is_image\": false, \"error\": \"File not found: /nonexistent/rk-04/paint-colors.txt\", \"not_found\": true}",
+   "tool_calls": null,
+   "tool_name": "read_file",
+   "tool_call_id": "call_4",
+   "timestamp": 1795825371.528061,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 6,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_6",
+     "call_id": "call_6",
+     "response_item_id": "fc_6",
+     "type": "function",
+     "function": {
+      "name": "terminal",
+      "arguments": "{\"command\": \"sleep 8; echo two coats\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825374.697938,
+   "finish_reason": "tool_calls",
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  }
+ ],
+ "settled": [
+  {
+   "id": 1,
+   "role": "user",
+   "content": "Task: paint the fence\n\nNotes: [none]",
+   "tool_calls": null,
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825359.330544,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": {
+    "gateway_input_owner": "ea213d00-1a67-5dfd-be4a-bdb42511968b",
+    "submission_id": "bc791b879be24719af2a4c54983b8417"
+   }
+  },
+  {
+   "id": 2,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_2",
+     "call_id": "call_2",
+     "response_item_id": "fc_2",
+     "type": "function",
+     "function": {
+      "name": "terminal",
+      "arguments": "{\"command\": \"echo fence looks dry\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825364.789697,
+   "finish_reason": "tool_calls",
+   "reasoning": "The reminder asks for the fence. I'll check the shed first, then pick a paint.",
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 3,
+   "role": "tool",
+   "content": "{\"output\": \"fence looks dry\", \"exit_code\": 0, \"error\": null}",
+   "tool_calls": null,
+   "tool_name": "terminal",
+   "tool_call_id": "call_2",
+   "timestamp": 1795825364.9737751,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 4,
+   "role": "assistant",
+   "content": "The fence is dry. Looking for the paint list next.",
+   "tool_calls": [
+    {
+     "id": "call_4",
+     "call_id": "call_4",
+     "response_item_id": "fc_4",
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "arguments": "{\"path\": \"/nonexistent/rk-04/paint-colors.txt\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825369.649378,
+   "finish_reason": "tool_calls",
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 5,
+   "role": "tool",
+   "content": "{\"content\": \"\", \"total_lines\": 0, \"file_size\": 0, \"truncated\": false, \"is_binary\": false, \"is_image\": false, \"error\": \"File not found: /nonexistent/rk-04/paint-colors.txt\", \"not_found\": true}",
+   "tool_calls": null,
+   "tool_name": "read_file",
+   "tool_call_id": "call_4",
+   "timestamp": 1795825371.528061,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 6,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_6",
+     "call_id": "call_6",
+     "response_item_id": "fc_6",
+     "type": "function",
+     "function": {
+      "name": "terminal",
+      "arguments": "{\"command\": \"sleep 8; echo two coats\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825374.697938,
+   "finish_reason": "tool_calls",
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 7,
+   "role": "tool",
+   "content": "{\"output\": \"two coats\", \"exit_code\": 0, \"error\": null}",
+   "tool_calls": null,
+   "tool_name": "terminal",
+   "tool_call_id": "call_6",
+   "timestamp": 1795825383.172747,
+   "finish_reason": null,
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 8,
+   "role": "assistant",
+   "content": "No handback tool was offered.",
+   "tool_calls": null,
+   "tool_name": null,
+   "tool_call_id": null,
+   "timestamp": 1795825386.3328068,
+   "finish_reason": "stop",
+   "reasoning": null,
+   "display_kind": null,
+   "display_metadata": null
+  }
+ ],
+ "stopped": [
+  {
+   "id": 11,
+   "role": "user",
+   "content": "Task: cancel me",
+   "tool_calls": null,
+   "tool_name": null,
+   "finish_reason": null,
+   "display_kind": null,
+   "display_metadata": {
+    "gateway_input_owner": "0331f375-cbca-5775-b78c-93af3aa04a73",
+    "submission_id": "c6e55761fb794295a476105aab5e9d4e"
+   }
+  },
+  {
+   "id": 12,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_2",
+     "call_id": "call_2",
+     "response_item_id": "fc_2",
+     "type": "function",
+     "function": {
+      "name": "terminal",
+      "arguments": "{\"command\": \"echo fence looks dry\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "finish_reason": "tool_calls",
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 13,
+   "role": "tool",
+   "content": "{\"output\": \"fence looks dry\", \"exit_code\": 0, \"error\": null}",
+   "tool_calls": null,
+   "tool_name": "terminal",
+   "finish_reason": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 14,
+   "role": "assistant",
+   "content": "The fence is dry. Looking for the paint list next.",
+   "tool_calls": [
+    {
+     "id": "call_4",
+     "call_id": "call_4",
+     "response_item_id": "fc_4",
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "arguments": "{\"path\": \"/nonexistent/rk-04/paint-colors.txt\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "finish_reason": "tool_calls",
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 15,
+   "role": "tool",
+   "content": "{\"content\": \"\", \"total_lines\": 0, \"file_size\": 0, \"truncated\": false, \"is_binary\": false, \"is_image\": false, \"error\": \"File not found: /nonexistent/rk-04/paint-colors.txt\", \"not_found\": true}",
+   "tool_calls": null,
+   "tool_name": "read_file",
+   "finish_reason": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 16,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_6",
+     "call_id": "call_6",
+     "response_item_id": "fc_6",
+     "type": "function",
+     "function": {
+      "name": "terminal",
+      "arguments": "{\"command\": \"sleep 8; echo two coats\"}"
+     }
+    }
+   ],
+   "tool_name": null,
+   "finish_reason": "tool_calls",
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 17,
+   "role": "tool",
+   "content": "{\"output\": \"[Command interrupted]\", \"exit_code\": 130, \"error\": null}",
+   "tool_calls": null,
+   "tool_name": "terminal",
+   "finish_reason": null,
+   "display_kind": null,
+   "display_metadata": null
+  },
+  {
+   "id": 18,
+   "role": "assistant",
+   "content": "",
+   "tool_calls": null,
+   "tool_name": null,
+   "finish_reason": null,
+   "display_kind": "hidden",
+   "display_metadata": {
+    "interrupted": true
+   }
+  }
+ ]
+}

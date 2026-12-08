@@ -2,7 +2,6 @@
 
 import copy
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 from test_occurrence import setup as setup  # noqa: F401
@@ -35,13 +34,12 @@ def test_reconnect_observes_source_before_due_recurring_dispatch(setup, change):
     assert service.preview()["tasks"][-1]["status"] == "needs_reconciliation"
 
 
-def test_hidden_attention_survives_capacity_recovery(setup):
+def test_hidden_attention_survives_recovery(setup):
     service, source, owner, admission = setup
     first = enable(setup)
     task = first["task_id"]
-    owner.backend = SimpleNamespace(_resolve_rate_limit_cooldown_seconds=lambda: 1)
     owner._workers_stopped = lambda _: True
-    failed = dict(id=1, ended_at=1, outcome="rate_limited", metadata=dict(exit_code=75))
+    failed = dict(id=1, ended_at=1, outcome="crashed")
     owner.observe = lambda task: dict(state=owner.tasks[task], runs=[failed])
     owner.tasks[task] = "ready"
     admission.queue.add(task)
@@ -53,5 +51,7 @@ def test_hidden_attention_survives_capacity_recovery(setup):
     service.reconcile_attempt(first["key"], run_id=1, evidence="No external writes occurred")
     admission.queue.add(task)
     service.apply("tick")
+    assert admission.starts == 1
+    service.apply("retry", occurrence_id=first["key"], run_id=1)
     assert admission.starts == 2 and source.writes == 0
     assert filtered["queue"] == [task]

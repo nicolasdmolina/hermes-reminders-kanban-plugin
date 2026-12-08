@@ -1,5 +1,6 @@
 // Pure presentation helpers for preview cards (reminders_kanban/api/preview-contract.md).
 // No host imports here, so node --test can exercise them directly.
+import { LIST_NEUTRAL, listColorToken } from '../theme/list-color.js'
 
 export const COLUMNS = ['To do', 'Ready for Agent', 'In progress', 'Needs you', 'Done']
 
@@ -33,6 +34,14 @@ export function groupCards(columns, cards) {
   }
   return names.map(name => ({ name, cards: groups.get(name) }))
 }
+
+/** Where each shown card sits, id → column, from grouped cards. */
+export const placesOf = groups => new Map((groups ?? []).flatMap(group => group.cards.map(card => [card.id, group.name])))
+
+/** Ids now in `column` that sat in another column at `before` (placesOf an earlier render). A card
+ *  that wasn't shown before (a new reminder, a filter change) doesn't count: it moved nowhere. */
+export const arrivals = (before, groups, column) =>
+  ((groups ?? []).find(group => group.name === column)?.cards ?? []).filter(card => before.has(card.id) && before.get(card.id) !== column).map(card => card.id)
 
 const pad = value => String(value).padStart(2, '0')
 
@@ -154,6 +163,22 @@ export function selectedListNames(envelope) {
   const byId = new Map((envelope?.lists ?? []).map(list => [list.id, list.title]))
   const fromCards = new Map((envelope?.cards ?? []).map(card => [card.source?.calendarId, card.source?.calendarTitle]))
   return ids.map(id => byId.get(id) ?? fromCards.get(id) ?? 'Unavailable list')
+}
+
+const dotTokens = lists => new Map((lists ?? []).map(list => [list.id, listColorToken(list.color)]))
+
+/** The selected lists in source order, each `{ id, title, dot }`: the header's lists control. */
+export function selectedLists(envelope) {
+  const names = selectedListNames(envelope)
+  const tokens = dotTokens(envelope?.lists)
+  return (envelope?.setup?.selected_list_ids ?? []).map((id, index) => ({ id, title: names[index], dot: tokens.get(id) ?? LIST_NEUTRAL }))
+}
+
+/** Each card with `listDot`, the token for its list's color (theme/list-color.js). A card whose
+ *  list is not in `lists` gets the neutral one. */
+export function withListDots(cards, lists) {
+  const tokens = dotTokens(lists)
+  return cards.map(card => ({ ...card, listDot: tokens.get(card.source?.calendarId) ?? LIST_NEUTRAL }))
 }
 
 // ── Done column: the window itself comes from POST /view (ui/src/lib/views.js) ──

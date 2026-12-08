@@ -4,6 +4,7 @@ import { Button, Codicon, Tip } from '@hermes/plugin-sdk'
 
 import { openPrivacySettings, openRemindersApp } from '../api/client.js'
 import { stuckMessage } from '../lib/drafts.js'
+import { shortcutHint } from '../lib/keys.js'
 import { labelledAfterStop } from '../lib/moves.js'
 import { defineStyles } from '../styles.js'
 import css from './editor.css'
@@ -24,22 +25,24 @@ export function EditorHeaderActions({ editor, envelope }) {
           <Codicon name="tag" size="0.85rem" />
         </Button>
       </Tip>
-      <Button data-rk-new="" disabled={!canCreate} onClick={editor.openCreate} size="xs" variant="secondary">
-        <Codicon name="add" size="0.8rem" />
-        <span>New</span>
-      </Button>
+      <Tip label={`New reminder · ${shortcutHint('card.create')}`}>
+        <Button data-rk-new="" disabled={!canCreate} onClick={() => editor.openCreate()} size="xs" variant="secondary">
+          <Codicon name="add" size="0.8rem" />
+          <span>New</span>
+        </Button>
+      </Tip>
     </>
   )
 }
 
 const STEPS = {
   'To do': [
-    { to: 'In progress', label: 'Start', icon: 'play', keys: '⌥→' },
-    { to: 'Done', label: 'Mark done', icon: 'check' }
+    { to: 'In progress', label: 'Start', icon: 'play', keys: 'card.moveRight' },
+    { to: 'Done', label: 'Mark done', icon: 'check', keys: 'card.complete' }
   ],
   'In progress': [
-    { to: 'To do', label: 'Back to To do', icon: 'arrow-left', keys: '⌥←' },
-    { to: 'Done', label: 'Mark done', icon: 'check', keys: '⌥→' }
+    { to: 'To do', label: 'Back to To do', icon: 'arrow-left', keys: 'card.moveLeft' },
+    { to: 'Done', label: 'Mark done', icon: 'check', keys: 'card.complete' }
   ],
   Done: [{ to: 'To do', label: 'Reopen', icon: 'debug-restart', needs: 'reopen' }]
 }
@@ -84,7 +87,7 @@ export function EditorCardActions({ card, editor }) {
           </Button>
         )
         return step.keys ? (
-          <Tip key={step.to} label={`${step.label} · ${step.keys} on the card`}>
+          <Tip key={step.to} label={`${step.label} · ${shortcutHint(step.keys)} on the card`}>
             {button}
           </Tip>
         ) : (

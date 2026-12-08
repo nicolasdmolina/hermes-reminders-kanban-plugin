@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  acceptRefusedPill,
   currentRecovery,
   historyFor,
   nextCheckDue,
+  recoveryButtons,
   recoveryView,
   retryOutcome
 } from '../src/lib/recovery.js'
@@ -120,6 +122,22 @@ test('unknown effects are checked before any retry, whatever the cause', () => {
   }
 })
 
+test('a partial result asks for changes beside Stop until the run is cleared, then before Retry', () => {
+  const check = recoveryView(recovery('ordinary', { reconciliation: 'required', action: 'reconcile' }))
+  const cleared = recoveryView(recovery('ordinary'))
+  // Needs a check: the board's Stop, then Ask for changes; never Retry before the run is cleared.
+  assert.deepEqual(recoveryButtons(check, { ask: true }), ['ask'])
+  assert.deepEqual(recoveryButtons(check), [])
+  // Needs a retry: Ask for changes, then Retry, the main button.
+  assert.deepEqual(recoveryButtons(cleared, { ask: true }), ['ask', 'retry'])
+  assert.deepEqual(recoveryButtons(cleared), ['retry'])
+  // Other recoveries keep their one button; a usage wait (Stop only) gets none.
+  assert.deepEqual(recoveryButtons(recoveryView(recovery('balance')), { ask: true }), ['billing'])
+  assert.deepEqual(recoveryButtons(recoveryView(recovery('access')), { ask: true }), ['repair'])
+  assert.deepEqual(recoveryButtons(recoveryView(recovery('capacity')), { ask: true }), [])
+  assert.deepEqual(recoveryButtons(null, { ask: true }), [])
+})
+
 test('a stale row never covers a live, asked, delivered or finished task', () => {
   const r = row('a', recovery('ordinary'))
   assert.ok(currentRecovery(r))
@@ -171,4 +189,23 @@ test("a balance recovery names its own run (by the recovery's run id) for what i
   assert.deepEqual(historyFor(thread, rec).map(item => item.label), ['Waited for capacity', 'Balance ran out', 'Stopped before finishing'])
   assert.equal(historyFor(thread, recoveryView(recovery('capacity', { next_check_at: '2026-11-06T16:05:00+00:00' }))), thread)
   assert.equal(historyFor(thread, null), thread)
+})
+
+test('an occurrence Retry reads its own route’s answer', async () => {
+  const { occurrenceRetryOutcome } = await import('../src/lib/recovery.js')
+  assert.equal(occurrenceRetryOutcome({ status: 'ok', tasks: [] }).kind, 'started')
+  assert.equal(occurrenceRetryOutcome({ status: 'attention', reason: 'x' }).kind, 'refused')
+  assert.equal(occurrenceRetryOutcome(null).kind, 'problem')
+})
+
+test("a refused Accept's pill says what the card says, before and after the board rereads", () => {
+  // Round 04 evidence: the popup read "Result ready" beside the refusal and Retry until the next read.
+  const stale = 'Hermes answered a newer message after this. Retry to update the result.'
+  // Accept's own answer, before the board rereads the row.
+  assert.deepEqual(acceptRefusedPill({ reason: stale }), { label: 'New message since', tone: 'danger' })
+  assert.deepEqual(acceptRefusedPill({ reason: 'The chat for this task was removed. Retry to start a new one.' }), { label: 'Needs a retry', tone: 'danger' })
+  // The row's refusal, with its kind (one-off, repeating occurrence, browser page alike).
+  assert.deepEqual(acceptRefusedPill({ kind: 'stale', reason: stale, run_id: 3 }), { label: 'New message since', tone: 'danger' })
+  assert.deepEqual(acceptRefusedPill({ kind: 'unproven', reason: 'x', run_id: 3 }), { label: 'Needs a retry', tone: 'danger' })
+  assert.equal(acceptRefusedPill(null), null)
 })

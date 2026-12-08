@@ -1,0 +1,207 @@
+/* Snooze (ticket 164): the clock on a Needs you card, its menu, and the Snoozed group at the foot
+   of Needs you. */
+
+/* The clock sits in the card's top corner on the tile's raised fill with a hairline, so it reads as
+   its own control over the title. It shows while the card is hovered or focused and while its menu
+   is open. */
+.rk-snooze-clock {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.375rem;
+  background: var(--ui-bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--ui-stroke-tertiary);
+  color: var(--rk-text-secondary);
+  opacity: 0;
+}
+.rk-card-slot:hover .rk-snooze-clock,
+.rk-card-slot:focus-within .rk-snooze-clock,
+.rk-snooze-clock[data-open] {
+  opacity: 1;
+}
+.rk-snooze-clock:hover,
+.rk-snooze-clock[data-open] {
+  background: var(--ui-control-active-background);
+  color: var(--rk-text-primary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rk-snooze-clock {
+    transition: opacity 120ms ease-out;
+  }
+}
+/* A card with a clock ends its title's first line short of it, the only line the clock reaches, so
+   a long title wraps there instead of running under it. Always, so hovering never reflows the card. */
+.rk-card-slot:has(.rk-snooze-clock) .rk-card-title::before {
+  content: '';
+  float: right;
+  width: 1.375rem;
+  height: 1lh;
+}
+
+.rk-snooze-menu {
+  width: min(16rem, calc(100vw - 2rem));
+}
+.rk-snooze-menu-label {
+  padding: 0.375rem 0.5rem 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1rem;
+  color: var(--rk-text-tertiary);
+}
+.rk-snooze-item {
+  justify-content: space-between;
+  gap: 1rem;
+  cursor: pointer;
+}
+.rk-snooze-item[data-highlighted],
+.rk-snooze-item:focus-visible {
+  --rk-host-fill: var(--ui-control-active-background);
+  background: var(--rk-host-fill);
+}
+.rk-snooze-when {
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--rk-text-tertiary);
+}
+
+/* The group closes Needs you off with a dashed rule, like the empty lane's slot. */
+.rk-snoozed {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-top: 0.25rem;
+  border-top: 1px dashed var(--ui-stroke-secondary);
+  padding-top: 0.375rem;
+}
+.rk-snoozed-toggle {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 0.375rem;
+  border-radius: 0.375rem;
+  padding: 0.125rem 0.375rem 0.125rem 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+}
+.rk-snoozed-toggle:hover {
+  background: var(--ui-control-active-background);
+  color: var(--rk-text-primary);
+}
+.rk-snoozed-toggle:focus-visible {
+  outline: 1px solid var(--foreground);
+  outline-offset: -1px;
+}
+.rk-snoozed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A snoozed card is a quieter, one-line tile: its title opens it, the countdown says when it comes
+   back, and Wake brings it back now. */
+.rk-snoozed-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0.5rem;
+  background: var(--ui-bg-card);
+  padding: 0.25rem 0.25rem 0.25rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  color: var(--rk-text-tertiary);
+}
+.rk-snoozed-title {
+  all: unset;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 0.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78125rem;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+}
+.rk-snoozed-title:hover {
+  color: var(--rk-text-primary);
+}
+.rk-snoozed-title:focus-visible {
+  outline: 1px solid var(--foreground);
+  outline-offset: 1px;
+}
+.rk-snoozed-left {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  font-variant-numeric: tabular-nums;
+}
+.rk-snoozed-wake {
+  flex-shrink: 0;
+  color: var(--rk-text-secondary);
+}
+/* Under the spotlight a snoozed card outside the spotlit list recedes as its card would. */
+.rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {
+  outline: 1px solid var(--ui-stroke-tertiary);
+  outline-offset: -1px;
+  background: transparent;
+}
+.rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) .rk-snoozed-title {
+  color: var(--rk-text-tertiary);
+}
+
+/* Custom… (#165): the menu's last row becomes a date and time field with its own Snooze. */
+.rk-snooze-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.25rem 0.375rem 0.375rem;
+}
+.rk-snooze-custom-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.rk-snooze-error {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.71875rem;
+  line-height: 1rem;
+  color: var(--rk-danger-text);
+}
+
+/* The dialog's Snooze, beside Open in Hermes. */
+.rk-snooze-button {
+  color: var(--rk-text-secondary);
+}
+.rk-snooze-button:hover,
+.rk-snooze-button[data-open] {
+  color: var(--rk-text-primary);
+}
+
+/* Woke (#165): a card back from a snooze by itself, until its dialog is opened. The bell is a mark
+   (3:1); the word is body ink, so it reads on every theme. */
+.rk-woke {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+  font-weight: 600;
+  color: var(--rk-text-primary);
+}
+.rk-woke .codicon {
+  color: var(--rk-attention);
+}
+/* Under the spotlight it steps down with the rest of the card's meta. */
+.rk-card[data-dimmed]:not(:hover, :focus-visible) .rk-woke,
+.rk-row[data-dimmed]:not(:hover, :focus-visible) .rk-woke {
+  color: inherit;
+}

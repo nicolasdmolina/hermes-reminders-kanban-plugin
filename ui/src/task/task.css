@@ -34,6 +34,7 @@
   font-size: 1.1875rem;
   font-weight: 600;
   line-height: 1.3;
+  text-wrap: pretty;
   overflow-wrap: anywhere;
   color: var(--rk-text-primary);
 }
@@ -44,6 +45,21 @@
 }
 
 /* Status pill: bounded primary ink on its tone's fill, with a dot in the tone. */
+.rk-task-title[data-long] {
+  font-size: 1rem;
+  line-height: 1.35;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rk-pill {
+    animation: rk-pill-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes rk-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
 .rk-pill {
   display: inline-flex;
   align-items: center;
@@ -149,9 +165,20 @@
   min-height: min(var(--rk-finished-min), calc(100vh - 2 * var(--rk-tall-clear)));
   max-height: min(var(--rk-tall-height), var(--rk-tall-max));
 }
-/* Queued work has only its wait to show: the dialog fits it instead of holding the finished floor. */
-.rk-task-dialog-tall.rk-task-dialog-brief:not(:has(.rk-composer-wrap)) {
+/* Queued work has only its wait to show, and work that hasn't said anything yet only its activity
+   line: the dialog fits it instead of holding the finished floor, and grows when a message lands. */
+.rk-task-dialog-tall.rk-task-dialog-brief:not(:has(.rk-composer-wrap)),
+.rk-task-dialog-tall:not(:has(.rk-composer-wrap)):not(:has(.rk-msg)) {
   min-height: 0;
+}
+/* With a reply box, a short conversation sits on it, as in chat: the newest message right above
+   Accept and the box, not a screen away. A long one scrolls as before. */
+.rk-task-dialog-tall:has(.rk-composer-wrap) .rk-task-body > :first-child {
+  margin-top: auto;
+}
+/* The dialog takes focus so the keyboard starts inside it; that is not a selection to frame. */
+.rk-task-dialog:focus-visible {
+  outline: none;
 }
 .rk-task-dialog-body {
   min-height: 0;
@@ -229,6 +256,18 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+.rk-inline-link {
+  color: var(--rk-agent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.rk-inline-link:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .rk-props {
   display: grid;

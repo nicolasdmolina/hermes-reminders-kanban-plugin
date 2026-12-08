@@ -11,7 +11,8 @@ FIXED_FILES = (
     "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/codicons.txt",
     ".gitignore", "pyproject.toml", "uv.lock",
     "plugin.yaml", "__init__.py", "dashboard/plugin_api.py", "dashboard/manifest.json",
-    "ui/package.json", "ui/package-lock.json", "ui/build.mjs",
+    "tests/fixtures/chat-rows-04.json", "ui/test/fixtures/model-availability.json", "scripts/test-lists/run.py",
+    "docs/media/marketplace-banner.png", "ui/package.json", "ui/package-lock.json", "ui/build.mjs",
     "scripts/package-plugin", "scripts/prepare-public-release",
     "docs/installation.md", "docs/development.md", "docs/media/demo.mp4", ".github/workflows/ci.yml",
 )
@@ -19,7 +20,7 @@ SOURCE_TREES = (
     ("reminders_kanban", {".py"}),
     ("native/reminders-helper", {".swift", ".plist", ".sh"}),
     ("ui/src", {".js", ".jsx", ".css"}),
-    ("ui/test", {".js"}),
+    ("ui/test", {".js", ".jsx"}),
     ("tests", {".py"}),
 )
 EXCLUDED_TESTS = {"fake_llm.py"}  # only the opt-in live proof uses it

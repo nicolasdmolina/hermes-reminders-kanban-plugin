@@ -9,13 +9,15 @@ import { atom, host, useValue } from '@hermes/plugin-sdk'
 
 import { currentScope, isRouted, request, useScope } from '../api/client.js'
 import { consumeFeed, notificationFor } from '../lib/attention.js'
+import { classifyLinkError } from '../lib/task-link.js'
 import { toastKeeper } from '../lib/toasts.js'
 
 const POLL_MS = 15_000
 const STORE_KEY = scope => `attention:${scope.join(':')}`
 
-/** { scope, feed } of the newest read. */
-const $attention = atom({ scope: null, feed: null })
+/** { scope, feed, at, failedAt, problem } of the newest reads. at: when the newest answered read
+ *  was sent (ms); failedAt: when a newer one that failed was sent, problem: its link problem kind. */
+const $attention = atom({ scope: null, feed: null, at: 0, failedAt: 0, problem: null })
 
 /** The newest attention read for the routed scope, or null. Unfiltered by any board view. */
 export function useAttentionFeed() {
@@ -24,8 +26,31 @@ export function useAttentionFeed() {
   return readFor && readFor[0] === scope[0] && readFor[1] === scope[1] ? feed : null
 }
 
+/** When the newest attention read for the routed scope was sent (ms), or 0. */
+export function useAttentionReadAt() {
+  const scope = useScope()
+  const { scope: readFor, at } = useValue($attention)
+  return readFor && readFor[0] === scope[0] && readFor[1] === scope[1] ? at : 0
+}
+
+/** The newest read for the routed scope, if it failed: { at, problem } (at: when it was sent), or null. */
+export function useAttentionFailure() {
+  const scope = useScope()
+  const { scope: readFor, failedAt, problem } = useValue($attention)
+  return readFor && readFor[0] === scope[0] && readFor[1] === scope[1] && failedAt ? { at: failedAt, problem } : null
+}
+
 /** Asks the subscription to read now (after a reply, or when the board refreshes). */
 export const refreshAttention = () => window.dispatchEvent(new CustomEvent('rk:attention-refresh'))
+
+// The runs Run again started on this Desktop, from its own answer: stopped task id → { taskId,
+// occurrenceId }, per connection and profile. An open request for the stopped run lands on the new
+// one before any feed read lists it (lib/attention.js latestRun).
+const ranAgain = new Map()
+export function noteRanAgain(scope, stoppedTaskId, run) {
+  if (stoppedTaskId && run?.taskId && run.taskId !== stoppedTaskId) ranAgain.set(`${scope.join(':')}|${stoppedTaskId}`, run)
+}
+export const ranAgainIn = scope => taskId => ranAgain.get(`${scope.join(':')}|${taskId}`) ?? null
 
 // What open task dialogs show, by who opened them ({ taskId } or { card, dest }; lib/attention.js
 // showsTask), so that task's own notification doesn't also pop a toast.
@@ -98,13 +123,22 @@ export function startAttention(ctx, route) {
       const stored = ctx.storage.get(key, null)
       const after = Number.isInteger(stored?.cursor) ? stored.cursor : 0
       let feed
+      // A read sent before an open request can predate a Run again made before the click.
+      const sent = Date.now()
       try {
         feed = await request(scope, `/attention?after=${after}`)
-      } catch {
-        return // Offline, signed out, superseded or plugin off: the next tick tries again.
+      } catch (error) {
+        // Offline, signed out or plugin off: the next tick tries again. A dialog waiting on this
+        // read says so meanwhile (useTaskOpener); a superseded read is no failure.
+        const problem = classifyLinkError(error)
+        if (problem === 'superseded' || stopped || !isRouted(scope)) return
+        const last = $attention.get()
+        const same = last.scope && last.scope[0] === scope[0] && last.scope[1] === scope[1]
+        $attention.set(same ? { ...last, failedAt: sent, problem } : { scope, feed: null, at: 0, failedAt: sent, problem })
+        return
       }
       if (stopped || !isRouted(scope)) return
-      $attention.set({ scope, feed })
+      $attention.set({ scope, feed, at: sent, failedAt: 0, problem: null })
       const { state, notify } = consumeFeed(stored, feed)
       if (state !== stored) ctx.storage.set(key, state)
       if (notify.length) {

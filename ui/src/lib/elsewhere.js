@@ -92,8 +92,8 @@ export function elsewhereDialog(card, { pickup, unavailable = false, unsure = fa
  */
 export function theirTaskLink(card) {
   if (!card?.source?.completed || card.claim !== 'foreign') return null
-  const url = claims(card.source.notes).map(claim => webUrl(claim.url)).find(Boolean)
-  return url ? { label: 'Open task', url } : null
+  const claim = claims(card.source.notes).find(entry => webUrl(entry.url))
+  return claim ? { label: 'Open task', url: webUrl(claim.url), mac: claim.mac } : null
 }
 
 /**

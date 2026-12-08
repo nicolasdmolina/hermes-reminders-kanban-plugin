@@ -31,6 +31,28 @@
   line-height: 1.25rem;
   color: var(--foreground);
 }
+/* The title search sizes to its text (the host field does), up to a point. The host fades an
+   empty search to 30% until it is used, which left "Find reminders" at 1.24:1 (#231): it stays at
+   full strength, its hint in the host's muted ink made readable, like every field hint
+   (theme/controls.css). */
+.rk-search {
+  max-width: 14rem;
+  opacity: 1;
+}
+.rk-search input {
+  --rk-host-ink: var(--dt-muted-foreground);
+}
+.rk-search input::placeholder {
+  color: var(--rk-readable);
+}
+/* The host paints unselected segments with a translucent ladder step that falls to about 2:1 in
+   some themes (as in the View panel): the bounded plugin ladder keeps them readable. */
+.rk-layout-switch > button[aria-pressed='false'] {
+  color: var(--rk-text-secondary);
+}
+.rk-layout-switch > button[aria-pressed='false']:hover {
+  color: var(--rk-text-primary);
+}
 .rk-header-actions {
   display: flex;
   align-items: center;
@@ -71,6 +93,7 @@
 .rk-notice > .rk-notice-text {
   flex: 1;
   min-width: 0;
+  text-wrap: pretty;
 }
 .rk-notice-actions {
   display: flex;

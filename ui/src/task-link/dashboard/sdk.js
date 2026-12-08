@@ -27,6 +27,8 @@ const ICONS = {
   close: 'm8 8.7 3.9 3.9.7-.7L8.7 8l3.9-3.9-.7-.7L8 7.3 4.1 3.4l-.7.7L7.3 8l-3.9 3.9.7.7L8 8.7Z',
   loading: 'M8 2a6 6 0 1 0 6 6h-1A5 5 0 1 1 8 3V2Z',
   check: 'M6.3 11.9 2.6 8.2l.7-.7 3 3 6.4-6.4.7.7-7.1 7.1Z',
+  // A quick reply's Retry: a circular arrow.
+  'debug-restart': 'M8 2.5a5.5 5.5 0 1 0 5.5 5.5h-1A4.5 4.5 0 1 1 8 3.5h2.3L9 4.8l.7.7L12.2 3 9.7.5 9 1.2l1.3 1.3H8Z',
   // The names the panel asks for, in simple 16px shapes: a clock, a ring, a slashed ring, a stop
   // square, pause bars, a calendar, a lock and a magnifier.
   clock: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm0 1a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Zm-.5 2h1v3.3l2.2 2.2-.7.7-2.5-2.5V4.5Z',

@@ -101,7 +101,39 @@ def test_ambiguous_name_and_missing_pinned_identity_never_choose_replacement(loc
     setup._save_pin(FINGERPRINT, generated=False)
     identities(monkeypatch, f'1) {"B" * 40} "{setup.IDENTITY_NAME}"\n')
     assert setup.signing_identity() is None
-    assert setup.prepare("prepare")["status"] == "signing_required"
+    assert setup.prepare("prepare") == {"status": "setup_failed", "message": setup.KEYCHAIN_REPAIR}
+
+
+def test_unpinned_untrusted_leftover_is_removed_then_replaced(local, monkeypatch):
+    keychain = local / "login.keychain-db"
+    monkeypatch.setattr(setup, "_login_keychain", lambda: keychain)
+    identities_left = iter([None, FINGERPRINT])
+    monkeypatch.setattr(setup, "signing_identity",
+                        lambda valid=True: next(identities_left) if valid else "B" * 40)
+    calls = []
+    monkeypatch.setattr(setup, "_run",
+                        lambda args, **kw: calls.append(args) or
+                        subprocess.CompletedProcess(args, 0, ""))
+    monkeypatch.setattr(setup, "_create_identity", lambda: FINGERPRINT)
+    trusted = []
+    monkeypatch.setattr(setup, "_trust_generated", trusted.append)
+    monkeypatch.setattr(helper, "helper_app", lambda: None)
+    assert setup.prepare("prepare") == {"status": "ready"}
+    assert calls == [["/usr/bin/security", "delete-identity", "-Z", "B" * 40, str(keychain)]]
+    assert trusted == [FINGERPRINT]
+
+
+def test_leftover_removal_failure_and_custom_identity_keep_repair(local, monkeypatch):
+    keychain = local / "login.keychain-db"
+    monkeypatch.setattr(setup, "_login_keychain", lambda: keychain)
+    monkeypatch.setattr(setup, "signing_identity", lambda valid=True: None if valid else "B" * 40)
+    monkeypatch.setattr(setup, "_create_identity", lambda: pytest.fail("replaced"))
+    monkeypatch.setattr(setup, "_run",
+                        lambda args, **kw: subprocess.CompletedProcess(args, 44, ""))
+    assert setup.prepare("prepare") == {"status": "setup_failed", "message": setup.KEYCHAIN_REPAIR}
+    monkeypatch.setenv("RK_SIGNING_IDENTITY", "Someone Else")
+    monkeypatch.setattr(setup, "_run", lambda *a, **kw: pytest.fail("deleted"))
+    assert setup.prepare("prepare") == {"status": "setup_failed", "message": setup.KEYCHAIN_REPAIR}
 
 
 @pytest.mark.parametrize("fail_import", [False, True])

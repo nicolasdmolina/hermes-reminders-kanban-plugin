@@ -14,47 +14,46 @@ import {
   liveActivity,
   NO_TASK,
   formatElapsed,
+  hostBehind,
   nextSubmission,
   occurrenceHolds,
   pendingReply,
+  resultTexts,
   settledSubmission,
-  threadArrival,
+  arrivalLine,
   resolverPath,
   scrollKey,
   scrollPlan,
   FOLLOW_PX,
   sentReply,
+  stateInfo,
   submissionOutcome,
   taskView,
   threadOf
 } from '../lib/task-link.js'
 import { earlierLabel, pickerLabels, pickerTexts } from '../lib/occurrences.js'
-import { useTaskLink } from './useTaskLink.js'
+import { CONTROLS_WAIT_MS, useTaskLink } from './useTaskLink.js'
+import { useTaskChat } from './useTaskChat.js'
+import { ChatRows, ROUND } from './ChatPreview.jsx'
+import { ResultFiles } from './ResultFiles.jsx'
+import { FULL, stamp } from './stamp.js'
+import { chatThread, foldRows, latestTurnId, withBoard } from '../lib/turn-fold.js'
+import { partialResultId } from '../lib/partial-result.js'
 import { useAcceptance } from './useAcceptance.js'
 import { useOccurrenceLabels } from '../recurring/labels.js'
-import { TaskViewContext } from '../recurring/taskView.js'
+import { AskForChangesContext, TaskViewContext } from '../recurring/taskView.js'
 import { agentState } from '../lib/placement.js'
 import { browserQueuedLabel, conversationHold } from '../lib/reconciliation.js'
-import { historyFor } from '../lib/recovery.js'
+import { acceptRefusedPill, historyFor } from '../lib/recovery.js'
 import { RecoveryActions, RecoveryPill, useTaskRecovery } from '../recovery/Recovery.jsx'
 import { defineStyles } from '../styles.js'
 import { DialogHead, StatusPill } from '../task/shell.jsx'
+import { offeredChoices, quickPicker } from '../lib/quick-replies.js'
+import { QuickReplies } from './QuickReplies.jsx'
 import css from './task-link.css'
 
 defineStyles(css)
 
-const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
-const DAY_CLOCK = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-const FULL = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
-const stamp = seconds => {
-  if (!seconds) return null
-  const date = new Date(seconds * 1000)
-  const yesterday = new Date()
-  yesterday.setDate(yesterday.getDate() - 1)
-  if (date.toDateString() === new Date().toDateString()) return CLOCK.format(date)
-  if (date.toDateString() === yesterday.toDateString()) return `Yesterday, ${CLOCK.format(date)}`
-  return DAY_CLOCK.format(date)
-}
 
 const store = {
   read(key) {
@@ -184,7 +183,10 @@ function pillFor(load) {
  * dest: { owner, link, profile, occurrence, url } from parseTaskLink.
  * api: { get(path), post(path, body) } resolving JSON, rejecting like ctx.rest ("<status>: <body>").
  * title: the host's heading element. meta: meta pills or null. details: the reminder's notes and
- * properties, shown in a disclosure, or null. onOpen(occurrence|null): opens the task's stable link at the occurrence shown (Desktop only).
+ * properties, shown in a disclosure, or null. onOpen({ shown, chatOccurrence, taskId }): Open in Hermes
+ * (Desktop only): opens the task's chat in the app, or its web page for a task with no chat; resolves
+ * to a notice to show when it can't (lib/open-chat.js). Shown when the task has a web page, or a chat
+ * and canOpenChat (the Desktop has host.openSession).
  * onSignIn: sends the user to sign in, keeping this destination. onClose: shows a close button.
  * footer: extra actions shown in the footer while there is no composer (Desktop board actions).
  * queuedLabel: the board's wait reason for queued work ("Waiting for a free slot"), when it knows one.
@@ -198,8 +200,11 @@ function pillFor(load) {
  * repeating: false for a one-off reminder, whose picker entries are runs, not occurrences.
  * recovery: { row, refresh?, onRepair?, onBilling? } — the task's delegation row, for ticket 17's recovery
  * states: they take the pill, the live line and a footer action (ui/src/recovery/).
+ * hostState: the task's state as the host last read it (the board card's, the browser page row's).
+ * When this read sees the run fail first, the pill keeps that until the host's read has the failure
+ * with its actions (recovery.refresh, or the board's reread, asks for that read at once).
  */
-export function TaskConversation({ api, autoFocus, dest, details, earlier = false, footer, hold = null, knownLabels = null, occurrenceRows = null, meta, onClose, onOccurrence, onOpen, onSignIn, onTitle, paused = null, pill, previous = null, queuedLabel, recovery = null, repeating = true, title, upcoming = null }) {
+export function TaskConversation({ api, autoFocus, canOpenChat = false, dest, details, earlier = false, footer, headActions = null, hold = null, hostState = null, knownLabels = null, occurrenceRows = null, meta, onClose, onOccurrence, onOpen, onSignIn, onTitle, openFile = null, paused = null, pill, previous = null, queuedLabel, recovery = null, repeating = true, title, upcoming = null }) {
   const { load, attention, refresh, setOccurrence } = useTaskLink(dest, api, onTitle, recovery?.row)
   const view = load.view
   const acceptance = useAcceptance(api, refresh)
@@ -221,8 +226,21 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
   // waiting its turn never reads "Paused" there.
   const queuedText = queuedLabel ?? (!footer && !onClose ? (browserQueuedLabel(view, { recoveryRow: recovery?.row ?? null, occurrenceRows }) ?? undefined) : undefined)
   const boardQueued = !rec && Boolean(queuedText) && (view?.state === 'ready' || view?.state === 'paused')
+  // Hermes ended the run, but the host's read hasn't seen it: "Stopped before finishing" would show
+  // without its Retry and Ask for changes (#230). The pill keeps the host's word and the host reads
+  // again now, once per run, so the label and its actions arrive together from the host's one read.
+  const behind = !rec && !pill ? hostBehind(view, hostState) : null
+  const askedHost = useRef(null)
+  useEffect(() => {
+    if (!behind) return
+    const asked = `${view.taskId}:${view.attempts.length}`
+    if (askedHost.current === asked) return
+    askedHost.current = asked
+    if (recovery?.refresh) void recovery.refresh()
+    else window.dispatchEvent(new CustomEvent('rk:attention-event', { detail: { taskIds: [view.taskId] } }))
+  }, [behind, view?.taskId, view?.attempts.length]) // eslint-disable-line react-hooks/exhaustive-deps
   // The live line; a stopped task whose Run again was refused says why there instead.
-  const live = view ? liveActivity(view, { queued: boardQueued, queuedLabel: queuedText, pausedLabel: paused }) : null
+  const live = view ? liveActivity(view, { queued: boardQueued, queuedLabel: queuedText, pausedLabel: paused, boardFooter: Boolean(footer || onClose) }) : null
   // A task held on its reminder or waiting for Reminders says so, never "Working" or "Paused"
   // (ticket 25), on the current occurrence only, never under an earlier one's history. Desktop
   // passes it from the card; the browser page derives it from its one-off row or, for a repeating
@@ -233,18 +251,112 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
   const liveLine = held ?? (rec ? rec.notice : paused && view?.state === 'stopped' ? { kind: 'notice', label: paused, since: null } : live)
   // Replies appear immediately until the task's own copy arrives on the next read.
   const [sent, setSent] = useState(null)
-  const thread = view ? historyFor(threadOf(view), rec) : []
+  // The task's Hermes chat (ticket 04), folded like T3 Code's turns. A task with no chat (from
+  // before chats) keeps the thread built from its attempts and comments.
+  const chatVersion = view ? `${view.taskId}:${view.state}:${view.attempts.length}:${view.comments.length}:${view.resultRun ?? ''}` : null
+  // The chat of the occurrence on screen (a repeating reminder's earlier one, or the current one).
+  const chatOccurrence = view ? (view.selectedOccurrence === view.currentOccurrence ? null : view.selectedOccurrence) : (dest.occurrence ?? null)
+  const chatRead = useTaskChat(
+    dest,
+    api,
+    chatOccurrence,
+    chatVersion,
+    view?.state === 'active',
+    view?.taskId ?? null
+  )
+  const readChat = view && chatRead.chat?.taskId === view.taskId ? chatRead.chat : null
+  // Once the task's own record stood in for a chat that missed its second (below), it keeps the
+  // thread for that conversation: a chat that lands later never swaps what the reader has. The chat
+  // takes the thread back only when it answers within a second of the task changing (a new
+  // message or state), while the thread changes anyway.
+  const [standIn, setStandIn] = useState(null)
+  const onRecord = Boolean(view) && standIn === chatRead.key
+  const changedAt = useRef(0)
+  useEffect(() => {
+    changedAt.current = Date.now()
+  }, [chatVersion])
+  const caughtUp = Boolean(readChat) && chatRead.version === chatVersion
+  useEffect(() => {
+    if (onRecord && caughtUp && Date.now() - changedAt.current <= CONTROLS_WAIT_MS) setStandIn(null)
+  }, [onRecord, caughtUp])
+  const chat = onRecord ? null : readChat
+  // Accept takes the result on screen (view.resultRun): with the chat shown, that is the chat's,
+  // so Accept waits until the chat was read after the task read that named the result.
+  const chatBehind = Boolean(chat) && chatRead.version !== chatVersion
+  const [unfolded, setUnfolded] = useState(() => new Set())
+  // Expansion lives in memory only and clears when a new turn starts (or another task shows).
+  const newestTurn = chat ? latestTurnId(chat.entries) : null
+  useEffect(() => setUnfolded(new Set()), [newestTurn, chatRead.key])
+  // A stop reads as yours only once the board verified it (ADR 004), never from the chat's own
+  // interruption marker; while it is still clearing, the chat reads as working, like the board.
+  const stops = { verified: new Set((view?.attempts ?? []).filter(attempt => attempt.stopProgress === 'verified' && attempt.request).map(attempt => attempt.request)), latest: view?.attempts?.[0]?.stopProgress ?? null }
+  // The board's own lines that are not in Hermes' chat (an Accept, a stop's cancelled messages),
+  // and the results it took, so the chat reads with the thread's labels.
+  // A run that ended before finishing labels its last words Partial result (lib/partial-result.js).
+  const partial = chat ? partialResultId(view.attempts, chat.entries, { running: chat.running }) : null
+  // It is marked first, so it never also claims a result's label (withBoard).
+  const chatRows = chat ? withBoard(foldRows(chat.entries, { running: chat.running, expanded: unfolded, stops }).map(row => (row.id === partial ? { ...row, partial: true } : row)), threadOf(view).filter(item => item.board).map(item => ({ ...item, accepted: item.board === 'accepted' })), resultTexts(view)) : null
+  const toggleFold = useCallback(id => setUnfolded(current => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  }), [])
+  // The board's result is up for review (Accept offered, not refused): only then is a finish
+  // handback a result, for the screen reader too.
+  const resultReady = mode === 'review' && !(recovery?.row?.accept_refused ?? attention.occurrence?.refused) && !(receipt?.phase === 'failed' && receipt.refused)
+  const thread = !view ? [] : chat ? chatThread(chat.entries, { resultReady }) : historyFor(threadOf(view), rec)
   const pending = pendingReply(sent, thread)
   const body = useRef(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   // Like a chat (the council's spec, scrollPlan): scrolls the view only, focus stays where it is.
-  const rows = thread.length + (pending ? 1 : 0) + (receipt ? 1 : 0)
+  // An opened fold adds no rows here, so expanding never reads as new messages.
+  const rows = (chatRows ? chatRows.filter(row => !row.folded).length : thread.length) + (pending ? 1 : 0) + (receipt ? 1 : 0)
+  // The chat shows its own "Working for" row while Hermes runs its turn, and once the chat has
+  // settled past the board's run the board's "Working" line is stale (its next read moves it on).
+  const chatSettled = Boolean(chat) && !chat.running && (chat.entries.at(-1)?.at ?? 0) >= (liveLine?.since ?? Infinity)
+  // While a stop clears, the chat's newest turn shows that Working row itself.
+  const shownLive = liveLine?.kind === 'working' && (chat?.running || chatSettled || (stops.latest === 'stopping' && chat?.entries?.length)) ? null : liveLine
+  // When Hermes finishes a turn, reread the task now instead of at its next poll.
+  const wasRunning = useRef(false)
+  useEffect(() => {
+    if (wasRunning.current && readChat && !readChat.running) void refresh({ quiet: true })
+    wasRunning.current = Boolean(readChat?.running)
+  }, [readChat?.running]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A read that failed before any answer waits out the same second (#230): a good read within it
+  // shows the chat, and after it the record stands in, so a later good read never swaps the thread.
+  const waitingForChat = Boolean(view) && !onRecord && (chatRead.phase === 'loading' || chatRead.phase === 'failed' || (Boolean(chatRead.chat) && !readChat))
+  // The thread and its reply controls wait for the chat together, so a question's choices show with
+  // its words, but never longer than a second: then the task's own thread stands in (standIn), and a
+  // slow chat read never keeps Reply or Accept away.
+  useEffect(() => {
+    if (!waitingForChat) return undefined
+    const timer = setTimeout(() => setStandIn(chatRead.key), CONTROLS_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [waitingForChat, chatRead.key])
+  const threadShown = !waitingForChat
   // Accept is your action like a send: its saving line, and a failure's reason, come into view.
   const scroll = useThreadScroll(body, scrollKey(dest, view?.selectedOccurrence ?? null), view ? rows : 0, receipt ? `receipt:${receipt.phase}` : sent, !mode)
 
   // Right under the thread it answers (before any next-occurrence line), where the view is pinned:
   // a failed Accept explains itself in full, in sight.
-  const receiptLine =
+  // Accept refused for good: the reason stays under the result (from the task's row after a
+  // reopen), and Retry takes Accept's place.
+  // A repeating reminder's occurrence has no delegation row: its own /occurrences row carries the
+  // refusal, and Retry goes to that occurrence (recurring-contract.md retry).
+  const occurrenceRefused = attention.occurrence?.refused ?? null
+  const refusedRow = view?.state === 'result' ? (recovery?.row?.accept_refused ?? occurrenceRefused) : null
+  const refusal = receipt?.phase === 'failed' && receipt.refused ? receipt.message : (refusedRow?.reason ?? null)
+  // The pill says what the card says the moment Accept is refused, not "Result ready" until the board rereads.
+  const refusedPill = acceptRefusedPill(refusedRow ?? (view?.state === 'result' && receipt?.phase === 'failed' && receipt.refused ? { reason: receipt.message } : null))
+  const retryRec = refusal && refusedRow
+    ? { action: 'retry', control: 'retry', runId: refusedRow.run_id, row: recovery?.row ?? null, occurrenceKey: recovery?.row ? null : attention.occurrence?.key ?? null, occupied: false }
+    : null
+  const receiptLine = !receipt && refusal ? (
+    <div className="rk-tl-notice" role="status">
+      <span>{refusal}</span>
+    </div>
+  ) : (
     receipt &&
     (receipt.phase === 'failed' ? (
       <div className="rk-tl-notice" role="alert">
@@ -255,6 +367,7 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
         <ActivityLine glyph={receipt.phase === 'confirmed' ? 'check' : undefined} label={receipt.message} />
       </div>
     ))
+  )
 
   const choose = id => {
     const next = id === view?.currentOccurrence ? null : id
@@ -264,10 +377,48 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
     onOccurrence?.(next)
   }
 
-  const end = onOpen ? (
-    <Button onClick={() => onOpen(view?.selectedOccurrence ?? null)} size="xs" variant="ghost">
+  // Open in Hermes: while the open is in flight the button waits; a failure says why in the popup.
+  const [opening, setOpening] = useState(false)
+  const [openNotice, setOpenNotice] = useState(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => void (mounted.current = false)
+  }, [])
+  // The task and occurrence on screen: a notice belongs to the one it was asked for.
+  const openFor = `${view?.taskId ?? ''}:${chatOccurrence ?? ''}`
+  const shownFor = useRef(openFor)
+  shownFor.current = openFor
+  useEffect(() => setOpenNotice(null), [openFor])
+  const openChat = async () => {
+    const asked = openFor
+    setOpening(true)
+    setOpenNotice(null)
+    let notice = null
+    try {
+      notice = await onOpen({ shown: view?.selectedOccurrence ?? null, chatOccurrence, taskId: view?.taskId ?? null })
+    } finally {
+      if (mounted.current) {
+        setOpening(false)
+        if (shownFor.current === asked) setOpenNotice(notice ?? null)
+      }
+    }
+  }
+  // A partial result: what to change is typed in the task's Hermes chat (ADR 004).
+  const ask = partial && onOpen && canOpenChat && chat.session ? () => void openChat() : null
+  // A deleted chat keeps the button, so the click can say why it can't open. A chat opens only on
+  // a Desktop that can open one (canOpenChat); otherwise only a web page does.
+  const chatMissing = Boolean(view) && chatRead.missing && chatRead.chat === null
+  const openButton = onOpen && (dest.url || (canOpenChat && (readChat?.session || chatMissing))) ? (
+    <Button className="rk-tl-open" disabled={opening} onClick={() => void openChat()} size="xs" variant="ghost">
       Open in Hermes
     </Button>
+  ) : null
+  const end = headActions || openButton ? (
+    <>
+      {headActions}
+      {openButton}
+    </>
   ) : null
 
   return (
@@ -299,7 +450,7 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
         }
         onClose={onClose}
         // Confirmed holds the pill only until the reread: after it the task's own state (Done, or the next occurrence's) shows.
-        pill={(receipt?.phase === 'saving' || (receipt?.phase === 'confirmed' && mode)) ? <StatusPill label="Accepted" tone="done" /> : rec ? <RecoveryPill rec={rec} /> : (pill ?? (browserHold ? <StatusPill label={held.pill} tone={held.kind === 'held' ? 'attention' : 'muted'} /> : boardQueued ? <StatusPill label={queuedText} tone="agent" /> : pillFor(load)))}
+        pill={(receipt?.phase === 'saving' || (receipt?.phase === 'confirmed' && mode)) ? <StatusPill label="Accepted" tone="done" /> : refusedPill ? <StatusPill {...refusedPill} /> : rec ? <RecoveryPill rec={rec} /> : (pill ?? (browserHold ? <StatusPill label={held.pill} tone={held.kind === 'held' ? 'attention' : 'muted'} /> : boardQueued ? <StatusPill label={queuedText} tone="agent" /> : behind ? <StatusPill {...stateInfo(behind)} /> : pillFor(load)))}
         title={title}
       />
       <div className="rk-task-body rk-tl-body" data-selectable-text="true" ref={body}>
@@ -344,20 +495,27 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
             <>
               <section aria-label={earlierLabel(labels[view.selectedOccurrence]?.date ?? (typeof earlier === 'string' ? earlier : null), repeating)} className="rk-tl-history">
                 <ActivityLine glyph="calendar" label={earlierLabel(labels[view.selectedOccurrence]?.date ?? (typeof earlier === 'string' ? earlier : null), repeating)} />
-                <Thread items={thread} live={liveLine} pending={pending} />
+                {threadShown && <Thread chat={chatRows} items={thread} live={shownLive} onToggle={toggleFold} pending={pending} skew={chat?.skew} />}
                 {receiptLine}
               </section>
               {upcoming && <ActivityLine glyph="circle-large-outline" label={upcoming} />}
             </>
           ) : (
             <>
-              <Thread items={thread} live={liveLine} pending={pending} />
-              <Arrival items={thread} scope={view ? scrollKey(dest, view.selectedOccurrence ?? null) : null} />
+              {threadShown && <Thread chat={chatRows} items={thread} live={shownLive} onToggle={toggleFold} pending={pending} skew={chat?.skew} />}
+              <Arrival items={thread} ready={resultReady} scope={view ? scrollKey(dest, view.selectedOccurrence ?? null) : null} />
               {receiptLine}
               {upcoming && <ActivityLine glyph="circle-large-outline" label={upcoming} />}
             </>
           ))}
       </div>
+      {openNotice && (
+        <div className="rk-task-foot">
+          <div className="rk-tl-notice" role="alert">
+            <span>{openNotice}</span>
+          </div>
+        </div>
+      )}
       {scroll.behind && !mode && (
         <div className="rk-task-foot rk-tl-jump-foot">
           <JumpToLatest onJump={scroll.jump} />
@@ -381,7 +539,9 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
       )}
       {!mode && (footer || recovery) && (
         <div className="rk-task-foot rk-tl-board-foot">
-          <TaskViewContext.Provider value={view}>{footer}</TaskViewContext.Provider>
+          <TaskViewContext.Provider value={view}>
+            <AskForChangesContext.Provider value={ask}>{footer}</AskForChangesContext.Provider>
+          </TaskViewContext.Provider>
           {recovery && !mode && (
             <RecoveryActions
               api={api}
@@ -389,6 +549,7 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
                 void refresh({ quiet: true })
                 void recovery.refresh?.()
               }}
+              onAsk={ask ?? undefined}
               onBilling={recovery.onBilling}
               onRepair={recovery.onRepair}
               rec={rec}
@@ -397,7 +558,7 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
           )}
         </div>
       )}
-      {mode && (
+      {mode && threadShown && (
         <div className="rk-task-foot">
           {scroll.behind && <JumpToLatest onJump={scroll.jump} />}
           <Composer
@@ -408,11 +569,18 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
             key={`${view.selectedOccurrence}:${mode}`}
             mode={mode}
             onRefresh={refresh}
+            openFile={openFile}
             accepting={(receipt?.phase === 'saving' || receipt?.phase === 'confirmed')}
+            refused={Boolean(refusal)}
+            catchingUp={chatBehind}
+            retry={retryRec}
+            // Retry moves on from the refused Accept: its notice and pill go with it.
+            onRetried={() => acceptance.clear(view.taskId)}
             onAccept={() => acceptance.accept(view.taskId, {
               task: recovery?.row,
               occurrence: attention.occurrence,
-              occurrenceTaskId: attention.entry?.task_id
+              occurrenceTaskId: attention.entry?.task_id,
+              shown: view.resultRun
             })}
             onSent={(what, text) => {
               // Asking for changes moves on from a failed Accept: its notice goes with it.
@@ -436,11 +604,12 @@ export function TaskConversation({ api, autoFocus, dest, details, earlier = fals
 // reads like core's finished turn ("Thought for 12s"), with no glyph. The run going now is one live
 // line: core's breathing GlyphSpinner, a shimmering "Working" and its elapsed time in the meta ink. Every body goes through the host's
 // MessageTextContent, so markdown, links and media match chat. Times show on hover or focus.
-function Thread({ items, live, pending }) {
-  if (!items.length && !live && !pending) return <ActivityLine label="Nothing here yet" />
+function Thread({ chat = null, items, live, onToggle, pending, skew }) {
+  if (!(chat ? chat.length : items.length) && !live && !pending) return <ActivityLine label="Nothing here yet" />
   return (
     <ol className="rk-thread">
-      {items.map((item, index) =>
+      {chat && <ChatRows board={row => <ActivityLine at={row.at} glyph={row.glyph} label={row.label} meta={row.meta} />} onToggle={onToggle} rows={chat} skew={skew} />}
+      {!chat && items.map((item, index) =>
         item.type === 'activity' ? (
           <li key={index}>
             <ActivityLine at={item.at} glyph={item.glyph} label={item.label} meta={item.meta} />
@@ -528,16 +697,16 @@ function ActivityLine({ at, glyph, label, live = false, meta }) {
 
 /** Says, to a screen reader only, that Hermes added to the thread while it was open. Nothing on
  *  first load or when the task or occurrence on screen changes (scope). */
-function Arrival({ items, scope }) {
-  const seen = useRef({ scope: null, count: 0 })
+function Arrival({ items, ready, scope }) {
+  const seen = useRef({ scope: null, count: 0, ready: false })
   const [said, setSaid] = useState('')
   useEffect(() => {
     const was = seen.current
-    seen.current = { scope, count: items.length }
-    if (scope == null || was.scope !== scope) return setSaid('')
+    seen.current = { scope, count: items.length, ready }
     // Cleared when the thread grows with your own words, so the same line is heard again next time.
-    if (items.length > was.count) setSaid(threadArrival(was.count, items) ?? '')
-  }, [scope, items.length])
+    const line = arrivalLine(was, { scope, count: items.length, items, ready })
+    if (line != null) setSaid(line)
+  }, [scope, items.length, ready])
   return (
     <span className="rk-sr" role="status">
       {said}
@@ -595,8 +764,6 @@ function JumpToLatest({ onJump }) {
   )
 }
 
-// When a task delivered more than once, each result says which one Accept takes.
-const ROUND = { latest: 'Hermes · Revised result', earlier: 'Hermes · Earlier result' }
 
 /** "You · 3:27 PM" above a turn ("Yesterday, 3:27 PM", "Sep 28, 3:27 PM"), full date in a tip. */
 function TurnLabel({ at, who }) {
@@ -686,7 +853,7 @@ function OccurrencePicker({ labels, onChoose, repeating, view }) {
 }
 
 /** Chat composer. Enter sends, Shift+Enter adds a line. A result adds Accept above it. */
-function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, onSignIn, view, accepting, onAccept }) {
+function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, onSignIn, openFile, view, accepting, catchingUp = false, onAccept, onRetried, refused = false, retry = null }) {
   const storageKey = draftKey(dest, view.selectedOccurrence, mode)
   const [text, setText] = useState(() => store.read(storageKey)?.text ?? '')
   // { key, token, text }: a submission whose answer never arrived. Until it resolves, Send replays
@@ -707,6 +874,25 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
   const action = reply ? 'reply' : 'request_changes'
   const shown = replaying ? submission.text : text
   const empty = !shown.trim()
+  // Quick replies (#171): a question's choices show as a picker in place of the box until
+  // "Type your own". picked: the choice last picked for this question; answered: the question a
+  // send went through for.
+  const [typingFor, setTypingFor] = useState(null)
+  const typing = Boolean(typingFor) && typingFor === attention.token
+  const [picked, setPicked] = useState(null)
+  const [answered, setAnswered] = useState(null)
+  const picker = quickPicker({
+    choices: reply ? offeredChoices(attention.entry) : null,
+    typing,
+    draft: text,
+    replay: replaying ? submission.text : null,
+    picked: picked?.token === attention.token ? picked.text : null,
+    sending: Boolean(sending),
+    sent: Boolean(answered) && answered === attention.token,
+    failed: Boolean(notice),
+    ready: Boolean(ready)
+  })
+  const boxShown = !picker || picker.own.open
 
   // A reply whose answer was lost, then settled by Hermes: don't offer it again for the next question.
   useEffect(() => {
@@ -718,21 +904,21 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
 
   // Desktop puts the caret in the reply box when the task opens, as core chat does for its composer.
   useEffect(() => {
-    if (autoFocus) field.current?.focus({ preventScroll: true })
-  }, [autoFocus])
+    if (autoFocus || typing) field.current?.focus({ preventScroll: true })
+  }, [autoFocus, typing])
 
   useEffect(() => {
     const saved = submission ? { key: submission.key, token: submission.token, sent: submission.text, seen: submission.seen ?? 0 } : {}
     store.write(storageKey, text || submission ? { text, ...saved } : null)
   }, [storageKey, text, submission])
 
-  const send = async what => {
+  const send = async (what, said = text) => {
     if (sending || accepting) return
-    if (what === 'accept') return onAccept()
+    if (what === 'accept') return catchingUp ? undefined : onAccept()
     setNotice(null)
     setSending(what)
     // Persist the key and exact text before the request, so a lost response retries the same submission.
-    const made = nextSubmission(submission, attention.token, text, newKey)
+    const made = nextSubmission(submission, attention.token, said, newKey)
     // How many of your messages already say this, so a later copy in the thread is known to be this one.
     const payload = { ...made, seen: made.seen ?? sentReply(made.text, threadOf(view)).seen }
     setSubmission(payload)
@@ -754,6 +940,7 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
         setSubmission(null)
       }
       if (outcome.kind === 'sent') onSent(what, payload?.text ?? '')
+      if (outcome.kind === 'sent' || outcome.kind === 'already') setAnswered(payload.token)
       // The board's Needs you indicators read the same subscription; let it catch up now.
       if (outcome.reread) {
         window.dispatchEvent(new CustomEvent('rk:attention-refresh'))
@@ -780,6 +967,12 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
   const submit = () => {
     if (!empty && ready && !sending && !accepting) void send(action)
   }
+  const pick = index => {
+    if (!ready || sending || accepting) return
+    const choice = picker.rows[index].text
+    setPicked({ token: attention.token, text: choice })
+    void send(action, choice)
+  }
   // Enter pressed while the reply controls are still loading (opened straight from a
   // notification) sends once they're ready, instead of being dropped. Editing cancels it.
   const [queued, setQueued] = useState(false)
@@ -803,11 +996,18 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
     <section aria-label={reply ? 'Reply' : 'Review'} className="rk-composer-wrap">
       {/* A result has one button, Accept. Asking for changes is the box below it: typing there and
           sending is the request, so it needs no button of its own. */}
-      {canAccept && (
+      {canAccept && <ResultFiles api={api} attention={attention.entry?.attention} key={`${view.taskId}:${attention.entry?.attention?.run_id}`} openFile={openFile} resultRun={view.resultRun} taskId={view.taskId} />}
+      {canAccept && !refused && (
         <div className="rk-review-actions">
-          <Button disabled={Boolean(sending || accepting)} onClick={() => void send('accept')} size="sm">
+          <Button disabled={Boolean(sending || accepting || catchingUp)} onClick={() => void send('accept')} size="sm">
             {accepting ? 'Accepted' : 'Accept'}
           </Button>
+        </div>
+      )}
+      {/* Accept can never take this result: Retry asks Hermes for one that can be accepted. */}
+      {canAccept && refused && retry && (
+        <div className="rk-review-actions">
+          <RecoveryActions api={api} onDone={() => { onRetried?.(); onRefresh() }} rec={retry} state={view.state} />
         </div>
       )}
       {notice && (
@@ -828,7 +1028,15 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
               : "Replies aren't set up on this Hermes yet."}
         </p>
       )}
-      <div className="rk-composer" data-busy={sending ? 'true' : undefined}>
+      {picker && <QuickReplies onOwn={() => setTypingFor(attention.token)} onPick={pick} picker={picker} sending={Boolean(sending)} />}
+      {signInFirst && !boxShown && (
+        <div className="rk-review-actions">
+          <Button onClick={onSignIn} size="sm">
+            Sign in to send
+          </Button>
+        </div>
+      )}
+      <div className="rk-composer" data-busy={sending ? 'true' : undefined} hidden={!boxShown}>
         <textarea
           aria-label={reply ? 'Your reply' : 'What should change'}
           className="rk-composer-field"

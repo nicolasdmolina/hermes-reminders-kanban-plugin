@@ -47,6 +47,7 @@ test('resume succeeds once the guard is active again', () => {
 test('gateway-dispatch refusals are explained, unknown reasons stay generic', () => {
   assert.match(problemText({ status: 'attention', reason: 'requires gateway dispatch and automatic review disabled' }), /start tasks by itself/)
   assert.match(problemText({ status: 'attention', reason: 'weird' }), /couldn't do that/)
+  assert.match(problemText({ status: 'attention', reason: 'store contains unregistered tasks; admission refused' }), /can't start tasks/)
 })
 
 test('stop: stopped and the idempotent no-ops are done; needs_reconciliation is not; not_found is an error', async () => {
@@ -235,4 +236,32 @@ test('after Stop then Run again, an action reads the current run, not the stoppe
   const stopped = row('a', 'stopped', { key: 'old', storage_key: 'old', guard: { status: 'stopped' } })
   const accepted = row('a', 'done', { key: 'new', task_id: 't_new', completion: { status: 'completed' }, guard: { status: 'active' } })
   assert.equal(actionOutcome(answer('ok', [stopped, accepted]), 'accept', 'a').result.status, 'ok')
+})
+
+const STALE = 'Hermes answered a newer message after this. Retry to update the result.'
+const REMOVED = 'The Hermes chat for this task was removed, so Hermes cannot show this result is still its answer. Retry to get a new result in a new chat.'
+
+test('an Accept refused for good shows the backend sentence, not the generic retry line', () => {
+  for (const reason of [STALE, REMOVED]) {
+    assert.equal(outcomes.acceptRefusal({ status: 'attention', reason }), reason)
+    assert.equal(actionOutcome({ status: 'attention', reason }, 'accept', 'a').message, reason)
+  }
+  // A passing problem keeps the generic words.
+  assert.equal(outcomes.acceptRefusal({ status: 'attention', reason: "the task's chat is still working" }), null)
+  assert.equal(actionOutcome({ status: 'attention', reason: "the task's chat is still working" }, 'accept', 'a').message, "Hermes couldn't do that. Try again.")
+})
+
+test('a stop Hermes is still clearing is not reported as stopped', () => {
+  const outcome = outcomes.stopOutcome({ status: 'ok', outcome: 'stopping' })
+  assert.equal(outcome.result.status, 'ok')
+  assert.doesNotMatch(outcome.message, /Stopped/)
+})
+
+test('leftQueue: a tick that started or dropped a queued task, and only that', () => {
+  const limits = (...ids) => ({ queue: ids.map(task_id => ({ task_id, reason: null })) })
+  assert.equal(outcomes.leftQueue(limits('a', 'b'), limits('b')), true)
+  assert.equal(outcomes.leftQueue(limits('a'), limits('a', 'b')), false)
+  assert.equal(outcomes.leftQueue(limits('a'), limits('a')), false)
+  assert.equal(outcomes.leftQueue(null, limits('a')), false)
+  assert.equal(outcomes.leftQueue(limits('a'), null), true)
 })

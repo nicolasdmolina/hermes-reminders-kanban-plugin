@@ -6,7 +6,7 @@
 import { Button } from '@hermes/plugin-sdk'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { currentRecovery, recoveryView, retryOutcome } from '../lib/recovery.js'
+import { currentRecovery, occurrenceRetryOutcome, recoveryButtons, recoveryView, retryOutcome } from '../lib/recovery.js'
 import { defineStyles } from '../styles.js'
 import { StatusPill } from '../task/shell.jsx'
 import css from './recovery.css'
@@ -23,6 +23,7 @@ export const REPAIR_ROUTE = '/settings?tab=providers&pview=accounts'
 // runBillingRecovery, without a provider URL). Opening it buys nothing.
 export const BILLING_ROUTE = '/settings?tab=billing'
 const ACTIONS_PATH = '/recovery/actions'
+const RECURRING_PATH = '/recurring/actions'
 
 /**
  * The recovery to show for the task in the conversation, or null. `recovery` is the host's
@@ -53,11 +54,12 @@ export const RecoveryPill = ({ rec }) => <StatusPill label={rec.label} tone={rec
 /**
  * The footer row for a recovering task: Retry (an ordinary failure), Repair sign-in or Open billing
  * (an empty balance), nothing for the rest (ticket 13's Stop covers a task that needs a check). api: the conversation's transport. onDone(): reread the task after a retry was sent.
+ * onAsk(): a partial result's Ask for changes, beside Stop while it needs a check, before Retry once cleared.
  * While a retry is on its way the button stays focusable (aria-disabled), and once it starts a
  * confirmation takes its place. If this row goes away while it holds focus (the new attempt asks
  * or delivers), focus moves to the composer, never to the page.
  */
-export function RecoveryActions({ api, onBilling, onDone, onRepair, rec, state }) {
+export function RecoveryActions({ api, onAsk, onBilling, onDone, onRepair, rec, state }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState(null)
   // The attempt a Retry was sent for; its confirmation stays while the new attempt queues or runs.
@@ -94,7 +96,8 @@ export function RecoveryActions({ api, onBilling, onDone, onRepair, rec, state }
       </div>
     )
   }
-  if (!rec?.control) return null
+  const buttons = recoveryButtons(rec, { ask: Boolean(onAsk) })
+  if (!buttons.length) return null
 
   const retry = async () => {
     if (busy) return
@@ -102,8 +105,11 @@ export function RecoveryActions({ api, onBilling, onDone, onRepair, rec, state }
     setProblem(null)
     const sourceId = rec.row?.expected?.id
     try {
-      const response = await api.post(ACTIONS_PATH, { action: 'retry', source_id: sourceId, run_id: rec.runId })
-      const outcome = retryOutcome(response, sourceId)
+      // A repeating reminder's occurrence retries through its own route, by occurrence key.
+      const response = rec.occurrenceKey
+        ? await api.post(RECURRING_PATH, { action: 'retry', occurrence_id: rec.occurrenceKey, run_id: rec.runId })
+        : await api.post(ACTIONS_PATH, { action: 'retry', source_id: sourceId, run_id: rec.runId })
+      const outcome = rec.occurrenceKey ? occurrenceRetryOutcome(response) : retryOutcome(response, sourceId)
       if (outcome.kind === 'started') setStarted(attempt)
       else setProblem(outcome.message)
     } catch (error) {
@@ -123,17 +129,25 @@ export function RecoveryActions({ api, onBilling, onDone, onRepair, rec, state }
           {problem}
         </span>
       )}
-      {rec.control === 'retry' ? (
+      {/* A partial result: what to change is typed in the task's Hermes chat (ADR 004). */}
+      {buttons.includes('ask') && (
+        <Button onClick={onAsk} size="xs" variant="secondary">
+          Ask for changes
+        </Button>
+      )}
+      {buttons.includes('retry') && (
         // Busy keeps the button focusable (aria-disabled, presses ignored): disabling the focused
         // button would drop keyboard focus to the page while the owner works.
         <Button aria-disabled={busy || undefined} disabled={rec.occupied} onClick={() => void retry()} size="xs">
           {busy ? 'Retrying…' : 'Retry'}
         </Button>
-      ) : rec.control === 'billing' ? (
+      )}
+      {buttons.includes('billing') && (
         <Button onClick={onBilling} size="xs" variant="secondary">
           Open billing
         </Button>
-      ) : (
+      )}
+      {buttons.includes('repair') && (
         <Button onClick={onRepair} size="xs" variant="secondary">
           Repair sign-in
         </Button>

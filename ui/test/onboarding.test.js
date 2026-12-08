@@ -13,12 +13,15 @@ const sdk = `
 import { createElement, useState } from 'react'
 const h = () => globalThis.__rkOnboarding
 export const gatewayActivationEpoch = () => 0
-export const atom = value => ({ get: () => value })
+export const atom = value => ({ get: () => value, set: () => {} })
 export const host = { state: { profile: { get: () => h().scope[1] }, connectionId: { get: () => h().scope[0] } } }
 export const useValue = value => value.get()
 export const Button = ({ size, variant, children, ...props }) => createElement('button', props, children)
 export const Checkbox = ({ checked, onCheckedChange, ...props }) => createElement('input', { ...props, type: 'checkbox', checked: checked === true, onChange: e => onCheckedChange(e.target.checked) })
 export const Codicon = () => null
+export const DropdownMenu = Codicon, DropdownMenuContent = Codicon, DropdownMenuItem = Codicon, DropdownMenuSeparator = Codicon, DropdownMenuTrigger = Codicon
+export const reasoningEffortLabel = level => level
+export const randomUuid = () => 'uuid'
 export const Dialog = Codicon, DialogContent = Codicon, DialogTitle = Codicon, Popover = Codicon, PopoverContent = Codicon, PopoverTrigger = Codicon, Switch = Codicon, Tip = Codicon
 export const useQuery = options => { h().queryOptions = options; return h().query }
 export const useQueryClient = () => ({ setQueryData: (key, data) => { h().cache.push({ key, data }) } })
@@ -90,6 +93,10 @@ test('Connect actions, slow setup, connection scope, and list drafts', async () 
     await act(async () => { for (const button of buttons()) button.click() })
     assert.deepEqual(calls, ['prepare', 'install_tools', 'check'], 'busy controls do not send more actions')
     assert.match(document.body.textContent, /Setting up/)
+    await render(status('setup_failed', { helper: { ...helper, message: 'In Keychain Access, delete every Reminders Kanban Dev certificate, then try again.' } }))
+    assert.equal(document.querySelector('[role=alert]').textContent, 'In Keychain Access, delete every Reminders Kanban Dev certificate, then try again.')
+    await render(status('setup_failed', { helper: { ...helper, pending: true, action: 'prepare', message: 'old' } }))
+    assert.equal(document.querySelector('[role=alert]'), null, 'a new attempt clears the last reason')
     await render(status('session_locked'))
     assert.match(document.body.textContent, /Unlock the Mac/)
     assert.deepEqual(buttons().map(button => button.textContent), ['Check again'])
@@ -130,6 +137,7 @@ test('Connect actions, slow setup, connection scope, and list drafts', async () 
     await act(async () => requests[3].resolve({ status: 'ready' }))
     assert.equal(ready, 1)
     assert.equal(harness.cache[0].data.status, 'ready')
+    assert.equal(controller.message, null, 'a finished setup has no failure reason')
     harness.query = { data: { status: 'ready' }, isError: true, error: new Error('fetch failed'), isFetching: false }
     await render(createElement(Probe))
     assert.equal(controller.pending, false, 'failed GET with cached readiness cannot leave setup busy')
@@ -137,6 +145,12 @@ test('Connect actions, slow setup, connection scope, and list drafts', async () 
     assert.equal(requests[4].options.method, undefined)
     await act(async () => requests[4].resolve({ status: 'ready' }))
     assert.equal(ready, 2, 'Check again recovers after a failed status GET')
+    await act(async () => controller.run('prepare'))
+    await act(async () => requests[5].resolve({ status: 'setup_failed', message: 'Delete the old certificate, then try again.' }))
+    assert.equal(controller.message, 'Delete the old certificate, then try again.', 'a click that did not finish says why')
+    await act(async () => controller.run('check'))
+    await act(async () => requests[6].resolve({ status: 'signing_required', message: 'Prepare Reminders access.' }))
+    assert.equal(controller.message, null, 'Check again guidance is not shown as an error')
     harness.query = {}
     unbind()
 

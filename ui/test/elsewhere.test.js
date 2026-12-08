@@ -195,7 +195,7 @@ test('a confirm that appears under the pointer ignores the second click of a dou
 test('a finished reminder with the other Mac’s link keeps Open task, and nothing to take over', () => {
   const source = { id: 'r1', title: 'Book flights', notes: `x\n\nOpen in Hermes: ${URL_A}`, completed: true, rules: [] }
   const done = { id: 'c', owner: 'human', column: 'Done', claim: 'foreign', source }
-  assert.deepEqual(theirTaskLink(done), { label: 'Open task', url: URL_A })
+  assert.deepEqual(theirTaskLink(done), { label: 'Open task', url: URL_A, mac: "Nicky's Mac Studio" })
   assert.equal(elsewhereDialog(done, { pickup: true }), null)
   // Not for an open one (its dialog has the footer above), this Mac's own, or a line with no link.
   assert.equal(theirTaskLink({ ...done, source: { ...source, completed: false } }), null)

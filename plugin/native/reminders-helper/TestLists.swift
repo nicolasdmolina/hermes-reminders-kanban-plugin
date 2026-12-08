@@ -8,9 +8,13 @@ func testLists(_ request: [String: Any], _ store: EKEventStore) throws -> Any {
     }
     let calendars = store.calendars(for: .reminder).filter { testListTitles.contains($0.title) }
     // Preflight both lists, including completed reminders, before changing either one.
-    for title in testListTitles {
-        let matches = calendars.filter { $0.title == title }
-        guard matches.count <= 1 else { throw HelperError.badRequest("Duplicate test list: \(title)") }
+    // Setup needs one list per title. Teardown removes every copy: proofs on two Macs can each
+    // create the lists before iCloud syncs, and that duplicate is exactly what teardown must clear.
+    if action == "setup" {
+        for title in testListTitles {
+            let matches = calendars.filter { $0.title == title }
+            guard matches.count <= 1 else { throw HelperError.badRequest("Duplicate test list: \(title)") }
+        }
     }
     for calendar in calendars {
         guard calendar.allowsContentModifications else { throw HelperError.badRequest("Test list is read-only") }

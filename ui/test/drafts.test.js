@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import {
   createFields,
+  describeFailure,
   describeOutcome,
   draftFromSource,
   dueModeError,
@@ -10,6 +11,10 @@ import {
   emptyDraft,
   replaySettlement,
   rebaseDraft,
+  recheckDelay,
+  savingLabel,
+  SLOW_SAVE_MS,
+  slowSaveDelay,
   sourceChanges,
   validateDraft,
   withDueDate
@@ -103,7 +108,7 @@ test('a source update keeps touched fields and reports real conflicts', () => {
 test('a replay settles the bar, the card and the originating draft together', () => {
   const unsure = { body: { operation_id: 'op-1' }, cardId: 'c1', draftKey: 'k|create', title: 'x' }
   const ok = replaySettlement(unsure, 'ok', describeOutcome({ status: 'ok' }))
-  assert.deepEqual(ok, { unsure: null, clearDraft: true, draft: null, notice: null })
+  assert.deepEqual(ok, { unsure: null, clearDraft: true, draft: null, notice: null, created: null })
   const still = replaySettlement(unsure, 'uncertain', describeOutcome({ status: 'uncertain' }))
   assert.equal(still.unsure.body.operation_id, 'op-1')
   assert.equal(still.clearDraft, false)
@@ -115,8 +120,24 @@ test('a replay settles the bar, the card and the originating draft together', ()
   assert.equal(replaySettlement({ body: {}, cardId: 'c1' }, 'ok', describeOutcome({ status: 'ok' })).clearDraft, false)
 })
 
+test('a create made from In progress, saved after its answer was lost, still goes to In progress', () => {
+  const made = { id: 'new-1', column: 'To do', source: { id: 'new-1', title: 'Write the summary' } }
+  const unsure = { body: { operation_id: 'op-2', action: 'create' }, draftKey: 'k|create', title: 'Write the summary', column: 'In progress' }
+  const shown = describeOutcome({ status: 'ok' })
+  assert.deepEqual(replaySettlement(unsure, 'ok', shown, { status: 'ok', card: made }).created, { card: made, column: 'In progress' })
+  // From To do (or an older stored save with no column), it stays where Reminders put it.
+  assert.deepEqual(replaySettlement({ ...unsure, column: undefined }, 'ok', shown, { status: 'ok', card: made }).created, { card: made, column: 'To do' })
+  // Settled by title alone, the reminder may not be the one this create made: no step for it.
+  assert.equal(replaySettlement(unsure, 'ok', shown, { status: 'ok', card: made, matched: 'title' }).created, null)
+  // Not saved, still unknown, or not a create: nothing was made here.
+  assert.equal(replaySettlement(unsure, 'not_saved', describeOutcome({ status: 'not_saved' }), { status: 'not_saved' }).created, undefined)
+  assert.equal(replaySettlement(unsure, 'uncertain', describeOutcome({ status: 'uncertain' }), { status: 'uncertain' }).created, undefined)
+  assert.equal(replaySettlement({ ...unsure, body: { action: 'edit' } }, 'ok', shown, { status: 'ok', card: made }).created, null)
+  assert.equal(replaySettlement(unsure, 'ok', shown, { status: 'ok' }).created, null)
+})
+
 test('every contract outcome has copy, and only unknown ones replay', () => {
-  for (const status of ['ok', 'conflict', 'move_refused', 'reopen_recurring_unsupported', 'reopen_origin_unverified', 'agent_workflow_required', 'gated_field', 'uncertain', 'access_denied', 'not_found', 'bad_request', 'persistence_failed', 'unavailable_host']) {
+  for (const status of ['ok', 'conflict', 'move_refused', 'undo_unavailable', 'reopen_recurring_unsupported', 'reopen_origin_unverified', 'agent_workflow_required', 'gated_field', 'uncertain', 'access_denied', 'not_found', 'bad_request', 'persistence_failed', 'unavailable_host']) {
     const shown = describeOutcome({ status })
     assert.ok(shown.short && shown.message, status)
   }
@@ -131,6 +152,11 @@ test('every contract outcome has copy, and only unknown ones replay', () => {
   assert.equal(describeOutcome({ status: 'reopen_origin_unverified' }).short, 'Reopen it in Apple Reminders')
   assert.equal(describeOutcome({ status: 'reopen_recurring_unsupported' }).short, 'Reopen it in Apple Reminders')
   assert.equal(describeOutcome({ status: 'agent_workflow_required' }).replay, false)
+  // Undo of a repeating reminder marked done (#221): refused cleanly, and never replayed.
+  assert.equal(describeOutcome({ status: 'undo_unavailable' }).action, 'reminders')
+  assert.equal(describeOutcome({ status: 'conflict', reason: 'changed_since_done' }).message, "Couldn't undo, because it changed in Apple Reminders since.")
+  assert.equal(describeOutcome({ status: 'conflict', reason: 'changed_since_done' }).replay, false)
+  assert.equal(describeOutcome({ status: 'conflict', reason: 'changed_since_done' }).short, "Couldn't undo: it changed")
   assert.equal(describeOutcome({ status: 'agent_workflow_required' }).action, 'details')
   assert.equal(describeOutcome({ status: 'bad_request', reason: 'move_separately' }).field, 'calendarId')
   assert.equal(describeOutcome(null, { kind: 'unavailable_host' }).replay, true)
@@ -241,4 +267,53 @@ test("a kept draft reopens without an old \"can't read Reminders\" message; othe
   const sending = { ...denied, pending: { operation_id: 'op' } }
   assert.equal(keptDraft(sending), sending)
   assert.equal(keptDraft(undefined), undefined, 'a discarded draft is not brought back')
+})
+
+test('a save out for a while says "Still saving…"', () => {
+  assert.equal(savingLabel(false), 'Saving…')
+  assert.equal(savingLabel(true), 'Still saving…')
+  assert.equal(SLOW_SAVE_MS, 8000)
+  assert.equal(slowSaveDelay(1000, 1000), 8000)
+  assert.equal(slowSaveDelay(1000, 6000), 3000)
+  assert.equal(slowSaveDelay(1000, 9000), 0)
+  assert.equal(slowSaveDelay(1000, 60_000), 0)
+})
+
+test("a late answer says it's checking, not that Hermes is unreachable", () => {
+  const late = describeOutcome(null, { kind: 'unavailable_host', timedOut: true })
+  assert.equal(late.status, 'timeout')
+  assert.equal(late.message, 'This is taking longer than usual. Checking whether it saved…')
+  assert.equal(late.tone, 'warn')
+  // Replayed with the same operation ID, which returns the stored answer: never a new write.
+  assert.equal(late.replay, true)
+  assert.equal(late.action, 'replay')
+  assert.doesNotMatch(late.message, /reach/)
+  assert.match(describeOutcome(null, { kind: 'unavailable_host' }).message, /^Can't reach Hermes/)
+})
+
+test('a late title-labels save or column move waits for a press instead of resending by itself', () => {
+  const kind = { kind: 'unavailable_host', timedOut: true }
+  assert.equal(describeFailure(kind, 'edit').status, 'timeout')
+  assert.equal(describeFailure(kind, 'create').status, 'timeout')
+  const labels = describeFailure(kind, 'labels')
+  assert.match(labels.message, /^Can't reach Hermes/)
+  assert.equal(recheckDelay({ outcome: labels, body: { action: 'labels' } }, 12_000), null)
+  assert.match(describeFailure(kind, 'progress').message, /^Can't reach Hermes/)
+  assert.equal(describeFailure(kind, 'complete').status, 'timeout')
+})
+
+test('which unknown saves the board checks again by itself', () => {
+  const late = describeOutcome(null, { kind: 'unavailable_host', timedOut: true })
+  const unreachable = describeOutcome(null, { kind: 'unavailable_host' })
+  const unsure = describeOutcome({ status: 'uncertain' })
+  // A late answer is checked at once, then on the usual beat; a move and a form save alike.
+  assert.equal(recheckDelay({ outcome: late }, 12_000), 0)
+  assert.equal(recheckDelay({ outcome: late, cardId: 'c1' }, 12_000), 0)
+  assert.equal(recheckDelay({ outcome: late, tries: 1 }, 12_000), 12_000)
+  assert.equal(recheckDelay({ outcome: late, checking: true }, 12_000), null)
+  assert.equal(recheckDelay({ outcome: unsure }, 12_000), 12_000)
+  // Never reached Hermes: waits for a press, unless an earlier answer showed it had.
+  assert.equal(recheckDelay({ outcome: unreachable }, 12_000), null)
+  assert.equal(recheckDelay({ outcome: unreachable, reached: true }, 12_000), 12_000)
+  assert.equal(recheckDelay(null, 12_000), null)
 })

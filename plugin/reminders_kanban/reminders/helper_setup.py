@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from reminders_kanban.process_env import child_env
 from reminders_kanban.reminders import helper
 
 IDENTITY_NAME = "Reminders Kanban Dev"
@@ -26,11 +27,16 @@ MESSAGES = {
     "unsupported_platform": "Reminders access requires macOS 14 or later.",
     "session_locked": "Unlock this Mac and keep it signed in while preparing Reminders access.",
 }
+# A Prepare that could not finish never answers with the status the user just acted on.
+KEYCHAIN_REPAIR = (
+    "Setup could not use the Reminders Kanban Dev certificate on this Mac. "
+    "In Keychain Access, delete every Reminders Kanban Dev certificate, then try again."
+)
 
 
 def _run(args, *, timeout=20, check=True, env=None):
     return subprocess.run(args, check=check, capture_output=True, text=True, timeout=timeout,
-                          env=env)
+                          env=child_env(**(env or {})))
 
 
 def _result(status):
@@ -192,7 +198,7 @@ def _create_identity():
         _run([
             "/usr/bin/openssl", "pkcs12", "-export", "-inkey", str(key), "-in", str(certificate),
             "-out", str(archive), "-passout", "env:RK_ARCHIVE_PASSPHRASE",
-        ], env={**os.environ, "RK_ARCHIVE_PASSPHRASE": passphrase})
+        ], env={"RK_ARCHIVE_PASSPHRASE": passphrase})
         archive.chmod(0o600)
         der = _run([
             "/usr/bin/openssl", "x509", "-in", str(certificate), "-fingerprint", "-sha1", "-noout",
@@ -226,6 +232,20 @@ def _trust_generated(fingerprint):
     ], timeout=60)
 
 
+def _remove_leftover(fingerprint):
+    """Deletes an unpinned identity with this app's exact name that macOS does not trust.
+
+    Earlier setups could import one without trusting it or recording its pin. It cannot sign
+    the helper and blocks a new identity, so the user would otherwise be stuck."""
+    if os.environ.get("RK_SIGNING_IDENTITY", IDENTITY_NAME) != IDENTITY_NAME:
+        raise helper.HelperError("signing_required", "The selected identity needs keychain repair")
+    removed = _run([
+        "/usr/bin/security", "delete-identity", "-Z", fingerprint, str(_login_keychain()),
+    ], timeout=60, check=False)
+    if removed.returncode != 0:
+        raise helper.HelperError("signing_required", "An existing identity needs keychain repair")
+
+
 def prepare(action):
     """Only an explicit POST calls this. OS Keychain consent remains in place."""
     try:
@@ -254,6 +274,9 @@ def prepare(action):
             identity = signing_identity()
             if not identity:
                 identity = signing_identity(valid=False)
+                if identity and not _pin():
+                    _remove_leftover(identity)
+                    identity = None
                 if not identity:
                     identity = _create_identity()
                 _trust_generated(identity)
@@ -266,6 +289,8 @@ def prepare(action):
             helper.helper_app()
             return _result("ready")
     except helper.HelperError as exc:
+        if exc.code == "signing_required":
+            return {"status": "setup_failed", "message": KEYCHAIN_REPAIR}
         return _result(exc.code if exc.code in MESSAGES else "setup_failed")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return _result("setup_failed")

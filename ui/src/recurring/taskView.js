@@ -3,3 +3,7 @@
 import { createContext } from 'react'
 
 export const TaskViewContext = createContext(null)
+
+// A partial result's Ask for changes (lib/partial-result.js) for an occurrence's footer: opens the
+// task's Hermes chat. Null when the dialog shows no partial result it can open a chat for.
+export const AskForChangesContext = createContext(null)

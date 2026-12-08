@@ -2,18 +2,26 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  awaitsNewerRun,
   cardShows,
   consumeFeed,
   isOccurrenceTask,
+  latestRun,
   needsYouCount,
   notificationFor,
   openKind,
   openRequestOf,
   showsTask,
+  slotRun,
+  sourceIdOf,
   openTarget,
+  readFailure,
   SEEN_LIMIT,
+  waitingGroups,
+  withCardTones,
   waitingTasks
 } from '../src/lib/attention.js'
+import { agentState } from '../src/lib/placement.js'
 import { taskLinkOf } from '../src/lib/task-link.js'
 
 const destination = (link, owner = 'own1') => ({ owner_id: owner, link_id: link, url: `https://mac.example/reminders?owner=${owner}&link=${link}` })
@@ -345,4 +353,153 @@ test('a task with no written link ("Only on this Mac") opens from its stored bin
   assert.deepEqual(open(local, []), { kind: 'task', card: null })
   // A binding that doesn't name a task is no binding.
   assert.deepEqual(open({ ...local, destination: { url: null } }, []), { kind: 'pending', card: null })
+})
+
+test('waiting groups: one section per need, in first-seen order, rows kept in order', () => {
+  const read = feed([], [task('a', 'reply', 'o:1'), task('b', 'retry', 'o:2'), task('c', 'reply', 'o:3'), task('d', 'retry', 'o:4'), task('e', 'review', 'o:5')], 0, 5)
+  assert.deepEqual(
+    waitingGroups(waitingTasks(read)).map(g => [g.label, g.tasks.map(t => t.taskId)]),
+    [['Answer Hermes', ['a', 'c']], ['Failed', ['b', 'd']], ['Review result', ['e']]]
+  )
+  assert.deepEqual(waitingGroups([]), [])
+})
+
+test('a menu dot is its board card\'s dot whenever the card is on the board', () => {
+  // The feed says needs_reconciliation (danger) while the card keeps its verified pause (attention).
+  const paused = { ...task('p', 'reconcile', null), state: 'needs_reconciliation', guard: { status: 'active', source_id: 'r_p' } }
+  const loose = { ...task('q', 'reconcile', null), state: 'needs_reconciliation', guard: { status: 'active', source_id: 'r_q' } }
+  const read = feed([], [paused, loose], 0, 2)
+  // dest: the task link the card's reminder carries.
+  const cards = [{ id: 'card-p', source: { id: 'r_p' }, dest: { owner: 'own1', link: 'l_p' }, agent: { tone: 'attention' } }]
+  const dest = card => card.dest ?? null
+  const listed = waitingTasks(read)
+  assert.deepEqual(listed.map(w => w.tone), ['danger', 'danger'])
+  // Card on the board: its dot. No card (filtered out): the feed's own state.
+  assert.deepEqual(withCardTones(listed, read, cards, dest, null).map(w => [w.taskId, w.tone]), [['p', 'attention'], ['q', 'danger']])
+  // A card the click wouldn't open (no link yet while the task has its own binding): the task's dot.
+  const stale = [{ id: 'card-p', source: { id: 'r_p' }, agent: { tone: 'running' } }]
+  assert.deepEqual(withCardTones(listed, read, stale, dest, null).map(w => w.tone), ['danger', 'danger'])
+  // No board on screen: unchanged.
+  assert.equal(withCardTones(listed, read, null, dest, null), listed)
+})
+
+test('every menu dot is the dot its card shows on the board', () => {
+  const recovering = (id, action) => ({ ...task(id, action, null), state: 'failed', guard: { status: 'active' }, recovery: { cause: 'ordinary', action, column: 'Needs you' } })
+  const tasks = [
+    { ...task('a', 'reply', 'o:1'), state: 'question' },
+    { ...task('b', 'review', 'o:2'), state: 'result' },
+    recovering('c', 'retry'),
+    recovering('d', 'reconcile'),
+    recovering('e', 'fund_account'),
+    // A pause that needs reconciling stays Paused on its card, so its dot stays attention.
+    { ...task('f', 'reconcile', null), state: 'paused', guard: { status: 'paused', reason: 'resume_uncertain', reconciliation: 'required' } },
+    // Accept refused for good: the card asks for a retry.
+    { ...task('g', 'retry', 'o:7'), state: 'result', accept_refused: { kind: 'stale' } }
+  ]
+  const listed = waitingTasks(feed([], tasks, 0, tasks.length))
+  assert.equal(listed.length, tasks.length)
+  for (const entry of listed) {
+    const live = tasks.find(t => t.task_id === entry.taskId)
+    assert.equal(entry.tone, agentState({ ...live, status: live.state }, null, live).tone, entry.taskId)
+  }
+  assert.deepEqual(
+    Object.fromEntries(listed.map(w => [w.taskId, w.tone])),
+    { a: 'attention', b: 'attention', c: 'danger', d: 'attention', e: 'attention', f: 'attention', g: 'danger' }
+  )
+})
+
+test('a pause is listed by what changed, as its card names it, not under one Paused heading', () => {
+  const pausedBy = (id, required, reason) => ({ ...task(id, required, null), state: 'paused', guard: { status: 'paused', reason } })
+  const occurrence = { ...task('t4', 'resume', null), state: 'paused', guard: { status: 'paused' }, occurrence_id: 'K1' }
+  const read = feed([], [pausedBy('t1', 'resume', 'instructions_changed'), pausedBy('t2', 'reconcile', 'resume_uncertain'), pausedBy('t3', 'reconcile', 'source_ineligible'), occurrence], 0, 4)
+  const listed = waitingTasks(read)
+  const card = id => agentState({ ...read.tasks.find(t => t.task_id === id), status: 'paused' }).label
+  assert.deepEqual(listed.map(w => [w.taskId, w.short]), [['t1', 'Instructions changed'], ['t2', 'Check before resuming'], ['t3', 'Changed in Reminders'], ['t4', 'Paused']])
+  for (const entry of listed) assert.equal(entry.short, card(entry.taskId), entry.taskId)
+  assert.deepEqual(waitingGroups(listed).map(group => group.label), ['Instructions changed', 'Check before resuming', 'Changed in Reminders', 'Paused'])
+})
+
+test('an open request for a task that was run again lands on the run that replaced it', () => {
+  const dest = card => (card.link ? { owner: 'own1', link: card.link } : null)
+  // A repeating reminder: Run again made a new occurrence row (K2) beside the stopped one (K1).
+  const old = { ...occTask('t1', 'K1', null, null), replaced_by: 't2' }
+  const again = { ...occTask('t2', 'K2', null, null), replaced_by: null }
+  const tasks = [old, again]
+  assert.deepEqual(latestRun(tasks, 't1', 'K1'), { task: again, occurrenceId: 'K2' })
+  const occ = { status: 'ok', tasks: [{ key: 'K1', task_id: 't1' }, { key: 'K2', task_id: 't2' }] }
+  const current = { id: 'rem', link: 'l_series', source: { id: 'rem' }, occurrence: { role: 'delegated', key: 'K2' } }
+  const { task: target, occurrenceId } = latestRun(tasks, 't1', 'K1')
+  assert.deepEqual(openTarget(target, occurrenceId, [current], dest, occ), { card: current, occurrence: 'K2' })
+  // Not run again, or the replacement isn't in this read yet: the task asked for, at its occurrence.
+  assert.deepEqual(latestRun(tasks, 't2', 'K2'), { task: again, occurrenceId: 'K2' })
+  assert.deepEqual(latestRun([old], 't1', 'K1'), { task: old, occurrenceId: 'K1' })
+  assert.deepEqual(latestRun(tasks, 't9', null), { task: undefined, occurrenceId: null })
+  // A one-off: its card is found by reminder id, and the new run's own dialog opens off the board.
+  const stopped = { ...task('t3', null, null), guard: { source_id: 'plain' }, occurrence_id: 'R3', replaced_by: 't4' }
+  const rerun = { ...task('t4', null, null), guard: { source_id: 'plain' }, occurrence_id: 'R4', replaced_by: null }
+  assert.deepEqual(latestRun([stopped, rerun], 't3', null), { task: rerun, occurrenceId: 'R4' })
+  assert.equal(openKind(rerun, null, false), 'task')
+})
+
+test("Run again's own answer names the new run: a feed read from before it opens that run, never the stopped one", () => {
+  const record = new Map([['t3', { taskId: 't4', occurrenceId: 'R4' }]])
+  const ranAgain = id => record.get(id) ?? null
+  // The feed was read before Run again: it neither lists t4 nor says t3 was replaced.
+  const stopped = { ...task('t3', 'reply', 'tok3'), guard: { source_id: 'plain' }, occurrence_id: 'R3', replaced_by: null }
+  const { task: target, occurrenceId } = latestRun([stopped], 't3', 'R3', ranAgain)
+  assert.equal(target.task_id, 't4')
+  assert.equal(occurrenceId, 'R4')
+  // It stands in with the stopped run's reminder and task link, and nothing the stopped run waited on.
+  assert.deepEqual(target.destination, stopped.destination)
+  assert.equal(sourceIdOf(target), 'plain')
+  assert.equal(target.attention, null)
+  assert.equal(target.required_action, null)
+  assert.equal(openKind(target, null, false), 'task')
+  // Once a read lists the new run, its own entry.
+  const rerun = { ...task('t4', null, null), guard: { source_id: 'plain' }, occurrence_id: 'R4', replaced_by: null }
+  assert.deepEqual(latestRun([stopped, rerun], 't3', 'R3', ranAgain), { task: rerun, occurrenceId: 'R4' })
+  // The feed and the answers chain to the newest run, and a loop never hangs.
+  const first = { ...task('t1', null, null), occurrence_id: 'R1', replaced_by: 't3' }
+  assert.equal(latestRun([first, stopped], 't1', 'R1', ranAgain).task.task_id, 't4')
+  const loop = id => ({ t3: { taskId: 't4', occurrenceId: 'R4' }, t4: { taskId: 't3', occurrenceId: 'R3' } })[id] ?? null
+  assert.equal(latestRun([stopped, rerun], 't3', 'R3', loop).task.task_id, 't4')
+  // No answer recorded: the task asked for.
+  assert.deepEqual(latestRun([stopped], 't3', 'R3'), { task: stopped, occurrenceId: 'R3' })
+})
+
+test("a one-off's new run is the row in its reminder's slot of the Run again answer", () => {
+  const rows = [
+    { key: 'R3', storage_key: 'R3', task_id: 't3', expected: { id: 'plain' } },
+    { key: 'R4', task_id: 't4', expected: { id: 'plain' } },
+    { key: 'X1', task_id: 't9', expected: { id: 'other' } }
+  ]
+  assert.deepEqual(slotRun(rows, 'plain'), { taskId: 't4', occurrenceId: 'R4' })
+  assert.equal(slotRun(rows, 'missing'), null)
+  assert.equal(slotRun([{ key: 'R5', task_id: null, expected: { id: 'plain' } }], 'plain'), null, 'no task yet')
+  assert.equal(slotRun(undefined, 'plain'), null)
+})
+
+test('awaitsNewerRun: only a run Run again could replace, shown exactly, with no newer run known, waits for the read after the click', () => {
+  const stopped = { task_id: 't1', state: 'stopped' }
+  assert.equal(awaitsNewerRun(stopped, 't1', 'task', null, false), true, 'Run again elsewhere may have replaced it')
+  assert.equal(awaitsNewerRun(stopped, 't1', 'task', null, true), false, 'the read after the click is in')
+  assert.equal(awaitsNewerRun(stopped, 't1', 'card', { id: 'c1' }, false), false, "a one-off's card shows its newest run")
+  assert.equal(awaitsNewerRun(stopped, 't1', 'card', { id: 'c1', occurrence: { key: 'K1' } }, false), true, "an occurrence's card shows that exact run")
+  assert.equal(awaitsNewerRun({ ...stopped, task_id: 't2' }, 't1', 'task', null, false), false, 'the newer run is known: it opens at once')
+  assert.equal(awaitsNewerRun({ task_id: 't1', state: 'paused' }, 't1', 'task', null, false), true, 'a paused occurrence can be run again too')
+  assert.equal(awaitsNewerRun({ task_id: 't1', state: 'question' }, 't1', 'task', null, false), false, 'a run Run again never replaces opens at once')
+})
+
+test('readFailure: a dialog waiting on the read after the click says when that read failed, and only that read (#230)', () => {
+  const click = 1000
+  assert.equal(readFailure({ at: 900, ok: true }, click), null, 'nothing read since the click yet: loading')
+  assert.equal(readFailure({ at: 900, ok: true, failedAt: 1100, problem: 'unavailable' }, click), 'unavailable', 'the read sent after the click failed')
+  assert.equal(readFailure({ at: 900, ok: true, failedAt: 1100, problem: 'sign_in' }, click), 'sign_in', 'with its own kind')
+  assert.equal(readFailure({ at: 900, ok: true, failedAt: 1100 }, click), 'unavailable')
+  assert.equal(readFailure({ at: 900, ok: true, failedAt: 950, problem: 'unavailable' }, click), null, 'a read from before the click says nothing about it')
+  assert.equal(readFailure({ at: 1200, ok: true, failedAt: 1100, problem: 'unavailable' }, click), null, 'a good read since recovers it')
+  assert.equal(readFailure({ at: 1100, ok: false }, click), 'unavailable', 'answered without tasks')
+  // Try again moves `since` to its own time: the failure before it shows nothing until the next read.
+  assert.equal(readFailure({ at: 900, ok: true, failedAt: 1100, problem: 'unavailable' }, 1150), null)
+  assert.equal(readFailure({ at: 900, ok: true, failedAt: 1300, problem: 'unavailable' }, 1150), 'unavailable')
 })

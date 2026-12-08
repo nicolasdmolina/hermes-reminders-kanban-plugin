@@ -72,7 +72,12 @@ export function boardPill(card) {
   const agent = card?.agent
   if (!agent) return null
   if (agent.notDue || ['series_next', 'series_held', 'series_waiting'].includes(agent.status) || notDue(agent.row)) return { label: agent.label, tone: PILL_TONES[agent.tone] ?? 'muted' }
+  // Pickup holds it before its first prompt (its list or Ready label left pickup): the card's words
+  // ("Pickup paused for this card"), never "Queued", which would promise a start that won't come.
+  if (agent.pickupHeld) return { label: agent.label, tone: 'muted' }
   if (agent.status === 'needs_reconciliation' || agent.status === 'preparation_attention') return { label: agent.label, tone: PILL_TONES[agent.tone] ?? 'muted' }
+  // A result Accept refused for good: the card's words ("Needs a retry"), not "Result ready".
+  if (agent.acceptRefused) return { label: agent.label, tone: PILL_TONES[agent.tone] ?? 'danger' }
   // A one-off paused by a change in Reminders that only Stop gets out of: the card's words ("Instructions changed").
   if (agent.status === 'paused' && agent.action === 'reconcile' && !agent.row?.scope) return { label: agent.label, tone: PILL_TONES[agent.tone] ?? 'attention' }
   // A task held on its reminder, or waiting for Reminders (ticket 25): the card's words, not "Paused".
@@ -80,6 +85,8 @@ export function boardPill(card) {
   if (agent.action === 'source_wait') return { label: agent.label, tone: 'muted' }
   // A failed run that needs you (a check, funds, a sign-in): the card's words, never "Queued".
   if (agent.recovery && agent.recovery.action !== 'wait') return { label: agent.label, tone: PILL_TONES[agent.tone] ?? 'attention' }
+  // Hermes refuses to start anything on this board: the first words you read say so.
+  if (agent.blocked) return { label: "Can't start", tone: 'attention' }
   // Queued work includes a capacity wait, which sits in In progress ("Waiting for capacity").
   if (agent.column === 'Ready for Agent' || agent.status === 'ready' || agent.waiting) return { label: 'Queued', tone: 'agent' }
   return null

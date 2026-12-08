@@ -249,7 +249,7 @@ def test_uncertain_terminal_stop_retries(request, change, refresh):
     ready_one(setup)
     stop = owner.stop
 
-    def raced(_):
+    def raced(_, **__):
         raise UnsupportedControl("simulated worker race")
 
     owner.stop = raced

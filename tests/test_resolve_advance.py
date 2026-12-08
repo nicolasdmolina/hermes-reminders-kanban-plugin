@@ -106,3 +106,17 @@ def test_existing_stranded_row_and_changed_snapshot(setup):  # noqa: F811
     assert refused['task']['source_accept_intent'] != body['intent_id']
     body.update(intent_id=refused['task']['source_accept_intent'], expected=refused['current'])
     assert owner.apply(**body)['status'] == 'ok'
+
+
+def test_yes_its_done_waits_while_the_chat_runs_a_turn(setup):  # noqa: F811
+    """Answering "Yes, it's done" uses the same rule as a check-off in Reminders: it waits
+    while Hermes shows the task's chat running or queuing a turn, then goes through."""
+    owner, _, worker, _ = setup
+    row, body = ambiguous(setup)
+    body['answer'] = 'checked_off'
+    worker.chat_quiet = lambda _: False
+    assert owner.apply(**body)['reason'] == 'worker_still_alive'
+    worker.chat_quiet = lambda _: True
+    result = owner.apply(**body)
+    assert result['status'] == 'ok', result
+    assert result['task']['status'] == 'done'

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 from reminders_kanban.api.preview import Home
-from reminders_kanban.execution import UnsupportedControl
+from reminders_kanban.execution import ResultChanged, UnsupportedControl
 from reminders_kanban.execution.admission import Admission
 from reminders_kanban.reminders import helper
 
@@ -24,6 +24,7 @@ class Action(BaseModel):
     expected: dict[str, Any] | None = None
     resources: list[str] = Field(default_factory=list)
     maximum: int | None = Field(default=None, ge=1, strict=True)
+    ownership: dict[str, Any] | None = None
     instruction_version: int | None = Field(default=None, ge=1)
 
 
@@ -73,9 +74,20 @@ def run(service, action=None):
     if service is None:
         return {"status": "setup_required", "reason": "owner_board_unavailable"}
     try:
-        return service.preview() if action is None else service.apply(**action.model_dump())
+        if action is None:
+            return service.preview()
+        fields = action.model_dump()
+        ownership = fields.pop("ownership", None)
+        if ownership is not None:
+            if action.action != "maximum":
+                return {"status": "attention", "reason": "invalid_request"}
+            fields["ownership"] = ownership
+        return service.apply(**fields)
     except helper.HelperError as exc:
         return {"status": exc.code, "current": exc.current}
+    except ResultChanged:
+        # Accept named a result a newer one replaced: the page shows the task again (no Retry).
+        return {"status": "conflict", "reason": "result_changed"}
     except (ValueError, KeyError, TypeError, UnsupportedControl) as exc:
         return {"status": "attention", "reason": str(exc)}
 

@@ -7,13 +7,21 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from reminders_kanban.claims import claims, holder, short
-from reminders_kanban.execution import UnsupportedControl
-from reminders_kanban.execution.recovery import Recovery
+from reminders_kanban.execution import (
+    AcceptRefused,
+    ResultChanged,
+    UnsupportedControl,
+    same_run,
+)
+from reminders_kanban.execution.admission import board_status
+from reminders_kanban.execution.recovery import Recovery, result_run, retry_result
+from reminders_kanban.execution.stop import AUTOMATIC
 from reminders_kanban.links import page_url
 from reminders_kanban.reminders import helper
 from reminders_kanban.reminders.completion import Completion, instructions, same_identity
 from reminders_kanban.reminders.edits import WRITE_LOCK
 from reminders_kanban.store import CompletionStore
+from reminders_kanban.workflow import pickup
 from reminders_kanban.workflow.delegation import Delegation, Elsewhere
 from reminders_kanban.workflow.reconciliation import (
     IDENTITY_ERRORS,
@@ -25,6 +33,7 @@ from reminders_kanban.workflow.reconciliation import (
     selected_sources,
     terminal,
 )
+from reminders_kanban.workflow.waiting import stamp_hold
 
 OWNER_CLOCKS = {}
 
@@ -85,14 +94,18 @@ class OccurrenceDelegation(Delegation):
             with self.activation_store.connection() as activation:
                 return super()._active(activation)
 
-    def _active_to_dispatch(self, db):
+    def _active_to_dispatch(self, db, row=None, conn=None):
         # Starting a worker needs the settled answer. While an action holds the store (it may be
         # turning pickup off), skip this start: the next pass decides.
         try:
             with self.activation_store.locked(wait=False) as activation:
-                return super()._active(activation)
+                return super()._active_to_dispatch(activation, row, conn)
         except BlockingIOError:
             return False
+
+    def pickup_refusal(self, db, source=None):
+        with self.activation_store.connection() as activation:
+            return super().pickup_refusal(activation, source)
 
     def _save(self, db, row):
         # However a row came to be stopped (the Stop button, a task archived in Hermes, a reminder
@@ -101,10 +114,31 @@ class OccurrenceDelegation(Delegation):
         seen = row.get("stopped_at") or row.get("stopped_seen_at")
         if row.get("status") == "stopped" and not seen:
             row["stopped_seen_at"] = datetime.now(UTC).isoformat()
+        stamp_hold(db, row["key"], row)
         db.execute("INSERT INTO delegated VALUES (?, ?) "
             "ON CONFLICT(source) DO UPDATE SET state=excluded.state", (row["key"], json.dumps(row)))
         db.commit()
         return row
+
+    @staticmethod
+    def replacements(rows):
+        """{task id: the newest task Run again started in its place}. Each rerun row names the
+        occurrence row it ran again (`rerun_of`); a chain resolves to its newest run. Only a
+        stopped run is replaced: a fresh delegation after an accepted occurrence also names it,
+        but runs a later occurrence."""
+        by_key = {r["key"]: r for r in rows}
+        after = {r["rerun_of"]: r["key"] for r in rows
+                 if r.get("rerun_of") in by_key and by_key[r["rerun_of"]]["status"] == "stopped"}
+        found = {}
+        for row in rows:
+            key, seen = row["key"], {row["key"]}
+            while key in after and after[key] not in seen:
+                key = after[key]
+                seen.add(key)
+            newest = by_key[key].get("task_id")
+            if row.get("task_id") and newest and newest != row["task_id"]:
+                found[row["task_id"]] = newest
+        return found
 
     def preview(self):
         # Lifecycle locks span EventKit calls. Display only committed state.
@@ -126,7 +160,7 @@ class OccurrenceDelegation(Delegation):
             active = super()._active(activation)
         return dict(
             status="ok", pickup_enabled=active, selected_list_ids=selected,
-            limits=self.admission.observe(), eligible=[], tasks=self._task_views(db),
+            **board_status(self.admission), eligible=[], tasks=self._task_views(db),
             current=[s for s in sources if s["calendarId"] in selected
                      and s["rules"] and not s["completed"]],
             observed_at=observed_at,
@@ -169,7 +203,7 @@ class OccurrenceDelegation(Delegation):
         observed = observed or self.control_factory(conn, self.admission.kb).observe(row["task_id"])
         view = super().task_view(row, conn, observed)
         if row["status"] == "done":
-            view.update(state="done", required_action=None, waiting=False)
+            view.update(state="done", required_action=None, waiting=False, waiting_since=None)
         view["history"] = observed
         view["review_available"] = view["state"] == "result"
         return view
@@ -178,6 +212,8 @@ class OccurrenceDelegation(Delegation):
     def _prepare(self, db, source, resources=(), *, every=False, rerun_of=None, takeover=False):
         """takeover: the person chose Take over here, so another install's claim is replaced.
         Without it a deliberate choice on a reminder another install has raises Elsewhere."""
+        with self.activation_store.connection() as activation:
+            pickup.guard(activation, self, source)
         limit_source(source)
         rows = self._rows(db)
 
@@ -449,16 +485,20 @@ self._body_notes(original) + "\nNever complete the source reminder."
             row["new_due"] = row["advance_snapshot"]["due"]
         if outcome["status"] != "completed":
             return False
+        guard = row.get("guard")
         row.update(accept_intent=True, guard={"status": "paused"})
         self._save(db, row)
         try:
-            control.accept(row["task_id"])
+            # Checking it off in Reminders is the person's own acceptance: no staleness check.
+            control.accept(row["task_id"], checked_off=True)
         except UnsupportedControl:
-            # Review may be published before the worker exits. Reobserve on the next tick.
-            row["status"] = "result"
+            # Its chat still runs a turn: the card keeps the result (never Paused, nothing was
+            # stopped) and the next tick tries again.
+            row.update(status="result", guard=guard)
             self._save(db, row)
             return True
         row.update(accepted=True, status="done")
+        row.pop("accept_refused", None)
         self._save(db, row)
         return True
 
@@ -506,8 +546,9 @@ self._body_notes(original) + "\nNever complete the source reminder."
                             or (answer == "date_moved" and history)):
                         return refuse("history_contradicts_answer")
                     with self.admission.serialized() as conn:
-                        if not self.control_factory(conn, self.admission.kb)._workers_stopped(
-                                row["task_id"]):
+                        control = self.control_factory(conn, self.admission.kb)
+                        if not (control._workers_stopped(row["task_id"])
+                                and control.chat_quiet(row["task_id"])):
                             return refuse("worker_still_alive")
                     receipt = dict(request=request, recorded_at=self.clock())
                     state["advance_resolution"] = receipt
@@ -553,6 +594,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
             return row
         control = self.control_factory(conn, self.admission.kb)
         observed = control.observe(row["task_id"])
+        if observed["state"] != "result":
+            row.pop("accept_refused", None)  # that result is gone: a new attempt replaced it
         if observed["state"] == "done" and row.get("accept_intent"):
             row["accepted"] = True
         if row["accepted"]:
@@ -572,16 +615,21 @@ self._body_notes(original) + "\nNever complete the source reminder."
             return self._save(db, row)
         row["source_wait"] = False
         fresh = next((s for s in baseline if same_identity(s, row["source"])), None)
-        if (
+        checked_off = (
             fresh
             and not identity_reason
             and not row.get("advance_resolution")
-            and observed["state"] == "result"
             and fresh["calendarId"] in self._selected()
             and (fresh["completed"] or fresh["due"] != row["source"]["due"])
-        ):
+        )
+        if checked_off and observed["state"] == "result":
             if self._source_accept(db, row, control):
                 return row
+        if checked_off and observed["state"] == "active" and control.following(row["task_id"]):
+            # Checked off while a message the person typed on its result runs: their acceptance
+            # waits for that turn (never a pause) and takes its result once it lands.
+            row["status"] = "active"
+            return self._save(db, row)
         with self.completion.store.connection() as completion_db:
             saved = completion_db.execute(
                 "SELECT state FROM occurrences WHERE id=?", (row["key"],)
@@ -601,13 +649,17 @@ self._body_notes(original) + "\nNever complete the source reminder."
             or not self._completion_matches(row, fresh)
             or Completion._copied(row["source"], baseline)
         ):
+            # The stop request is recorded before the paused row, so a crash between the two never
+            # leaves a Paused card whose chat was never stopped. Even when already parked (a reply
+            # waiting for admission), the chat may still run a turn: the owner stops it once, and
+            # every later tick only re-reads that verdict.
+            control.pause(row["task_id"], origin=AUTOMATIC)
             row.update(
                 status="needs_reconciliation",
                 reason=identity_reason or "source_occurrence_changed",
                 guard={"status": "paused"},
             )
             self._save(db, row)
-            control.pause(row["task_id"])
             conn.execute(
                 "UPDATE rk_admission SET park_event=NULL WHERE task_id=?", (row["task_id"],)
             )
@@ -652,7 +704,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     or row.get("accepted")
                     or row.get("completion", {}).get("reason") != "conflicting_or_missing_history")
 
-    def _tick(self, db, *, keys=None):
+    def _tick(self, db, *, keys=None, ahead=()):
         rows = self._rows(db)
         for row in rows:
             if not self._active(db):
@@ -668,6 +720,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
             if not row["completion"].get("successor"):
                 row["series_state"] = "ended"
                 self._save(db, row)
+                continue
+            if self.pickup_refusal(db, row["completion"]["successor"]):
                 continue
             other = self._successor_taken(row)
             if other:
@@ -718,7 +772,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     series_state="needs_reconciliation", held_reason=str(exc), hold_id=str(uuid4())
                 )
                 self._save(db, row)
-        result = super()._tick(db, keys=keys)
+        result = super()._tick(db, keys=keys, ahead=ahead)
         for row in self._rows(db):
             if keys is not None and row["key"] not in keys:
                 continue
@@ -751,6 +805,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
             row = next((r for r in self._rows(db) if r["key"] == occurrence_id), None)
             if row is None:
                 return dict(status="not_found")
+            if decision == "reauthorize" and (refusal := self.pickup_refusal(db, expected)):
+                return refusal
             with self.completion.store.locked() as completion:
                 saved = completion.execute(
                     "SELECT * FROM occurrences WHERE id=?", (row["key"],)
@@ -898,7 +954,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
         with self.store.locked() as db:
             if action in {"ready", "every"}:
                 if not self._active(db):
-                    return dict(status="inactive")
+                    return self.pickup_refusal(db) or dict(status="inactive")
                 if not self.local_mode and (not self.origin or not self.write_link):
                     return dict(status="setup_required", reason="task_link_writer_unavailable")
                 try:
@@ -908,6 +964,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     return dict(self._action_result(db), status="conflict", reason="other_mac",
                                 mac=other.claim["mac"])
             elif action == "rerun":
+                if refusal := self.pickup_refusal(db, expected):
+                    return refusal
                 rows = self._rows(db)
                 row = next((r for r in rows if r["key"] == occurrence_id), None)
                 if row is None:
@@ -930,8 +988,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 if expected not in baseline or Completion._copied(expected, baseline):
                     raise ValueError("changed or ambiguous source")
                 with self.admission.serialized() as conn:
-                    row["stop_intent"] = True
-                    self._save(db, row)
+                    self._press_stop(db, row)
                     self._finish_stop(db, row, conn)
                 if row["status"] != "stopped":
                     return dict(status="needs_reconciliation", task=row)
@@ -951,23 +1008,52 @@ self._body_notes(original) + "\nNever complete the source reminder."
                         return dict(status="waiting_source", reason="waiting for Reminders",
                                     task=row)
                     if row["status"] == "result":
+                        control = self.control_factory(conn, self.admission.kb)
+                        if run_id is not None and not same_run(
+                                run_id, result_run(control.observe(row["task_id"]))):
+                            raise ResultChanged()  # a newer result than the one on screen
                         row["accept_intent"] = True
                         self._save(db, row)
-                        self._accept(db, row, self.control_factory(conn, self.admission.kb))
+                        try:
+                            self._accept(db, row, control, result=run_id)
+                        except UnsupportedControl as exc:
+                            # Hermes did not accept: nothing is left to finish, and a result it
+                            # can never take offers Retry (as a one-off's does).
+                            row.pop("accept_intent", None)
+                            if isinstance(exc, AcceptRefused):
+                                row["accept_refused"] = dict(
+                                    run_id=result_run(control.observe(row["task_id"])),
+                                    reason=str(exc), kind=exc.kind)
+                            self._save(db, row)
+                            raise
             elif action == "retry":
                 row = next((r for r in self._rows(db) if r["key"] == occurrence_id), None)
                 if row is None:
                     raise ValueError("unknown occurrence")
+                if refusal := self.pickup_refusal(db, row["expected"]):
+                    return refusal
+                reopened = False
                 with self.admission.serialized() as conn:
                     row = self._observe(db, row, conn)
-                    recovery = Recovery(self.control_factory(conn, self.admission.kb))
-                    if (
-                        row.get("guard", {}).get("status") != "active"
-                        or run_id is None
-                        or not recovery.permit(row, deliberate=True, run_id=run_id)
-                    ):
-                        raise ValueError("attempt requires reconciliation")
-                    self._save(db, row)
+                    refused = row.get("accept_refused") or {}
+                    if run_id is not None and refused.get("run_id") == run_id:
+                        # Accept refused this result for good: the same chat is asked for one
+                        # that covers its newest message (recovery.retry_result).
+                        if not retry_result(self, db, row, conn, run_id):
+                            raise ValueError("attempt requires reconciliation")
+                        reopened = True
+                    else:
+                        recovery = Recovery(self.control_factory(conn, self.admission.kb))
+                        if (
+                            row.get("guard", {}).get("status") != "active"
+                            or run_id is None
+                            or not recovery.permit(row, deliberate=True, run_id=run_id)
+                        ):
+                            raise ValueError("attempt requires reconciliation")
+                        self._save(db, row)
+                if reopened:
+                    # Outside the admission lock: Ready takes it itself (it is not re-entrant).
+                    self.admission.ready(row["task_id"], resources=row["resources"])
             elif action != "tick":
                 raise ValueError("unsupported occurrence action")
             return self._action_result(db) if action == "accept" else self._tick(db)

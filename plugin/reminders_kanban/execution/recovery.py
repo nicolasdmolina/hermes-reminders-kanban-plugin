@@ -1,6 +1,10 @@
 """Attempt-scoped recovery. Evidence enters only through the trusted owner API."""
 
-from datetime import UTC, datetime, timedelta
+
+def result_run(observation):
+    """The run whose result is on the card: the newest one that handed back for review."""
+    return next((r.get("id") for r in reversed(observation.get("runs") or [])
+                 if r.get("outcome") == "review_requested"), None)
 
 
 def failure(observation):
@@ -12,23 +16,15 @@ def failure(observation):
     run = next((r for r in reversed(runs) if r.get("outcome") != "scheduled"), None)
     if run is None or not run.get("ended_at"):
         return None
-    metadata = run.get("metadata") or {}
-    code = metadata.get("exit_code")
-    if code == 78:
-        cause = "access"
-    elif run.get("outcome") == "rate_limited":
-        cause = "capacity"
-    elif (run.get("outcome") == "blocked"
-          and observation.get("task", {}).get("block_kind") == "needs_input"):
+    if (run.get("outcome") == "blocked"
+            and observation.get("task", {}).get("block_kind") == "needs_input"):
         # Explicitly answered questions continue from the same retained blocked run.
         return None
-    elif run.get("outcome") in {"completed", "review_requested"}:
+    if run.get("outcome") in {"completed", "review_requested"}:
         return None
-    else:
-        # Reclaimed, timed-out and unknown terminal outcomes are interruptions,
-        # never evidence that repeating external actions is safe.
-        cause = "ordinary"
-    return run, cause
+    # Crashed, blocked, reclaimed, timed-out and unknown terminal outcomes are interruptions,
+    # never evidence that repeating external actions is safe. The store produces no other cause.
+    return run, "ordinary"
 
 
 class Recovery:
@@ -36,11 +32,20 @@ class Recovery:
         self.control = control
 
     def observe(self, row):
-        observed = self.control.observe(row["task_id"])
+        state = self.current(row, self.control.observe(row["task_id"]))
+        if state is None:
+            row.pop("recovery", None)
+        else:
+            row["recovery"] = state
+        return row
+
+    def current(self, row, observed):
+        """The recovery the observed failure needs, or None: the row's own while it is for that
+        run, else a new one that needs a check. ``observe`` saves it; a read shows it before the
+        owner's next tick does, so a failure never reads without what it needs (#230)."""
         found = failure(observed)
         if found is None:
-            row.pop("recovery", None)
-            return row
+            return None
         run, cause = found
         state = row.get("recovery")
         if not state or state["run_id"] != run["id"]:
@@ -49,31 +54,21 @@ class Recovery:
                 cause=cause,
                 reconciliation="required",
                 evidence=None,
+                # Kept so the row's shape stays the same for the board; nothing sets them now.
                 access_repaired=False,
                 authorized=False,
                 next_check_at=None,
             )
-        # Only native cooldown is known. It is not a provider reset or funding promise.
-        if cause == "capacity":
-            ended = datetime.fromtimestamp(run["ended_at"], UTC)
-            seconds = self.control.backend._resolve_rate_limit_cooldown_seconds()
-            state["next_check_at"] = (ended + timedelta(seconds=seconds)).isoformat()
+        # A row saved before 0.1.0-beta.3 may still carry a cause the store no longer reports.
+        state = dict(state, cause=cause, access_repaired=False, next_check_at=None)
         state["occupied"] = observed.get(
             "host_status"
         ) == "running" or not self.control._workers_stopped(row["task_id"])
-        state["column"] = "In progress" if state["cause"] == "capacity" else "Needs you"
-        state["action"] = {
-            "capacity": "wait",
-            "balance": "fund_account",
-            "access": "repair_access",
-            "ordinary": "retry",
-        }[state["cause"]]
-        if state["reconciliation"] != "resolved":
-            state.update(column="Needs you", action="reconcile")
-        row["recovery"] = state
-        return row
+        state.update(column="Needs you",
+                     action="retry" if state["reconciliation"] == "resolved" else "reconcile")
+        return state
 
-    def reconcile(self, row, *, run_id, evidence, cause=None, access_repaired=False):
+    def reconcile(self, row, *, run_id, evidence):
         """Owner-only receipt after inspecting actual external outcomes, never HTTP input.
 
         Evidence must describe completed effects and safe remaining work; it is passed
@@ -85,14 +80,7 @@ class Recovery:
             raise ValueError("stale attempt or worker still alive")
         if not isinstance(evidence, str) or not evidence.strip():
             raise ValueError("inspected external outcomes required")
-        if cause is not None:
-            if state["cause"] not in {"capacity", "balance"} or cause not in {
-                "capacity",
-                "balance",
-            }:
-                raise ValueError("only quota cause refinement is supported")
-            state["cause"] = cause
-        state.update(reconciliation="resolved", evidence=evidence, access_repaired=access_repaired)
+        state.update(reconciliation="resolved", evidence=evidence)
         return self.observe(row)
 
     def permit(self, row, *, deliberate=False, run_id=None):
@@ -104,14 +92,7 @@ class Recovery:
             return False
         if state["occupied"] or state["reconciliation"] != "resolved":
             return False
-        if state["cause"] == "ordinary" and not (deliberate or state["authorized"]):
-            return False
-        if state["cause"] == "access" and not state["access_repaired"]:
-            return False
-        # Native admission checks cooldown again before spawning.
-        if state["next_check_at"] and datetime.now(UTC) < datetime.fromisoformat(
-            state["next_check_at"]
-        ):
+        if not (deliberate or state["authorized"]):
             return False
         self.control.comment(
             row["task_id"],
@@ -137,3 +118,18 @@ def reconcile(owner, source_id, **receipt):
                 raise ValueError("source does not authorize recovery")
             Recovery(owner.control_factory(conn, owner.admission.kb)).reconcile(row, **receipt)
             return owner._save(db, row)
+
+
+def retry_result(owner, db, row, conn, run_id):
+    """Retry a result Accept refused for good: the same chat is asked for one that covers its
+    newest message (a new chat if it was deleted). Only while that result is still the card's."""
+    control = owner.control_factory(conn, owner.admission.kb)
+    observed = control.observe(row["task_id"])
+    if (row.get("guard", {}).get("status") != "active" or row.get("stop_intent")
+            or observed["state"] != "result" or result_run(observed) != run_id
+            or not control.retry_result(row["task_id"])):
+        return False
+    row["status"] = "ready"
+    row.pop("accept_refused", None)
+    owner._save(db, row)
+    return True

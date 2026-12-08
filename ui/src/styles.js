@@ -1,10 +1,12 @@
 // Plugin CSS. A disk plugin can't rely on the host's compiled Tailwind classes,
 // so each feature folder ships a scoped .css file (classes prefixed `rk-`, colors
 // from host `var(--ui-*)` tokens and the plugin's derived `--rk-*` tokens in theme/tokens.css)
-// and registers it here at import time. The token sheet always mounts first.
+// and registers it here at import time. The token sheet always mounts first, then the shared look
+// of the host's buttons on plugin surfaces, so a feature's own rule for one control still wins.
+import controls from './theme/controls.css'
 import tokens from './theme/tokens.css'
 
-const sheets = [tokens]
+const sheets = [tokens, controls]
 
 export function defineStyles(css) {
   sheets.push(css)

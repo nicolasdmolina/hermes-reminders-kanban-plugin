@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from reminders_kanban.process_env import child_env
+
 HELPER_SOURCE = Path(__file__).resolve().parents[2] / "native" / "reminders-helper"
 LEGACY_DIR = Path(tempfile.gettempdir()) / "reminders-kanban-helper"
 BUILD_DIR = Path.home() / "Library/Caches/reminders-kanban/helper"
@@ -49,16 +51,16 @@ def _lock(*, shared=False):
 def _verify(app, identity=None):
     try:
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)],
-                       check=True, capture_output=True, timeout=20)
+                       check=True, capture_output=True, timeout=20, env=child_env())
         signed = subprocess.run(["codesign", "-dvv", str(app)], check=True,
-                                capture_output=True, text=True, timeout=20)
+                                capture_output=True, text=True, timeout=20, env=child_env())
         if "Signature=adhoc" in signed.stderr or "Authority=" not in signed.stderr:
             raise HelperError("signing_required", "Helper requires a persistent signing identity")
         if identity:
             # "-R=<text>" is a requirement; a bare "-R <text>" is read as a file path.
             subprocess.run(["codesign", "--verify", "--strict",
                             f'-R=certificate leaf = H"{identity}"', str(app)],
-                           check=True, capture_output=True, timeout=20)
+                           check=True, capture_output=True, timeout=20, env=child_env())
     except (OSError, subprocess.SubprocessError) as exc:
         raise HelperError("signing_required", "Prepare Reminders access again") from exc
 
@@ -155,7 +157,8 @@ def _helper_app() -> Path:
                 subprocess.run(
                     [str(HELPER_SOURCE / "build.sh"), tmp], check=True,
                     capture_output=True, text=True,
-                    env=dict(os.environ, RK_COMPILE_ONLY="0", RK_SIGNING_IDENTITY=identity),
+                    env=child_env(RK_COMPILE_ONLY="0", RK_SIGNING_IDENTITY=identity,
+                                  RK_MACOS_TARGET=os.environ.get("RK_MACOS_TARGET", "14.0")),
                     timeout=180,
                 )
         except subprocess.CalledProcessError as exc:
@@ -201,11 +204,45 @@ def still_running(request: str | None = None) -> bool:
     """
     try:
         found = subprocess.run(
-            ["pgrep", "-f", re.escape(request or APP_NAME)], capture_output=True, timeout=10
+            ["pgrep", "-f", re.escape(request or APP_NAME)], capture_output=True, timeout=10,
+            env=child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return True
     return found.returncode != 1
+
+
+# A create's answer is the only record of which reminder it made. When the backend stops waiting
+# for one, its request folder stays for `late_answer` (the helper may still write there) until the
+# settle that reads it calls `forget`. Every other op's folder goes as soon as it returns.
+KEEP_LATE = {"human-create"}
+FOLDER_PREFIX = "rk-helper-"
+
+
+def _kept(request: str | None) -> Path | None:
+    """The folder `run` made for `request`, or None for any other path."""
+    if not request:
+        return None
+    path = Path(request)
+    folder = path.parent
+    if path.name != "request.json" or not folder.name.startswith(FOLDER_PREFIX):
+        return None
+    return folder if folder.parent == Path(tempfile.gettempdir()) else None
+
+
+def late_answer(request: str | None) -> dict | None:
+    """The answer a helper wrote after `run` stopped waiting (HelperError.request), or None."""
+    folder = _kept(request)
+    try:
+        return json.loads((folder / "response.json").read_text()) if folder else None
+    except (OSError, ValueError):
+        return None
+
+
+def forget(request: str | None) -> None:
+    """Removes the folder kept for an unanswered request once it is settled."""
+    if folder := _kept(request):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def run(op: str, timeout: float = 60, **fields: Any) -> Any:
@@ -218,31 +255,41 @@ def run(op: str, timeout: float = 60, **fields: Any) -> Any:
 
     if status := prerequisite():
         raise HelperError(status, MESSAGES[status])
-    with _running_app() as app, tempfile.TemporaryDirectory() as tmp:
-        request = Path(tmp) / "request.json"
-        response = Path(tmp) / "response.json"
-        request.write_text(json.dumps({"op": op, **fields}))
-        # The helper writes its response atomically, so its existence means the op finished.
-        # open -W is not used: it races with the helper's fast exit and reports failure.
-        try:
-            subprocess.run(
-                ["open", "-n", str(app), "--args", str(request), str(response)],
-                capture_output=True,
-                timeout=timeout,
-                check=True,
-            )
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
-            raise HelperError(
-                "uncertain", f"helper launch interrupted for {op}", request=str(request)
-            ) from exc
-        deadline = time.monotonic() + timeout
-        while not response.exists():
-            if time.monotonic() > deadline:
-                raise HelperError(
-                    "uncertain", f"helper did not finish {op} in {timeout}s", request=str(request)
+    folder = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX))
+    keep = False
+    try:
+        with _running_app() as app:
+            request = folder / "request.json"
+            response = folder / "response.json"
+            request.write_text(json.dumps({"op": op, **fields}))
+            # The helper writes its response atomically, so its existence means the op finished.
+            # open -W is not used: it races with the helper's fast exit and reports failure.
+            try:
+                subprocess.run(
+                    ["open", "-n", str(app), "--args", str(request), str(response)],
+                    capture_output=True,
+                    timeout=timeout,
+                    check=True,
+                    env=child_env(),
                 )
-            time.sleep(0.05)
-        body = json.loads(response.read_text())
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+                keep = op in KEEP_LATE
+                raise HelperError(
+                    "uncertain", f"helper launch interrupted for {op}", request=str(request)
+                ) from exc
+            deadline = time.monotonic() + timeout
+            while not response.exists():
+                if time.monotonic() > deadline:
+                    keep = op in KEEP_LATE
+                    raise HelperError(
+                        "uncertain", f"helper did not finish {op} in {timeout}s",
+                        request=str(request),
+                    )
+                time.sleep(0.05)
+            body = json.loads(response.read_text())
+    finally:
+        if not keep:
+            shutil.rmtree(folder, ignore_errors=True)
     if body.get("ok"):
         return body.get("result")
     error = body.get("error", {})

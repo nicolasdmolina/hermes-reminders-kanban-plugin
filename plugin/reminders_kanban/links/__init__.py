@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import uuid4
 
+from reminders_kanban.execution.recovery import result_run
+
 PREFIX = "/api/plugins/reminders-kanban/task-links"
 # The browser page (dashboard plugin tab) that renders a destination; it calls PREFIX.
 PAGE = "/reminders"
@@ -108,6 +110,8 @@ class Links:
         """This install's id: the owner in every link and claim it writes. Minted on demand, so
         it exists before the first claim is written. create=False only reads (None if unset)."""
         row = self._read("SELECT id FROM owner")
+        if len(row) > 1:
+            raise ValueError("multiple install identities")
         if row or not create:
             return row[0][0] if row else None
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -244,6 +248,8 @@ class Links:
                 "actions": actions,
                 "question": observed["summary"] if state == "question" else None,
                 "result": delivered_result(observed) if state in {"result", "done"} else None,
+                # The run whose result this shows: Accept names it, so a newer one is refused.
+                "result_run": result_run(observed) if state == "result" else None,
                 "comments": observed["comments"],
                 "attempts": observed["runs"],
                 "transcript_mode": "read_only",

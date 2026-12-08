@@ -5,6 +5,7 @@
 import { Button, Codicon, StatusDot } from '@hermes/plugin-sdk'
 
 import { defineStyles } from '../styles.js'
+import { ListDot } from '../theme/ListDot.jsx'
 import css from './task.css'
 
 defineStyles(css)
@@ -16,7 +17,8 @@ const HOST_DOT = { attention: 'warn', danger: 'bad', muted: 'muted' }
 /** tone: attention | active | danger | done | agent | muted */
 export function StatusPill({ label, tone = 'muted' }) {
   return (
-    <span className="rk-pill" data-tone={tone}>
+    // Keyed on its words: a new status eases in instead of swapping.
+    <span className="rk-pill" data-tone={tone} key={label}>
       {HOST_DOT[tone] ? (
         <StatusDot className="rk-pill-host-dot" tone={HOST_DOT[tone]} />
       ) : (
@@ -27,7 +29,7 @@ export function StatusPill({ label, tone = 'muted' }) {
   )
 }
 
-/** items: [{ label, tone? }]; empty labels are skipped. */
+/** items: [{ label, tone?, sr?, dot? }], dot a list color token; empty labels are skipped. */
 export function MetaPills({ items }) {
   const shown = items.filter(item => item?.label)
   if (!shown.length) return null
@@ -36,6 +38,7 @@ export function MetaPills({ items }) {
       {shown.map((item, index) => (
         <span className="rk-meta-pill" data-tone={item.tone} key={index}>
           {item.sr && <span className="rk-sr">{item.sr} </span>}
+          {item.dot && <ListDot token={item.dot} />}
           {item.label}
         </span>
       ))}

@@ -13,7 +13,14 @@
   --ui-green: var(--color-success);
   --ui-success: var(--color-success);
   --ui-yellow: var(--color-warning);
+  /* The rest of the list color palette. This page shows no list dot; these keep the shared list
+     tokens valid. */
+  --ui-red: var(--color-destructive);
+  --ui-orange: var(--color-warning);
+  --ui-cyan: var(--color-primary);
+  --ui-purple: var(--color-primary);
   --ui-stroke-tertiary: var(--color-border);
+  --ui-row-hover-background: color-mix(in srgb, var(--midground) 6%, transparent);
   --dt-primary: var(--color-primary);
   --dt-destructive: var(--color-destructive);
   --dt-ring: var(--color-ring);

@@ -87,6 +87,24 @@ def test_classification_preserves_detail(tmp_path, source):
     assert body["cards"][2]["recurring"]
 
 
+def test_each_list_carries_its_apple_color_or_null(tmp_path, source):
+    source["lists"] = [
+        {"id": "a", "title": "Work", "writable": True, "color": "#1BADF8"},
+        {"id": "b", "title": "Shared", "writable": False, "color": None},
+        {"id": "c", "title": "Older helper", "writable": True},
+    ]
+    c = client(tmp_path)
+    body = c.put(PREFIX + "/setup", json={"selected_list_ids": ["a", "b", "c"]}).json()
+    assert body["status"] == "ready"
+    assert body["cards"][0]["source"] == source["rows"][0]
+    colors = {"a": "#1BADF8", "b": None, "c": None}
+    assert {x["id"]: x["color"] for x in body["lists"]} == colors
+    assert [x["title"] for x in body["lists"]] == [x["title"] for x in source["lists"]]
+    assert client(tmp_path).get(PREFIX + "/setup").json()["lists"] == body["lists"]
+    assert c.get(PREFIX + "/preview").json()["lists"] == body["lists"]
+    assert source["calls"] == ["lists", "read_many", "lists", "read_many"]
+
+
 @pytest.mark.parametrize(
     "error,status",
     [("access_denied", "access_denied"), ("failed", "read_failure"), ("uncertain", "read_failure")],

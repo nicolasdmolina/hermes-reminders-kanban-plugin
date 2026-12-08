@@ -1,10 +1,11 @@
-/* First-run setup: connect, choose lists, review. Centered, flat, host tokens only. */
+/* First-run setup: connect, choose lists, review. Centered horizontally and pinned to the same
+   top offset on every step, so the step bar stays put as the steps change. Flat, host tokens only. */
 .rk-setup {
   display: flex;
   width: min(30rem, 100%);
   flex-direction: column;
   gap: 1.25rem;
-  margin: auto;
+  margin: 0 auto;
 }
 .rk-steps {
   display: flex;

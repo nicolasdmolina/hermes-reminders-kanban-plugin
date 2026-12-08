@@ -210,7 +210,7 @@ def _default_key(card):
     if column == "Ready for Agent":
         return (_time_key(card.get("ready_at")), ident)
     if column == "In progress":
-        # Active work sorts before an automatic capacity wait.
+        # Active work sorts before waiting work.
         waiting = 1 if card.get("waiting") is True else 0
         return (waiting, _time_key(card.get("started_at")), ident)
     if column == "Needs you":

@@ -1,0 +1,116 @@
+/* Lists control and spotlight (ticket 170). */
+
+/* Choose lists, then one toggle per list. It takes the room the header row has left and scrolls
+   sideways past that, so many lists never push the header onto more rows. */
+.rk-legend {
+  display: flex;
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: max-content;
+  align-items: center;
+  gap: 0.125rem;
+}
+.rk-legend-lists {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.125rem;
+  /* Room for the focus ring, which a scroller would clip. */
+  margin: -0.25rem;
+  padding: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* A clipped side fades, only while something is hidden behind it (the host's scroll-fade-y,
+     sideways). The mask reads only alpha, so any opaque color draws it. */
+  --rk-fade-size: 1.25rem;
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    currentColor calc(var(--rk-fade-size) * var(--rk-fade-start)),
+    currentColor calc(100% - var(--rk-fade-size) * var(--rk-fade-end)),
+    transparent 100%
+  );
+  animation:
+    rk-fade-start linear both,
+    rk-fade-end linear both;
+  animation-timeline: scroll(self inline), scroll(self inline);
+  animation-range:
+    0 var(--rk-fade-size),
+    calc(100% - var(--rk-fade-size)) 100%;
+}
+@property --rk-fade-start {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@property --rk-fade-end {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+@keyframes rk-fade-start {
+  to {
+    --rk-fade-start: 1;
+  }
+}
+@keyframes rk-fade-end {
+  from {
+    --rk-fade-end: 1;
+  }
+}
+.rk-list-toggle {
+  max-width: 11rem;
+  color: var(--rk-text-secondary);
+}
+.rk-list-toggle:hover,
+.rk-list-toggle[aria-pressed='true'] {
+  color: var(--rk-text-primary);
+}
+/* Pressed reads like the View trigger's engaged state: the host's active-control fill. */
+.rk-list-toggle[aria-pressed='true'] {
+  background: var(--ui-control-active-background);
+}
+.rk-list-toggle > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-lists-trigger .rk-list-dot,
+.rk-list-toggle .rk-list-dot {
+  margin-inline-end: 0;
+}
+
+/* A card outside the spotlit list recedes onto the page: no tile or pill fills, a hairline edge,
+   its title one step down the text ladder. Every --rk-text-* step holds 4.5:1, and tokens.css
+   gives a dimmed card the page's ink bounds, so it stays readable. It stays a button in its
+   place; hover and focus bring the tile back. */
+.rk-card[data-dimmed]:not(:hover, :focus-visible) {
+  outline: 1px solid var(--ui-stroke-tertiary);
+  outline-offset: -1px;
+  background: transparent;
+}
+/* Full opacity even while saving: the spinner shows that, and a faded tertiary title drops under 4.5:1. */
+.rk-card[data-dimmed]:not(:hover, :focus-visible) .rk-card-title {
+  color: var(--rk-text-tertiary);
+  opacity: 1;
+}
+/* What a Needs you card waits on steps down with its title, as a dimmed list row's does. */
+.rk-card[data-dimmed]:not(:hover, :focus-visible) .rk-card-asks {
+  color: var(--rk-text-quaternary);
+}
+.rk-card[data-dimmed]:not(:hover, :focus-visible) .rk-due {
+  background: transparent;
+}
+.rk-card[data-dimmed]:not(:hover, :focus-visible) .arc-border {
+  opacity: 0.35;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rk-card-title,
+  .rk-card-asks,
+  .rk-card-meta,
+  .rk-due {
+    transition:
+      color 150ms ease-out,
+      background-color 150ms ease-out;
+  }
+}

@@ -129,17 +129,17 @@ class Worker:
     def _workers_stopped(self, task):
         return True
 
-    def pause(self, task):
+    def pause(self, task, **_):
         self.tasks[task] = "paused"
         self.log.append(("pause", task))
         return dict(worker_stop_verified=True)
 
-    def stop(self, task):
+    def stop(self, task, **_):
         self.tasks[task] = "stopped"
         self.log.append(("stop", task))
         return dict(worker_stop_verified=True)
 
-    def accept(self, task):
+    def accept(self, task, checked_off=False, result=None):
         assert self.tasks[task] == "result"
         self.tasks[task] = "done"
         self.log.append(("accept", task))

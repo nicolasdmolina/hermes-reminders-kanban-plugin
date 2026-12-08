@@ -14,6 +14,7 @@ import { stopOutcome } from '../lib/delegation-outcomes.js'
 import { takeOverRequest } from '../lib/elsewhere.js'
 import { placeCards } from '../lib/placement.js'
 import { classifyError } from '../lib/state.js'
+import { noteRanAgain } from '../questions/feed.js'
 
 // Same cadence as ticket 13's one-off tick: one at a time, only while the board is visible.
 const TICK_MS = 20_000
@@ -244,7 +245,10 @@ export function useRecurring(scope, delegation, { onChoose } = {}) {
       }
       const answer = await postOccurrences(scope, { action: 'rerun', occurrence_id: row?.key, expected })
       const outcome = occurrenceOutcome(answer, 'rerun', target)
-      if (outcome.result?.status === 'ok') created([answer?.task?.key])
+      if (outcome.result?.status === 'ok') {
+        created([answer?.task?.key])
+        noteRanAgain(scope, row?.task_id, { taskId: answer?.task?.task_id, occurrenceId: answer?.task?.key })
+      }
       setRefusals(current => {
         const next = { ...current }
         if (outcome.result?.status === 'ok') delete next[row?.key]

@@ -106,6 +106,15 @@ test('host errors map to the recovery the contract asks for', () => {
   assert.equal(classifyError(new SupersededError()).kind, 'superseded')
 })
 
+test('a late answer is told apart from an unreachable Hermes', () => {
+  // What Desktop's main process rejects with at the request deadline, through IPC.
+  const late = new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 90000ms")
+  assert.deepEqual(classifyError(late), { kind: 'unavailable_host', status: null, timedOut: true })
+  for (const message of ['connect ECONNREFUSED 127.0.0.1:9119', 'Hermes desktop bridge unavailable', '504: Timed out upstream', 'socket hang up', 'Timed out connecting to Hermes backend after 15000ms', "Error invoking remote method 'hermes:api': Error: 504: Timed out connecting to Hermes backend after 90000ms", 'Backend start timed out']) {
+    assert.equal(classifyError(new Error(message)).timedOut, undefined, message)
+  }
+})
+
 test('late responses from a previous connection never change the screen', () => {
   const ready = envelope('ready', { ...selected, cards: [card], observed_at: 'x' })
   const view = deriveView({ preview: ready, previewError: { kind: 'superseded' } })

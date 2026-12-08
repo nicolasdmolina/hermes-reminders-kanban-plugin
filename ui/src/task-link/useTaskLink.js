@@ -4,6 +4,9 @@ import { attentionFor, classifyLinkError, inputMode, replyAttention, resolverPat
 import { occurrenceAttention } from '../lib/occurrences.js'
 
 const POLL_MS = 15_000
+// A question or result waits this long for its reply controls (a question's choices), so the two
+// show together instead of the reply box flashing before the choices replace it (#171).
+export const CONTROLS_WAIT_MS = 1_000
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 
 /** Reads and polls one destination. Late answers (a newer read started) are dropped. */
@@ -34,16 +37,25 @@ export function useTaskLink(dest, api, onTitle, knownTask) {
         }
         onTitle?.(response.title ?? null)
         taskId.current = view.taskId
-        setLoad({ phase: 'ready', view, problem: null, readAt: CLOCK.format(new Date()) })
-        if (inputMode(view)) {
-          // The /attention feed holds every task's reply token, one-off or a repeating reminder's
-          // occurrence (ticket 35); an occurrence's /occurrences row says whether it can be reviewed.
-          const [feed, occ] = await Promise.allSettled([api.get('/attention'), api.get('/occurrences')])
-          if (mine === generation.current) {
-            const own = occ.status === 'fulfilled' ? occurrenceAttention(occ.value, view.taskId) : undefined
-            setAttention(replyAttention(feed.status === 'fulfilled' ? attentionFor(feed.value, view.taskId) : null, own))
-          }
+        const shown = { phase: 'ready', view, problem: null, readAt: CLOCK.format(new Date()) }
+        if (!inputMode(view)) {
+          setLoad(shown)
+          return
         }
+        // The /attention feed holds every task's reply token, one-off or a repeating reminder's
+        // occurrence (ticket 35); an occurrence's /occurrences row says whether it can be reviewed.
+        const reading = Promise.allSettled([api.get('/attention'), api.get('/occurrences')]).then(([feed, occ]) => {
+          const own = occ.status === 'fulfilled' ? occurrenceAttention(occ.value, view.taskId) : undefined
+          return replyAttention(feed.status === 'fulfilled' ? attentionFor(feed.value, view.taskId) : null, own)
+        })
+        // Shown with its controls in one render when they answer in time; a slow read never holds it.
+        let timer
+        const early = await Promise.race([reading, new Promise(resolve => (timer = setTimeout(resolve, CONTROLS_WAIT_MS, null)))])
+        clearTimeout(timer)
+        if (mine !== generation.current) return
+        setLoad(shown)
+        const controls = early ?? (await reading)
+        if (mine === generation.current) setAttention(controls)
       } catch (error) {
         if (mine !== generation.current) return
         const kind = classifyLinkError(error)

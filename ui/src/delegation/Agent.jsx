@@ -1,15 +1,18 @@
 // Agent work on a card and in its task dialog: the state line in the tile's meta row, the
 // dialog's Delegate action (the keyboard path for dragging into Ready for Agent), and the
 // dialog's agent actions (Resume after changed instructions; stopping goes through Reminders).
-import { Button, Codicon, Tip } from '@hermes/plugin-sdk'
+import { Button, Codicon, Tip, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 
-import { openRemindersApp, pluginContext } from '../api/client.js'
-import { rerunToConfirm } from '../lib/delegation-outcomes.js'
+import { openRemindersApp } from '../api/client.js'
+import { PICKUP_HELD_WHY } from '../lib/agent-settings.js'
+import { problemText, rerunToConfirm } from '../lib/delegation-outcomes.js'
 import { confirmArmed, elsewhereDialog, theirTaskLink } from '../lib/elsewhere.js'
 import { moveVerdict } from '../lib/moves.js'
 import { isRecurring, SCOPES } from '../lib/occurrences.js'
 import { HELD, heldReason, SOURCE_WAIT } from '../lib/reconciliation.js'
+import { openElsewhere } from './openElsewhere.js'
+import { $selectedElsewhere, openSelected } from './usePickupOwner.js'
 import './styles.js'
 
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
@@ -19,7 +22,7 @@ export function AgentStatus({ agent }) {
   if (!agent) return null
   const next = agent.nextCheckAt ? CLOCK.format(new Date(agent.nextCheckAt)) : null
   return (
-    <span className="rk-agent-state" data-action={agent.action ?? undefined} data-tone={agent.tone}>
+    <span className="rk-agent-state" data-action={agent.action ?? undefined} data-tone={agent.tone} key={agent.label}>
       <span aria-hidden className="rk-agent-dot" data-tone={agent.tone} />
       {agent.label}
       {next && <span className="rk-agent-next">Next check {next}</span>}
@@ -33,6 +36,7 @@ export function AgentStatus({ agent }) {
  *  activation; Delegate is its one way in, so it sends the same `ready` action directly. */
 /** askFirst: opened by dragging a stopped task Hermes had started to Ready: start on the Run again ask. */
 export function DelegateAction({ askFirst = false, card, delegation, editor }) {
+  const elsewhere = useValue($selectedElsewhere)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState(null)
   // A stopped task Hermes was partway through: the run it would repeat, while asking.
@@ -40,22 +44,43 @@ export function DelegateAction({ askFirst = false, card, delegation, editor }) {
   // Guards a second click that lands before the re-render disables the buttons.
   const inFlight = useRef(false)
   // A stopped task is yours again and can be delegated afresh.
-  if (!card || (card.agent && card.agent.status !== 'stopped') || card.finishedBefore || !editor || card.column === 'Done') return null
+  // A card pickup holds before its first prompt (its list or Ready label left pickup) can still be
+  // delegated on purpose: the owner's deliberate Delegate (`ready`) starts it.
+  const held = Boolean(card?.agent?.pickupHeld)
+  if (!card || (card.agent && card.agent.status !== 'stopped' && !held) || card.finishedBefore || !editor || card.column === 'Done') return null
   // Repeating reminders ask which occurrence goes to Hermes, and a stopped occurrence offers Run
   // again: ticket 21's (ui/src/recurring/).
   if (isRecurring(card)) return null
+  if (elsewhere) {
+    return (
+      <div className="rk-agent-actions">
+        <span className="rk-agent-why">{elsewhere.mac} picks up</span>
+        <Button disabled={!elsewhere.connectionId} onClick={() => void openSelected(elsewhere)} size="sm" variant="secondary">
+          Open {elsewhere.mac} board
+        </Button>
+      </div>
+    )
+  }
   // Sent directly (not as a move) when there is no drag to mirror: a Ready-marked card already in
   // Ready for Agent, or a stopped task, whose refusal (an owner check first) shows right here.
   const marked = card.column === 'Ready for Agent' || card.agent?.status === 'stopped'
   const busy = Boolean(editor.pending[card.id]) || sending
   // While this sends, the button says so; a reason shows only for a real refusal or an answer.
-  const verdict = marked
-    ? moveVerdict({ ...card, column: 'To do' }, 'Ready for Agent', { pending: Boolean(editor.unsure), pickup: delegation.pickup })
-    : moveVerdict(card, 'Ready for Agent', { pending: Boolean(editor.unsure), pickup: delegation.pickup })
+  const verdict = held
+    ? delegation.pickup === false
+      ? { refused: 'pickup_off', reason: 'Turn on agent pickup first' }
+      : editor.unsure
+        ? { refused: 'pending' }
+        : null
+    : marked
+      ? moveVerdict({ ...card, column: 'To do' }, 'Ready for Agent', { pending: Boolean(editor.unsure), pickup: delegation.pickup })
+      : moveVerdict(card, 'Ready for Agent', { pending: Boolean(editor.unsure), pickup: delegation.pickup })
   // Pickup that can't be turned on (Hermes dispatches by itself, or its state didn't load) says that,
   // not "turn it on first".
   const unavailable = Boolean(delegation.error) || Boolean(delegation.data && delegation.data.status !== 'ok')
-  const refused = busy ? null : verdict?.refused ? (verdict.refused === 'pickup_off' && unavailable ? "Agent pickup isn't available" : verdict.refused === 'pending' && editor.unsure ? 'Check the last save first' : verdict.reason) : problem
+  // Hermes refuses to start anything here: say that, not a reason about this one reminder.
+  const blocked = delegation.data?.blocked ? problemText({ status: 'attention', reason: delegation.data.blocked }) : null
+  const refused = busy ? null : blocked && verdict?.refused ? blocked : verdict?.refused ? (verdict.refused === 'pickup_off' && unavailable ? "Agent pickup isn't available" : verdict.refused === 'pending' && editor.unsure ? 'Check the last save first' : verdict.reason) : problem
   const finish = () => {
     inFlight.current = false
     setSending(false)
@@ -210,7 +235,7 @@ export function ElsewhereActions({ card, delegation, editor, recurring }) {
         </span>
       )}
       {model.open && (
-        <Button onClick={() => void pluginContext()?.os.openExternal(model.open.url)} size="xs" variant="ghost">
+        <Button onClick={() => void openElsewhere(model.open.url, model.mac)} size="xs" variant="ghost">
           <Codicon name="link-external" size="0.75rem" />
           <span>{model.open.label}</span>
         </Button>
@@ -230,7 +255,7 @@ export function TheirTaskAction({ card }) {
   if (!link) return null
   return (
     <div className="rk-agent-actions">
-      <Button onClick={() => void pluginContext()?.os.openExternal(link.url)} size="xs" variant="ghost">
+      <Button onClick={() => void openElsewhere(link.url, link.mac)} size="xs" variant="ghost">
         <Codicon name="link-external" size="0.75rem" />
         <span>{link.label}</span>
       </Button>
@@ -292,20 +317,15 @@ export function AgentActions({ card, delegation, editor }) {
       </div>
     )
   }
-  // A Stop whose termination is uncertain lands here: say so, with no success state and no Stop.
-  if (agent.status === 'needs_reconciliation' && agent.row?.stop_intent) {
-    return (
-      <div className="rk-agent-actions">
-        <span className="rk-agent-why" data-tone="danger" role="status">
-          Hermes couldn't confirm it stopped. It stays here until that's checked.
-        </span>
-      </div>
-    )
-  }
+  // A Stop whose termination is uncertain: say so, with no success state. Stop stays offered:
+  // pressing it again is the only retry (nothing retries a stop on its own, ADR 004).
+  const stopUnsure = agent.status === 'needs_reconciliation' && Boolean(agent.row?.stop_intent)
   // The card says "Check what happened": the footer says how, and Stop gives the reminder back.
   const unsure = agent.status === 'needs_reconciliation'
   // The link write failed and Hermes won't write it twice: Stop is the way out on the board.
-  const unlinked = agent.status === 'preparation_attention'
+  const unlinked = agent.status === 'preparation_attention' && !agent.pickupHeld
+  // Pickup holds it before its first prompt: say why; Delegate (DelegateAction) starts it anyway.
+  const pickupHeldLine = agent.pickupHeld ? PICKUP_HELD_WHY[agent.heldWhy] ?? PICKUP_HELD_WHY.other : null
   // Resume waits for an owner check the board can't give (ticket 11). Stop still gives the
   // reminder back (ticket 25: after a Reminders outage this is the one way out from here).
   const waiting = agent.action === 'reconcile' && agent.status === 'paused'
@@ -356,7 +376,7 @@ export function AgentActions({ card, delegation, editor }) {
             {problem}
           </span>
         ) : (
-          (held || waiting || unsure || unlinked) && <span className="rk-agent-why">{held ? held.line : waiting ? waitingWhy : unlinked ? "Hermes couldn't add its link to this reminder. Stop it to take it back." : "Hermes couldn't confirm how this ended. Check the reminder in Reminders, or stop it to take it back."}</span>
+          (held || waiting || unsure || unlinked || pickupHeldLine) && <span className="rk-agent-why" data-tone={stopUnsure ? 'danger' : undefined}>{pickupHeldLine ? pickupHeldLine : held ? held.line : waiting ? waitingWhy : unlinked ? "Hermes couldn't add its link to this reminder. Stop it to take it back." : stopUnsure ? "Hermes couldn't confirm it stopped. It stays here until that's checked." : "Hermes couldn't confirm how this ended. Check the reminder in Reminders, or stop it to take it back."}</span>
         )}
         {held && held !== SOURCE_WAIT && (
           <Button onClick={openRemindersApp} size="xs" variant="ghost">

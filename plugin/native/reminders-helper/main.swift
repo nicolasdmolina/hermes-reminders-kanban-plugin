@@ -21,6 +21,7 @@ let handlers: [String: Handler] = [
     "lists": listLists,
     "completion-read": completionRead,
     "complete-occurrence": completeOccurrence,
+    "undo-completion": undoCompletion,
     "completion-fixture": completionFixture,
     "read": readReminder,
     "read_many": readReminders,

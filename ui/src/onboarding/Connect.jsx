@@ -17,7 +17,7 @@ export function ConnectionStatus({ helper, onRetry, pending, profile, view }) {
   const copy = view.helperStatus ? HELPER_STATES[helper.status ?? view.helperStatus] ?? HELPER_STATES.setup_failed : null
   const busy = pending || helper.pending
   const kind = helper.error && classifyError(helper.error).kind
-  const error = kind && kind !== 'superseded' ? (PROBLEMS[kind] ?? PROBLEMS.unavailable_host).title : null
+  const error = kind && kind !== 'superseded' ? (PROBLEMS[kind] ?? PROBLEMS.unavailable_host).title : busy ? null : helper.message
   const working = busy ? helper.action === 'prepare' ? 'Setting up…' : helper.action === 'install_tools' ? 'Opening installer…' : 'Checking…' : null
   const recovery = view.denied || Boolean(copy)
   const retry = () => view.helperStatus ? helper.run('check') : onRetry()

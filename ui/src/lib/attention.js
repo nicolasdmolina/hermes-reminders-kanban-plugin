@@ -1,9 +1,11 @@
 // Needs-you attention from GET /attention, as data the board and notifications use.
 // Pure: no host imports. Contract: reminders_kanban/api/attention-contract.md.
 
+import { agentState, PAUSED } from './placement.js'
 import { currentRecovery, recoveryView } from './recovery.js'
 import { HELD, heldReason, SOURCE_WAIT } from './reconciliation.js'
 import { taskLinkOf } from './task-link.js'
+import { feedSince } from './waiting.js'
 
 /** Event kinds that may notify. Progress, failures and pauses never do (story 47). */
 export const NOTIFY_KINDS = new Set(['question', 'result'])
@@ -61,7 +63,9 @@ export function attentionText(task, event = task?.attention) {
 
 /**
  * Tasks that need you (any required action), questions and results first by their request, then
- * the rest, as { taskId, occurrenceId, sourceId, linkId, ownerId, url, kind, label, short, title, eventId }.
+ * the rest, as { taskId, occurrenceId, sourceId, linkId, ownerId, url, kind, label, short, tone, title,
+ * eventId, since }. tone is the dot its card shows, from the board's own agentState; since is when it
+ * started waiting (epoch ms, or null when unknown).
  */
 export function waitingTasks(feed) {
   if (!ok(feed)) return []
@@ -78,7 +82,10 @@ export function waitingTasks(feed) {
       const held = heldReason(task)
       const sourceWait = task.guard?.status === 'paused' && task.guard.reason === 'source_unavailable'
       const named = held ? HELD[held].label : sourceWait ? SOURCE_WAIT.label : null
-      const action = rec ? { ...base, label: rec.label, short: rec.card } : named ? { ...base, kind: held ? 'held' : 'waiting', label: named, short: named } : base
+      const card = agentState({ ...task, status: task.state }, null, task)
+      // So is any other pause with a reason ("Instructions changed"): never under a bare Paused.
+      const paused = card.status === 'paused' ? PAUSED[task.guard?.reason]?.label : null
+      const action = rec ? { ...base, label: rec.label, short: rec.card } : named ? { ...base, kind: held ? 'held' : 'waiting', label: named, short: named } : paused ? { ...base, label: paused, short: paused } : base
       const destination = task.destination ?? {}
       return {
         taskId: task.task_id,
@@ -88,13 +95,29 @@ export function waitingTasks(feed) {
         ownerId: destination.owner_id ?? null,
         url: destination.url ?? null,
         ...action,
+        tone: card.tone,
         title: taskTitle(task),
+        since: feedSince(task),
         // The token ends in the host's own event id, which orders requests across the board.
         eventId: Number(/:(\d+)$/.exec(task.attention?.token ?? '')?.[1] ?? Number.MAX_SAFE_INTEGER)
       }
     })
     .filter(Boolean)
     .sort((a, b) => a.eventId - b.eventId)
+}
+
+/**
+ * The header menu's sections: waiting entries grouped by what they need (`short`, the card's own
+ * words), each section where its first entry falls and entries in their given order, as
+ * [{ label, tasks }]. One heading per kind instead of the same words on every row.
+ */
+export function waitingGroups(waiting) {
+  const groups = new Map()
+  for (const task of waiting) {
+    if (!groups.has(task.short)) groups.set(task.short, { label: task.short, tasks: [] })
+    groups.get(task.short).tasks.push(task)
+  }
+  return [...groups.values()]
 }
 
 /** The reminder a feed task was delegated from (its persisted source guard). */
@@ -133,6 +156,81 @@ export function openTarget(task, key, cards, dest, occurrences) {
   if (isOccurrenceTask(occurrences, task.task_id, occurrence)) return { card: cards.find(card => card.occurrence?.key === occurrence) ?? null, occurrence }
   if (sourceIdOf(task)) return { card: cards.find(card => !card.occurrence && cardShows(task, card.source, dest(card))) ?? null, occurrence }
   return { card: null, occurrence }
+}
+
+/**
+ * The run an open request lands on: the task asked for or, after Run again, the run that replaced
+ * it, at that run's own occurrence. The chat card's Open on board and a notification for the
+ * stopped run both open the work going on now. Two sources name the replacement, followed to the
+ * newest: the feed's `replaced_by`, and ranAgain(taskId), Run again's own answer on this Desktop
+ * ({ taskId, occurrenceId } or null), so a click needs no feed read made after it. A new run the
+ * read doesn't list yet is the stopped run's entry under the new run's ids (the same reminder and
+ * task link), waiting on nothing. { task, occurrenceId }; task is undefined while the read doesn't
+ * list the task asked for.
+ */
+export function latestRun(tasks, taskId, occurrenceId, ranAgain = () => null) {
+  const find = id => tasks.find(entry => entry.task_id === id)
+  const task = find(taskId)
+  let run = { taskId, occurrenceId: occurrenceId ?? null }
+  for (const seen = new Set([taskId]); ; ) {
+    const replacedBy = find(run.taskId)?.replaced_by
+    const listed = replacedBy ? find(replacedBy) : null
+    const next = listed ? { taskId: listed.task_id, occurrenceId: listed.occurrence_id ?? null } : ranAgain(run.taskId)
+    if (!next?.taskId || seen.has(next.taskId)) break
+    seen.add(next.taskId)
+    run = next
+  }
+  if (run.taskId === taskId) return { task, occurrenceId: run.occurrenceId }
+  const found = find(run.taskId)
+  if (found) return { task: found, occurrenceId: found.occurrence_id ?? run.occurrenceId }
+  const standIn = task && { ...task, task_id: run.taskId, occurrence_id: run.occurrenceId, replaced_by: null, attention: null, required_action: null }
+  return { task: standIn, occurrenceId: run.occurrenceId }
+}
+
+/** A one-off's run after Run again: the row in its reminder's slot of the answer's `tasks` (an
+ *  earlier run is archived under its own `storage_key`), as { taskId, occurrenceId }, or null. */
+export function slotRun(rows, sourceId) {
+  const row = (rows ?? []).find(entry => !entry.storage_key && entry.expected?.id === sourceId)
+  return row?.task_id ? { taskId: row.task_id, occurrenceId: row.key } : null
+}
+
+/** Whether an open request's dialog waits, loading, before showing `task` (latestRun's for
+ *  `taskId`, opening as `kind` on `card`): a run Run again could replace (stopped, or a paused
+ *  occurrence) with no newer run known here, until the first feed read sent after the click
+ *  (`settled`) says whether it was run again elsewhere (another window or Mac). Only its own dialog
+ *  or an occurrence's card shows that exact run; a one-off's card shows its newest run. */
+export function awaitsNewerRun(task, taskId, kind, card, settled) {
+  const exact = kind === 'task' || (kind === 'card' && Boolean(card?.occurrence))
+  return !settled && exact && task.task_id === taskId && (task.state === 'stopped' || task.state === 'paused')
+}
+
+/**
+ * Why a dialog waiting on that read (awaitsNewerRun) can't settle yet, or null (#230): the newest
+ * attention read sent since `since` (the click, or its Try again) failed, thrown (`failedAt`, with
+ * its link problem kind) or answered without tasks (`at`, `ok` false). A good read sent since then
+ * settles the dialog instead, so it never stays loading on a read that won't come.
+ */
+export function readFailure({ at = 0, ok = false, failedAt = 0, problem = null }, since) {
+  if (failedAt >= since && failedAt > at) return problem ?? 'unavailable'
+  if (at >= since && !ok) return 'unavailable'
+  return null
+}
+
+/**
+ * The header menu's entries with each dot taken from the board card a click on the row opens
+ * (openTarget, then openKind 'card'), so a row never disagrees with its card; entries that open
+ * the task's own dialog keep agentState's tone. cards null (no board on screen): unchanged.
+ */
+export function withCardTones(waiting, feed, cards, dest, occurrences) {
+  if (!cards) return waiting
+  const tasks = ok(feed) ? (feed.tasks ?? []) : []
+  return waiting.map(entry => {
+    const task = tasks.find(t => t.task_id === entry.taskId)
+    const { card } = openTarget(task, entry.occurrenceId, cards, dest, occurrences)
+    // Only the card a click opens: a stale card the task's own dialog stands in for lends nothing.
+    const tone = card && openKind(task, card, Boolean(dest(card))) === 'card' ? card.agent?.tone : null
+    return tone ? { ...entry, tone } : entry
+  })
 }
 
 /** Whether a feed task is a repeating reminder's occurrence: GET /occurrences has a row with its key and task. */

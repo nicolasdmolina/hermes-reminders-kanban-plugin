@@ -1,7 +1,7 @@
 import copy
 import sqlite3
 from contextlib import contextmanager
-from datetime import UTC
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -32,7 +32,9 @@ class Source:
 
     def __call__(self, op, **fields):
         if self.denied:
-            raise HelperError("access_denied", "denied")
+            # True, or the helper's own code for the outage (uncertain is a timeout).
+            raise HelperError(self.denied if isinstance(self.denied, str) else "access_denied",
+                              "denied")
         if op == "lists":
             return [dict(id="list", writable=True)]
         if op in {"read_many", "completion-read"}:
@@ -60,6 +62,11 @@ class Owner:
         self.tasks = {}
         self.keys = {}
         self.accepts = 0
+        self.typed = set()  # tasks whose running attempt follows a turn the person typed
+        self.results = {}  # task -> the id of the run whose result is on the card
+
+    def following(self, task):
+        return self.tasks[task] == "active" and task in self.typed
 
     def create(self, key, title, body, **kwargs):
         if key not in self.keys:
@@ -68,20 +75,26 @@ class Owner:
         return self.keys[key]
 
     def observe(self, task):
+        if task in self.results:  # the run whose result is on the card (recovery.result_run)
+            return dict(state=self.tasks[task],
+                        runs=[dict(id=self.results[task], outcome="review_requested")])
         return dict(state=self.tasks[task])
 
     def _workers_stopped(self, task):
         return True
 
-    def pause(self, task):
+    def chat_quiet(self, task):
+        return True
+
+    def pause(self, task, **_):
         self.tasks[task] = "paused"
         return dict(worker_stop_verified=True)
 
-    def stop(self, task):
+    def stop(self, task, **_):
         self.tasks[task] = "stopped"
         return dict(worker_stop_verified=True)
 
-    def accept(self, task):
+    def accept(self, task, checked_off=False, result=None):
         assert self.tasks[task] == "result"
         self.tasks[task] = "done"
         self.accepts += 1
@@ -105,12 +118,22 @@ class Admission:
         self.conn.execute("CREATE TABLE rk_admission (task_id TEXT, park_event INTEGER)")
         self.queue = set()
         self.starts = 0
+        self.held = False
 
     @contextmanager
     def serialized(self):
-        yield self.conn
+        # Like the real one, a file lock no caller may take twice: ready() and admit() take it
+        # themselves, so calling them inside serialized() would hang a real install.
+        assert not self.held, "admission lock taken twice (it is not re-entrant)"
+        self.held = True
+        try:
+            yield self.conn
+        finally:
+            self.held = False
 
-    reading = serialized
+    @contextmanager
+    def reading(self):
+        yield self.conn
 
     def _parked(self, conn, task):
         return task.id in self.queue
@@ -123,10 +146,12 @@ class Admission:
         return dict(effective_limit=3)
 
     def ready(self, task, **kwargs):
+        assert not self.held, "Admission.ready takes the admission lock itself"
         self.queue.add(task)
         self.owner.tasks[task] = "paused"
 
     def admit(self, before_dispatch):
+        assert not self.held, "Admission.admit takes the admission lock itself"
         for task in list(self.queue):
             if before_dispatch(self.conn, task):
                 self.owner.tasks[task] = "active"
@@ -207,6 +232,100 @@ def test_source_completion_distinguishes_running_and_review(setup, phase, accept
     assert result["accepted"] == accepted
     assert result["status"] == ("done" if accepted else "stopped")
     assert source.writes == 0
+
+
+def test_checking_off_a_reviewed_one_off_in_reminders_is_acceptance(setup):
+    """Review round 8 (regression against main): the board's own Accept can never take this
+    result (its turn was interrupted after it handed back). Nicky checking the reminder off in
+    Reminders is his own decision: the tick accepts it with no staleness check and it is Done,
+    instead of the tick failing on every pass."""
+    from test_occurrence import refuse_unless_checked_off
+
+    service, source, owner, admission = setup
+    ready(setup)
+    owner.tasks["0"] = "result"
+    asked = refuse_unless_checked_off(owner)
+    source.rows[0]["completed"] = True  # Nicky, in Reminders
+    row = service.apply("tick")["tasks"][0]
+    assert row["status"] == "done" and row["accepted"] and not row.get("accept_refused")
+    assert asked == [True] and owner.accepts == 1 and source.writes == 0
+    assert service.apply("tick")["tasks"][0]["status"] == "done"
+
+
+def chat_busy_until_told(owner):
+    """Like the real control: a check-off's accept waits while the chat still runs a turn.
+    Returns the list of stops and pauses sent, which a check-off must never add to."""
+    from reminders_kanban.execution import UnsupportedControl
+
+    accept, sent = owner.accept, []
+    owner.busy = False
+
+    def accept_when_quiet(task, checked_off=False, **kwargs):
+        if checked_off and owner.busy:
+            raise UnsupportedControl("the task's chat is still working")
+        return accept(task, checked_off=checked_off, **kwargs)
+
+    def stop(task, **_):
+        sent.append(("stop", task))
+        owner.tasks[task] = "stopped"
+        return dict(worker_stop_verified=True)
+
+    def pause(task, **_):
+        sent.append(("pause", task))
+        owner.tasks[task] = "paused"
+        return dict(worker_stop_verified=True)
+
+    owner.accept, owner.stop, owner.pause = accept_when_quiet, stop, pause
+    return sent
+
+
+@pytest.mark.parametrize("order", ["typed_then_checked_off", "checked_off_then_typed"])
+def test_a_check_off_while_a_typed_follow_up_runs_waits_then_accepts(setup, order):
+    """Gate review at d7ce2e94: Nicky types a follow-up on a Review card and checks the reminder
+    off while Hermes answers. The check-off is his acceptance: the board never stops the chat
+    for it, the card stays Working, and once the turn's result lands the reminder is Done."""
+    service, source, owner, admission = setup
+    ready(setup)
+    owner.tasks["0"] = "result"
+    sent = chat_busy_until_told(owner)
+    if order == "checked_off_then_typed":
+        owner.busy = True  # the typed message is queued in Hermes, not yet followed
+        source.rows[0]["completed"] = True
+        assert service.apply("tick")["tasks"][0]["status"] == "result"
+    owner.tasks["0"] = "active"  # the typed turn took the task back (runner.adopt)
+    owner.typed.add("0")
+    source.rows[0]["completed"] = True  # Nicky, in Reminders
+    for _ in range(2):
+        row = service.apply("tick")["tasks"][0]
+        assert row["status"] == "active" and not row["accepted"], row
+    assert sent == [] and owner.accepts == 0
+    owner.tasks["0"], owner.busy = "result", False  # the follow-up's result landed
+    row = service.apply("tick")["tasks"][0]
+    assert row["status"] == "done" and row["accepted"]
+    assert sent == [] and owner.accepts == 1 and source.writes == 0
+
+
+def test_accept_refuses_a_result_newer_than_the_one_on_screen(setup):
+    """Gate review at d7ce2e94: the popup still shows result A when a typed follow-up hands back
+    B. Accept names the result on screen (its run id): the board refuses it, nothing is accepted
+    or recorded as refused (no Retry), and the route answers ``conflict`` so the popup re-reads
+    and shows B. Accepting B then goes through."""
+    from reminders_kanban.api.delegation import Action, run
+    from reminders_kanban.execution import ResultChanged
+
+    service, source, owner, admission = setup
+    expected = ready(setup)
+    owner.tasks["0"], owner.results["0"] = "result", 7  # B landed; the popup shows run 5 (A)
+    service.apply("tick")
+    with pytest.raises(ResultChanged):
+        service.apply("accept", expected=expected, run_id="5")
+    answer = run(service, Action(action="accept", expected={"id": expected["id"]}, run_id=5))
+    assert answer == {"status": "conflict", "reason": "result_changed"}
+    row = service.preview()["tasks"][0]
+    assert row["status"] == "result" and not row.get("accept_refused")
+    assert not row.get("accept_intent") and owner.accepts == source.writes == 0
+    row = service.apply("accept", expected=expected, run_id=7)["tasks"][0]
+    assert row["status"] == "done" and owner.accepts == source.writes == 1
 
 
 def test_deleted_source_stops(setup):
@@ -316,6 +435,26 @@ def test_link_conflict_stays_parked_and_can_recover(setup):
     assert admission.starts == 1
 
 
+def test_a_preparation_held_before_its_task_exists_waits_from_its_hold(setup):
+    service, source, owner, admission = setup
+    expected = copy.deepcopy(source.rows[0])
+    service.apply("activate")
+
+    def refused(*args, **kwargs):
+        raise ValueError("source changed")
+
+    owner.create = refused
+    before = datetime.now(UTC)
+    try:
+        service.apply("ready", expected=expected)
+    except ValueError:
+        pass
+    service.apply("tick")
+    row = service.preview()["tasks"][0]
+    assert row["status"] == "preparation_attention" and not row.get("task_id")
+    assert before <= datetime.fromisoformat(row["waiting_since"]) <= datetime.now(UTC)
+
+
 def test_stop_replay_and_refresh_never_restart_or_complete(setup):
     service, source, owner, admission = setup
     expected = ready(setup)
@@ -324,7 +463,7 @@ def test_stop_replay_and_refresh_never_restart_or_complete(setup):
     assert response["column"] == "To do" and response["label"] == "Stopped"
     assert response["reminder_owner"] == "human"
     assert not source.rows[0]["completed"] and source.writes == 0
-    owner.stop = lambda _: pytest.fail("duplicate stop")
+    owner.stop = lambda *_, **__: pytest.fail("duplicate stop")
     restarted = Delegation(service.home, admission, call=source, control_factory=lambda *_: owner)
     assert restarted.stop("0")["outcome"] == "already_stopped"
     restarted.apply("tick")
@@ -346,7 +485,7 @@ def test_stop_terminal_noops(setup, state, outcome):
         service.apply("tick")
     else:
         owner.tasks["0"] = state
-    owner.stop = lambda _: pytest.fail("terminal task must not be stopped again")
+    owner.stop = lambda *_, **__: pytest.fail("terminal task must not be stopped again")
     assert service.stop("0")["outcome"] == outcome
     assert source.writes == 0
 
@@ -356,7 +495,7 @@ def test_stop_lost_response_reconciles_termination_only(setup):
     ready(setup)
     original = owner.stop
 
-    def lost(task):
+    def lost(task, **_):
         original(task)
         raise TimeoutError("lost receipt")
 
@@ -393,7 +532,7 @@ def test_terminal_stop_does_not_reread_source(setup):
     service, source, owner, admission = setup
     ready(setup)
     service.stop("0")
-    owner.stop = lambda _: pytest.fail("verified stop must not repeat")
+    owner.stop = lambda *_, **__: pytest.fail("verified stop must not repeat")
     source.rows.clear()
     row = service.apply("tick")["tasks"][0]
     assert row["status"] == "stopped"
@@ -422,7 +561,7 @@ def test_stop_timestamp_persists_in_delegation_and_attention(setup, monkeypatch,
     assert parsed.utcoffset().total_seconds() == 0
     assert before <= parsed <= datetime.now(UTC)
     restarted = Delegation(service.home, admission, call=source, control_factory=lambda *_: owner)
-    owner.stop = lambda _: pytest.fail("duplicate stop")
+    owner.stop = lambda *_, **__: pytest.fail("duplicate stop")
     repeated = restarted.stop("0")
     assert repeated["outcome"] == "already_stopped"
     assert repeated["task"]["stopped_at"] == stopped_at
@@ -682,9 +821,9 @@ def test_tick_passes_follow_open_work_not_history(setup):
     ready(setup)
     passes, real = [], service._tick
 
-    def counted(db, *, keys=None):
+    def counted(db, *, keys=None, **rest):
         passes.append(keys)
-        return real(db, keys=keys)
+        return real(db, keys=keys, **rest)
 
     service._tick = counted
     key = service.preview()["tasks"][0]["key"]
@@ -695,3 +834,136 @@ def test_tick_passes_follow_open_work_not_history(setup):
     assert service.apply("tick")["tasks"][0]["status"] == "stopped"
     # Finished: no pass of its own, only the one that keeps admission moving.
     assert passes == [{None}]
+
+
+class Stopping:
+    """A stop Hermes is still clearing (``stop_progress``): verified only when the test says.
+    ``stops`` counts what the one owner of stops would send: each press (its key) once."""
+
+    def __init__(self, owner):
+        self.owner, self.progress, self.stops, self.keys = owner, "stopping", 0, set()
+        owner.stop_progress = lambda task: self.progress
+        owner._workers_stopped = lambda task: self.progress is None
+        owner.stop = self.stop
+
+    def stop(self, task, origin="user", key=None):
+        self.owner.tasks[task] = "stopped"
+        if origin == "user" and key not in self.keys:
+            self.keys.add(key)
+            self.stops += 1
+            if self.progress == "unverified":
+                self.progress = "stopping"  # a new press tries again
+        return dict(worker_stop_verified=self.progress is None)
+
+
+def _feed_state(service):
+    from reminders_kanban.workflow.attention import Attention
+
+    return Attention(service).feed()["tasks"][0]["state"]
+
+
+def test_card_is_never_stopped_before_the_stop_is_verified(setup, monkeypatch):
+    """Desktop proof at 34c808e3: the card said Stopped while the run's stop was pending."""
+    service, source, owner, admission = setup
+    monkeypatch.setattr(admission.kb, "list_events", lambda *_: [], raising=False)
+    ready(setup)
+    stopping = Stopping(owner)
+    response = service.stop("0")
+    assert response["outcome"] == "stopping" and response["label"] is None
+    assert response["task"]["status"] == "active"
+    for _ in range(2):  # ticks only re-read the verdict: they never send the stop again
+        row = service.apply("tick")["tasks"][0]
+        assert row["status"] == "active"
+        assert service.preview()["tasks"][0]["state"] == "active"
+        assert _feed_state(service) == "active"
+    assert stopping.stops == 1
+    stopping.progress = None
+    assert service.apply("tick")["tasks"][0]["status"] == "stopped"
+    assert service.preview()["tasks"][0]["state"] == "stopped"
+    assert _feed_state(service) == "stopped"
+    assert stopping.stops == 1 and source.writes == 0
+
+
+def test_a_stop_that_gave_up_needs_attention_and_only_stop_retries_it(setup, monkeypatch):
+    service, source, owner, admission = setup
+    monkeypatch.setattr(admission.kb, "list_events", lambda *_: [], raising=False)
+    ready(setup)
+    stopping = Stopping(owner)
+    service.stop("0")
+    stopping.progress = "unverified"
+    for _ in range(2):
+        assert service.apply("tick")["tasks"][0]["status"] == "needs_reconciliation"
+        view = service.preview()["tasks"][0]
+        assert view["state"] == "needs_reconciliation" and view["required_action"] == "reconcile"
+        assert _feed_state(service) == "needs_reconciliation"
+    assert stopping.stops == 1
+    assert service.stop("0")["outcome"] == "stopping" and stopping.stops == 2
+    stopping.progress = None
+    assert service.stop("0")["outcome"] == "stopped"
+    assert service.preview()["tasks"][0]["state"] == "stopped"
+
+
+def test_a_pause_shows_working_until_verified(setup, monkeypatch):
+    service, source, owner, admission = setup
+    monkeypatch.setattr(admission.kb, "list_events", lambda *_: [], raising=False)
+    expected = ready(setup)
+    stopping = Stopping(owner)
+    pauses = []
+
+    def pause(task, origin="user", key=None):
+        pauses.append((task, origin))
+        owner.tasks[task] = "paused"
+        return dict(worker_stop_verified=False)
+
+    owner.pause = pause
+    source.rows[0]["notes"] = "Changed notes"
+    service.apply("tick")
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "active" and view["stop_progress"] == "stopping"
+    assert _feed_state(service) == "active"
+    service.apply("tick")
+    # Only ever the board's own pause, which the owner sends once and then only re-reads.
+    assert set(pauses) == {("0", "automatic")}
+    stopping.progress = "unverified"  # it gave up: Needs you, never Paused
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "needs_reconciliation" and view["stop_progress"] == "unverified"
+    stopping.progress = None
+    service.apply("tick")
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "paused" and view["stop_progress"] is None
+    assert expected["id"] == "a"
+
+
+@pytest.mark.parametrize("why", ["stale", "removed"])
+def test_a_refused_accept_offers_retry_and_says_why(setup, why):
+    from reminders_kanban.api.recovery import retry
+    from reminders_kanban.execution import CHAT_REMOVED, STALE_RESULT, AcceptRefused
+
+    service, source, owner, admission = setup
+    expected = ready(setup)
+    owner.tasks["0"] = "result"
+    runs = [dict(id=4, outcome="review_requested", ended_at=1)]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs)
+    reason = STALE_RESULT if why == "stale" else CHAT_REMOVED
+    kind = "stale" if why == "stale" else "retry"
+
+    def refuse(task, **_):
+        raise AcceptRefused(reason, kind=kind)
+
+    owner.accept = refuse
+    with pytest.raises(AcceptRefused):
+        service.apply("accept", expected=expected)
+    row = service.preview()["tasks"][0]
+    assert row["accept_refused"] == dict(run_id=4, reason=reason, kind=kind)
+    assert row["state"] == "result" and row["required_action"] == "retry"
+    assert not row.get("accept_intent") and source.writes == 0
+    reopened = []
+    owner.retry_result = lambda task: reopened.append(task) or True
+    assert retry(service, "a", 3)["status"] == "attention"  # another run: not this result's
+    assert retry(service, "a", 4)["status"] == "ok"
+    assert reopened == ["0"] and admission.starts == 2
+    # A newer result is not the refused one: Accept is offered for it again.
+    runs.append(dict(id=5, outcome="review_requested", ended_at=2))
+    owner.tasks["0"] = "result"
+    row = service.preview()["tasks"][0]
+    assert row["accept_refused"] is None and row["required_action"] == "review"

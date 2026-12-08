@@ -105,6 +105,7 @@ export function arrangeBoard(columns, cards, result) {
   }
 }
 
-/** Filters hide everything, and the Done window is not the reason. */
-export const filteredEmpty = (view, arranged, cards) =>
-  Boolean(arranged) && isCustomized(view) && (cards?.length ?? 0) > 0 && arranged.shown === 0 && arranged.done.hidden === 0
+/** Filters hide everything, the Done window is not the reason, and no selected list is missing
+ *  (lib/coverage.js `complete`): a missing list may hold a match. */
+export const filteredEmpty = (view, arranged, cards, complete = true) =>
+  complete && Boolean(arranged) && isCustomized(view) && (cards?.length ?? 0) > 0 && arranged.shown === 0 && arranged.done.hidden === 0

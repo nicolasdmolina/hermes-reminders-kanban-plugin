@@ -1,0 +1,46 @@
+/* The task's card above its chat's composer: one slim row inside the composer's own surface, framed
+   like core's composer banners with a hairline. The dot and the state words are the board tile's
+   (.rk-agent-dot, delegation.css). */
+.rk-chat-card {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.125rem 0.125rem 0.125rem 0.5rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--rk-text-secondary);
+}
+.rk-chat-card-title {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rk-text-primary);
+  font-weight: 500;
+}
+.rk-chat-card-state {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.rk-chat-card-state[data-tone='attention'],
+.rk-chat-card-state[data-tone='danger'] {
+  color: var(--rk-text-primary);
+  font-weight: 500;
+}
+.rk-chat-card-list {
+  display: inline-flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--rk-text-tertiary);
+}
+.rk-chat-card-open {
+  flex-shrink: 0;
+  margin-left: auto;
+}

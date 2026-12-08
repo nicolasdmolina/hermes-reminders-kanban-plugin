@@ -9,7 +9,7 @@ import { dueInfo, priorityLabel, repeatSummary, splitTitle } from '../lib/cards.
 import { dialogQueuedLabel } from '../lib/delegation-outcomes.js'
 import { isRecurring } from '../lib/occurrences.js'
 import { holdActivity } from '../lib/reconciliation.js'
-import { cardBinding } from '../lib/task-link.js'
+import { cardBinding, linkParts } from '../lib/task-link.js'
 import { boardPill, occurrenceDialog } from '../recurring/dialog.js'
 import { hasHermesTask, TaskSection, taskNotes } from '../task-link/TaskSection.jsx'
 import { DialogHead, MetaPills, StatusPill } from './shell.jsx'
@@ -20,9 +20,35 @@ const BODY = 'flex max-h-[min(84vh,54rem)] flex-col gap-0 overflow-hidden p-0'
 const DATE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const when = iso => (iso ? DATE_TIME.format(new Date(iso)) : null)
 
+const openLink = url => void pluginContext()?.os.openExternal(url)
+
+function LinkedText({ text }) {
+  return linkParts(text).map((part, index) =>
+    typeof part === 'string' ? (
+      part
+    ) : (
+      <a
+        className="rk-inline-link"
+        href={part.href}
+        key={index}
+        onClick={event => {
+          event.preventDefault()
+          openLink(part.href)
+        }}
+        rel="noopener noreferrer"
+        target="_blank"
+      >
+        {part.label}
+      </a>
+    )
+  )
+}
+
 export const COLUMN_TONES = { 'To do': 'muted', 'Ready for Agent': 'agent', 'In progress': 'active', 'Needs you': 'attention', Done: 'done' }
 
-export function TaskDialog({ actions, card, onClose, onCloseAutoFocus }) {
+/** headActions: controls for the header beside Open in Hermes (the snooze menu, ui/src/snooze/),
+ *  for a card with a Hermes task. */
+export function TaskDialog({ actions, card, headActions = null, onClose, onCloseAutoFocus }) {
   // A Hermes task opens with the caret in its reply box (the composer focuses itself once loaded),
   // not with a focus ring on the first header action.
   // A copied task link (ticket 25) is not this reminder's task: it opens as a plain reminder.
@@ -38,7 +64,7 @@ export function TaskDialog({ actions, card, onClose, onCloseAutoFocus }) {
         onOpenAutoFocus={linked ? event => (event.preventDefault(), event.currentTarget?.focus?.()) : undefined}
         showCloseButton={false}
       >
-        <div className="rk-task">{card ? <Details actions={actions} card={card} onClose={onClose} /> : <Gone onClose={onClose} />}</div>
+        <div className="rk-task">{card ? <Details actions={actions} card={card} headActions={headActions} onClose={onClose} /> : <Gone onClose={onClose} />}</div>
       </DialogContent>
     </Dialog>
   )
@@ -64,19 +90,22 @@ export function metaFor(card, occurrence = occurrenceDialog(card)) {
   return [
     // A stopped task's reminder is yours again, though it keeps its Hermes task link.
     card.owner === 'agent' || (hasHermesTask(card) && !card.linkCopy && !occurrence.yours && card.agent?.status !== 'stopped' && !card.finishedBefore) ? { label: 'Agent', tone: 'agent' } : { label: 'You' },
-    { label: source.calendarTitle },
+    { label: source.calendarTitle, dot: card.listDot },
     due && { label: `Due ${due.near === due.label ? due.label : due.near.charAt(0).toLowerCase() + due.near.slice(1)}`, tone: due.overdue && !source.completed ? 'overdue' : undefined, sr: due.overdue && !source.completed ? 'Overdue.' : undefined },
     occurrence.pill,
     priority && { label: `${priority} priority` }
   ]
 }
 
-function Details({ actions, card, onClose }) {
+// A title longer than this (a whole question typed as a reminder) steps down a size, never cut.
+const LONG_TITLE = 90
+
+function Details({ actions, card, headActions, onClose }) {
   const source = card.source
   const { text } = splitTitle(source.title)
   const title = (
-    <DialogTitle className="rk-task-title" data-selectable-text="true" dir="auto">
-      {text}
+    <DialogTitle className="rk-task-title" data-long={text.length > LONG_TITLE || undefined} data-selectable-text="true" dir="auto">
+      <LinkedText text={text} />
     </DialogTitle>
   )
   // A repeating reminder's occurrence (ticket 21): which one Hermes has, or that this one is yours.
@@ -97,7 +126,9 @@ function Details({ actions, card, onClose }) {
         previous={occurrence.previous}
         upcoming={occurrence.upcoming}
         footer={actions}
+        headActions={headActions}
         hold={holdActivity(card.agent)}
+        hostState={card.agent?.status ?? null}
         meta={meta}
         occurrence={occurrence.key}
         onClose={onClose}
@@ -149,13 +180,15 @@ export function ReminderDetails({ keepLink = false, source }) {
       {notes && (
         <section className="rk-section">
           <h3 className="rk-label">Notes</h3>
-          <p className="rk-notes" dir="auto">{notes}</p>
+          <p className="rk-notes" dir="auto">
+            <LinkedText text={notes} />
+          </p>
         </section>
       )}
       {source.url && (
         <section className="rk-section">
           <h3 className="rk-label">Link</h3>
-          <button className="rk-link" onClick={() => void pluginContext()?.os.openExternal(source.url)} type="button">
+          <button className="rk-link" onClick={() => openLink(source.url)} type="button">
             {source.url}
           </button>
         </section>
