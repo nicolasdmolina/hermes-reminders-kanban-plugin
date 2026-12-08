@@ -119,8 +119,8 @@
   font-size: 0.8125rem;
 }
 /* 16px keeps iOS Safari from zooming into the reply field. */
-.rk-dash .rk-composer-field {
-  font-size: 1rem;
+.rk-dash .rk-composer {
+  --rk-field-font: 1rem;
 }
 
 .rk-dash .rk-dash-dot {
@@ -221,6 +221,7 @@
   .rk-dash .rk-send {
     width: 2.75rem;
     height: 2.75rem;
+    margin-bottom: 0;
   }
   /* The bar grows with its button, and the text sits on the button's centre line. */
   .rk-dash .rk-composer {

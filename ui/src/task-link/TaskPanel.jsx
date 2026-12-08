@@ -999,7 +999,7 @@ function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, on
       {canAccept && <ResultFiles api={api} attention={attention.entry?.attention} key={`${view.taskId}:${attention.entry?.attention?.run_id}`} openFile={openFile} resultRun={view.resultRun} taskId={view.taskId} />}
       {canAccept && !refused && (
         <div className="rk-review-actions">
-          <Button disabled={Boolean(sending || accepting || catchingUp)} onClick={() => void send('accept')} size="sm">
+          <Button className="rk-accept" disabled={Boolean(sending || accepting || catchingUp)} onClick={() => void send('accept')} size="sm">
             {accepting ? 'Accepted' : 'Accept'}
           </Button>
         </div>

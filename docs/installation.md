@@ -4,7 +4,7 @@ This preview includes the source and a built plugin package. Fresh-account signi
 
 ## Check prerequisites
 
-Use macOS 14 or later with Hermes Desktop and Xcode command-line tools. Run `xcode-select --install` if `swiftc` is unavailable. Use Hermes 0.23.1 or later. The plugin declares that minimum, and Hermes refuses to load it on older versions.
+Use macOS 14 or later with Hermes Desktop and Xcode command-line tools. Run `xcode-select --install` if `swiftc` is unavailable. Use Hermes 0.23.3 or later. The plugin declares that minimum, and Hermes refuses to load it on older versions.
 
 Delegation needs a running Hermes gateway for the profile. Each delegated task is one ordinary Hermes chat, titled after the reminder, that shows in Hermes' Recents; replies, change requests and retries continue that chat. New chats use your pickup model and reasoning settings, or the profile defaults. Turns run under `approvals.single_query_mode` (default: approval-gated commands are refused, as for scheduled jobs). With approvals enabled, the board pauses delegation if one-off turns may run flagged commands and scheduled jobs may not. Set `approvals.single_query_mode` to `deny` in that profile and retry.
 

@@ -43,6 +43,9 @@ class Scripted(chat.Chats):
 
         yield call
 
+    def _store(self):
+        raise chat.ChatMissing("not_found")  # new profile, first chat title
+
     def _check(self):
         if self.down:
             raise chat.ChatUnavailable("restarting")
@@ -406,45 +409,6 @@ def test_approvals_are_read_under_the_profiles_own_scope(tmp_path, monkeypatch):
         monkeypatch.setitem(sys.modules, name, module)
     assert chat.Chats(tmp_path / "work").approval_gap()
     assert bound == [tmp_path / "work"]
-
-
-def test_on_hermes_0_23_1_approvals_are_read_as_its_gateway_binds_a_turn(tmp_path, monkeypatch):
-    work = tmp_path / "work"
-    bound, hydrated = {}, []
-
-    def setter(key):
-        def bind(value, **stamp):
-            bound[key] = (value, stamp)
-            return key
-        return bind
-
-    secrets = types.ModuleType("agent.secret_scope")
-    secrets.set_secret_scope, secrets.reset_secret_scope = setter("secrets"), bound.pop
-    constants = types.ModuleType("hermes_constants")
-    constants.set_hermes_home_override = setter("home")
-    constants.reset_hermes_home_override = bound.pop
-    loader = types.ModuleType("hermes_cli.env_loader")
-    loader.hydrate_profile_secret_sources = lambda home: hydrated.append((home, dict(bound)))
-    launch = types.ModuleType("tui_gateway.launch_profile_policy")
-    launch.owner_secret_scope = lambda home: {"from": home}
-    profile = {"home": (str(work), {}), "secrets": ({"from": work}, {"profile_home": str(work)})}
-    approvals = types.ModuleType("tools.approval_context")
-    approvals._get_approval_mode = lambda: "manual"
-    approvals._get_cron_approval_mode = lambda: "deny"
-    approvals._get_single_query_approval_mode = lambda: "approve" if bound == profile else "deny"
-    tools = types.ModuleType("tools")
-    tools.approval_context = approvals
-    for name, module in {"agent": types.ModuleType("agent"), "agent.runtime_scope": None,
-                         "agent.secret_scope": secrets, "hermes_constants": constants,
-                         "hermes_cli": types.ModuleType("hermes_cli"),
-                         "hermes_cli.env_loader": loader,
-                         "tui_gateway": types.ModuleType("tui_gateway"),
-                         "tui_gateway.launch_profile_policy": launch,
-                         "tools": tools, "tools.approval_context": approvals}.items():
-        monkeypatch.setitem(sys.modules, name, module)
-    assert chat.Chats(work).approval_gap()
-    assert hydrated == [(work, {"home": (str(work), {})})]  # external secrets under its home
-    assert bound == {}  # both undone
 
 
 class Socket:

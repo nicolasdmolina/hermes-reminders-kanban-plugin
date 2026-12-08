@@ -756,7 +756,7 @@
   }
 
   // src/task-link/dashboard.css
-  var dashboard_default = "/* Browser page only. The web dashboard names none of the Desktop host tokens, so .rk-dash maps\n   each one the shared tokens (ui/src/theme/tokens.css) and the task CSS use onto the dashboard's\n   own theme tokens; the derived --rk-* tokens then compute on .rk-dash (dashboard.jsx sets\n   data-mode from the page color for their dark bounds). Every name task.css, task-link.css and\n   tokens.css read must be mapped here; ui/test/dashboard-tokens.test.js checks it. */\n.rk-dash {\n  /* The dashboard's --foreground is a highlight layer; its text color is --midground. */\n  --foreground: var(--midground);\n  --ui-base: var(--midground);\n  --ui-surface-background: var(--background);\n  --ui-accent: var(--color-primary);\n  --ui-blue: var(--color-primary);\n  --ui-green: var(--color-success);\n  --ui-success: var(--color-success);\n  --ui-yellow: var(--color-warning);\n  /* The rest of the list color palette. This page shows no list dot; these keep the shared list\n     tokens valid. */\n  --ui-red: var(--color-destructive);\n  --ui-orange: var(--color-warning);\n  --ui-cyan: var(--color-primary);\n  --ui-purple: var(--color-primary);\n  --ui-stroke-tertiary: var(--color-border);\n  --ui-row-hover-background: color-mix(in srgb, var(--midground) 6%, transparent);\n  --dt-primary: var(--color-primary);\n  --dt-destructive: var(--color-destructive);\n  --dt-ring: var(--color-ring);\n  --dt-composer-ring: var(--color-ring);\n  --dt-user-bubble: var(--color-muted);\n  --dt-card: var(--color-card);\n  --dt-background: var(--background);\n  --ui-stroke-secondary: var(--color-border);\n  --dt-user-bubble-border: var(--color-border);\n  --ui-text-tertiary: color-mix(in srgb, var(--midground) 54%, transparent);\n  --ui-bg-chrome: var(--background);\n  color: var(--foreground);\n  font-family: var(--theme-font-sans, var(--font-sans, system-ui));\n}\n.rk-dash-page {\n  box-sizing: border-box;\n  width: 100%;\n  max-width: 47.5rem;\n  margin: 0 auto;\n  min-height: calc(100dvh - 8rem);\n}\n/* The page scrolls instead of the body; the composer stays in reach at the bottom. */\n.rk-dash .rk-task-body {\n  overflow: visible;\n}\n.rk-dash .rk-task-foot {\n  position: sticky;\n  bottom: 0;\n  background: var(--ui-surface-background);\n}\n\n.rk-dash .rk-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.375rem;\n  min-height: 2.25rem;\n  border: 1px solid transparent;\n  border-radius: 0.5rem;\n  padding: 0 0.875rem;\n  font: inherit;\n  font-size: 0.8125rem;\n  font-weight: 600;\n  cursor: pointer;\n  background: var(--color-primary);\n  color: var(--color-primary-foreground);\n}\n.rk-dash .rk-btn[data-variant='secondary'] {\n  border-color: var(--color-border);\n  background: transparent;\n  color: var(--midground);\n}\n.rk-dash .rk-btn[data-variant='ghost'] {\n  background: transparent;\n  color: var(--color-muted-foreground);\n}\n.rk-dash .rk-btn[data-variant='text'] {\n  border-color: transparent;\n  background: transparent;\n  color: var(--rk-text-secondary);\n  text-underline-offset: 4px;\n}\n.rk-dash .rk-btn[data-variant='text']:hover:not(:disabled) {\n  color: var(--foreground);\n  text-decoration: underline;\n}\n.rk-dash .rk-btn[data-size='sm'] {\n  min-height: 1.5rem;\n  padding: 0 0.625rem;\n  font-size: 0.75rem;\n}\n.rk-dash .rk-btn[data-size='xs'] {\n  min-height: 1.75rem;\n  padding: 0 0.625rem;\n  font-size: 0.75rem;\n}\n.rk-dash .rk-btn:disabled {\n  cursor: default;\n  opacity: 0.5;\n}\n.rk-dash .rk-btn:focus-visible {\n  outline: 2px solid var(--rk-focus);\n  outline-offset: 2px;\n}\n.rk-dash .rk-badge {\n  display: inline-flex;\n  align-items: center;\n  border: 1px solid var(--ui-stroke-tertiary);\n  border-radius: 999px;\n  padding: 0.0625rem 0.5rem;\n  font-size: 0.6875rem;\n  color: var(--rk-text-secondary);\n}\n.rk-dash .rk-tl-occurrence select {\n  min-height: 2rem;\n  font-size: 0.8125rem;\n}\n/* 16px keeps iOS Safari from zooming into the reply field. */\n.rk-dash .rk-composer-field {\n  font-size: 1rem;\n}\n\n.rk-dash .rk-dash-dot {\n  display: inline-block;\n  width: 0.375rem;\n  height: 0.375rem;\n  flex-shrink: 0;\n  border-radius: 999px;\n}\n.rk-dash .rk-dash-loader {\n  display: inline-block;\n  width: 1.5rem;\n  height: 1.5rem;\n  border: 2px solid var(--ui-stroke-secondary);\n  border-top-color: var(--rk-text-tertiary);\n  border-radius: 999px;\n  animation: rk-dash-spin 0.9s linear infinite;\n}\n@keyframes rk-dash-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n/* Core's assistant prose rhythm, which the dashboard does not ship. */\n.rk-dash .rk-msg-prose {\n  padding-left: 0.75rem;\n  font-size: var(--conversation-text-font-size);\n  line-height: 1.5;\n}\n.rk-dash .rk-dash-md p {\n  margin: 0.7rem 0 0;\n  white-space: pre-wrap;\n}\n.rk-dash .rk-dash-md > :first-child {\n  margin-top: 0;\n}\n.rk-dash .rk-dash-md a {\n  color: var(--rk-agent-text);\n  text-decoration: underline;\n  text-underline-offset: 2px;\n  overflow-wrap: anywhere;\n}\n\n.rk-dash .rk-dash-icon {\n  flex-shrink: 0;\n}\n.rk-dash .rk-dash-icon[data-spinning='true'] {\n  animation: rk-dash-spin 0.8s linear infinite;\n}\n\n/* A result's Markdown shapes on the page. */\n.rk-dash .rk-dash-md :where(h3) {\n  margin: 0.9rem 0 0;\n  font-size: 1em;\n  font-weight: 600;\n}\n.rk-dash .rk-dash-md :where(ul, ol) {\n  margin: 0.5rem 0 0;\n  padding-left: 1.25rem;\n}\n/* The dashboard resets list markers and paints code in its own colors: set both here. */\n.rk-dash .rk-dash-md ul {\n  list-style: disc;\n}\n.rk-dash .rk-dash-md ol {\n  list-style: decimal;\n}\n.rk-dash .rk-dash-md li + li {\n  margin-top: 0.2rem;\n}\n.rk-dash .rk-dash-md :where(code, pre) {\n  border-radius: 0.25rem;\n  background: color-mix(in srgb, currentColor 9%, transparent);\n  font-family: var(--font-mono);\n  font-size: 0.9em;\n  color: inherit;\n}\n.rk-dash .rk-dash-md code {\n  padding: 0.05rem 0.25rem;\n}\n.rk-dash .rk-dash-md pre {\n  margin: 0.7rem 0 0;\n  overflow-x: auto;\n  padding: 0.5rem 0.625rem;\n}\n/* No hover on a phone: the time a line happened is always there. */\n.rk-dash .rk-activity-time {\n  opacity: 1;\n}\n/* Fingers need 44px: buttons, the send button and the occurrence picker on touch screens. */\n@media (pointer: coarse) {\n  .rk-dash .rk-btn[data-size='sm'],\n  .rk-dash .rk-btn[data-size='xs'] {\n    min-height: 2.75rem;\n    padding: 0 1rem;\n    font-size: 0.875rem;\n  }\n  .rk-dash .rk-send {\n    width: 2.75rem;\n    height: 2.75rem;\n  }\n  /* The bar grows with its button, and the text sits on the button's centre line. */\n  .rk-dash .rk-composer {\n    align-items: center;\n    padding: 0.25rem 0.25rem 0.25rem 0.75rem;\n  }\n  .rk-dash .rk-tl-occurrence select {\n    min-height: 2.75rem;\n  }\n}\n";
+  var dashboard_default = "/* Browser page only. The web dashboard names none of the Desktop host tokens, so .rk-dash maps\n   each one the shared tokens (ui/src/theme/tokens.css) and the task CSS use onto the dashboard's\n   own theme tokens; the derived --rk-* tokens then compute on .rk-dash (dashboard.jsx sets\n   data-mode from the page color for their dark bounds). Every name task.css, task-link.css and\n   tokens.css read must be mapped here; ui/test/dashboard-tokens.test.js checks it. */\n.rk-dash {\n  /* The dashboard's --foreground is a highlight layer; its text color is --midground. */\n  --foreground: var(--midground);\n  --ui-base: var(--midground);\n  --ui-surface-background: var(--background);\n  --ui-accent: var(--color-primary);\n  --ui-blue: var(--color-primary);\n  --ui-green: var(--color-success);\n  --ui-success: var(--color-success);\n  --ui-yellow: var(--color-warning);\n  /* The rest of the list color palette. This page shows no list dot; these keep the shared list\n     tokens valid. */\n  --ui-red: var(--color-destructive);\n  --ui-orange: var(--color-warning);\n  --ui-cyan: var(--color-primary);\n  --ui-purple: var(--color-primary);\n  --ui-stroke-tertiary: var(--color-border);\n  --ui-row-hover-background: color-mix(in srgb, var(--midground) 6%, transparent);\n  --dt-primary: var(--color-primary);\n  --dt-destructive: var(--color-destructive);\n  --dt-ring: var(--color-ring);\n  --dt-composer-ring: var(--color-ring);\n  --dt-user-bubble: var(--color-muted);\n  --dt-card: var(--color-card);\n  --dt-background: var(--background);\n  --ui-stroke-secondary: var(--color-border);\n  --dt-user-bubble-border: var(--color-border);\n  --ui-text-tertiary: color-mix(in srgb, var(--midground) 54%, transparent);\n  --ui-bg-chrome: var(--background);\n  color: var(--foreground);\n  font-family: var(--theme-font-sans, var(--font-sans, system-ui));\n}\n.rk-dash-page {\n  box-sizing: border-box;\n  width: 100%;\n  max-width: 47.5rem;\n  margin: 0 auto;\n  min-height: calc(100dvh - 8rem);\n}\n/* The page scrolls instead of the body; the composer stays in reach at the bottom. */\n.rk-dash .rk-task-body {\n  overflow: visible;\n}\n.rk-dash .rk-task-foot {\n  position: sticky;\n  bottom: 0;\n  background: var(--ui-surface-background);\n}\n\n.rk-dash .rk-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.375rem;\n  min-height: 2.25rem;\n  border: 1px solid transparent;\n  border-radius: 0.5rem;\n  padding: 0 0.875rem;\n  font: inherit;\n  font-size: 0.8125rem;\n  font-weight: 600;\n  cursor: pointer;\n  background: var(--color-primary);\n  color: var(--color-primary-foreground);\n}\n.rk-dash .rk-btn[data-variant='secondary'] {\n  border-color: var(--color-border);\n  background: transparent;\n  color: var(--midground);\n}\n.rk-dash .rk-btn[data-variant='ghost'] {\n  background: transparent;\n  color: var(--color-muted-foreground);\n}\n.rk-dash .rk-btn[data-variant='text'] {\n  border-color: transparent;\n  background: transparent;\n  color: var(--rk-text-secondary);\n  text-underline-offset: 4px;\n}\n.rk-dash .rk-btn[data-variant='text']:hover:not(:disabled) {\n  color: var(--foreground);\n  text-decoration: underline;\n}\n.rk-dash .rk-btn[data-size='sm'] {\n  min-height: 1.5rem;\n  padding: 0 0.625rem;\n  font-size: 0.75rem;\n}\n.rk-dash .rk-btn[data-size='xs'] {\n  min-height: 1.75rem;\n  padding: 0 0.625rem;\n  font-size: 0.75rem;\n}\n.rk-dash .rk-btn:disabled {\n  cursor: default;\n  opacity: 0.5;\n}\n.rk-dash .rk-btn:focus-visible {\n  outline: 2px solid var(--rk-focus);\n  outline-offset: 2px;\n}\n.rk-dash .rk-badge {\n  display: inline-flex;\n  align-items: center;\n  border: 1px solid var(--ui-stroke-tertiary);\n  border-radius: 999px;\n  padding: 0.0625rem 0.5rem;\n  font-size: 0.6875rem;\n  color: var(--rk-text-secondary);\n}\n.rk-dash .rk-tl-occurrence select {\n  min-height: 2rem;\n  font-size: 0.8125rem;\n}\n/* 16px keeps iOS Safari from zooming into the reply field. */\n.rk-dash .rk-composer {\n  --rk-field-font: 1rem;\n}\n\n.rk-dash .rk-dash-dot {\n  display: inline-block;\n  width: 0.375rem;\n  height: 0.375rem;\n  flex-shrink: 0;\n  border-radius: 999px;\n}\n.rk-dash .rk-dash-loader {\n  display: inline-block;\n  width: 1.5rem;\n  height: 1.5rem;\n  border: 2px solid var(--ui-stroke-secondary);\n  border-top-color: var(--rk-text-tertiary);\n  border-radius: 999px;\n  animation: rk-dash-spin 0.9s linear infinite;\n}\n@keyframes rk-dash-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n/* Core's assistant prose rhythm, which the dashboard does not ship. */\n.rk-dash .rk-msg-prose {\n  padding-left: 0.75rem;\n  font-size: var(--conversation-text-font-size);\n  line-height: 1.5;\n}\n.rk-dash .rk-dash-md p {\n  margin: 0.7rem 0 0;\n  white-space: pre-wrap;\n}\n.rk-dash .rk-dash-md > :first-child {\n  margin-top: 0;\n}\n.rk-dash .rk-dash-md a {\n  color: var(--rk-agent-text);\n  text-decoration: underline;\n  text-underline-offset: 2px;\n  overflow-wrap: anywhere;\n}\n\n.rk-dash .rk-dash-icon {\n  flex-shrink: 0;\n}\n.rk-dash .rk-dash-icon[data-spinning='true'] {\n  animation: rk-dash-spin 0.8s linear infinite;\n}\n\n/* A result's Markdown shapes on the page. */\n.rk-dash .rk-dash-md :where(h3) {\n  margin: 0.9rem 0 0;\n  font-size: 1em;\n  font-weight: 600;\n}\n.rk-dash .rk-dash-md :where(ul, ol) {\n  margin: 0.5rem 0 0;\n  padding-left: 1.25rem;\n}\n/* The dashboard resets list markers and paints code in its own colors: set both here. */\n.rk-dash .rk-dash-md ul {\n  list-style: disc;\n}\n.rk-dash .rk-dash-md ol {\n  list-style: decimal;\n}\n.rk-dash .rk-dash-md li + li {\n  margin-top: 0.2rem;\n}\n.rk-dash .rk-dash-md :where(code, pre) {\n  border-radius: 0.25rem;\n  background: color-mix(in srgb, currentColor 9%, transparent);\n  font-family: var(--font-mono);\n  font-size: 0.9em;\n  color: inherit;\n}\n.rk-dash .rk-dash-md code {\n  padding: 0.05rem 0.25rem;\n}\n.rk-dash .rk-dash-md pre {\n  margin: 0.7rem 0 0;\n  overflow-x: auto;\n  padding: 0.5rem 0.625rem;\n}\n/* No hover on a phone: the time a line happened is always there. */\n.rk-dash .rk-activity-time {\n  opacity: 1;\n}\n/* Fingers need 44px: buttons, the send button and the occurrence picker on touch screens. */\n@media (pointer: coarse) {\n  .rk-dash .rk-btn[data-size='sm'],\n  .rk-dash .rk-btn[data-size='xs'] {\n    min-height: 2.75rem;\n    padding: 0 1rem;\n    font-size: 0.875rem;\n  }\n  .rk-dash .rk-send {\n    width: 2.75rem;\n    height: 2.75rem;\n    margin-bottom: 0;\n  }\n  /* The bar grows with its button, and the text sits on the button's centre line. */\n  .rk-dash .rk-composer {\n    align-items: center;\n    padding: 0.25rem 0.25rem 0.25rem 0.75rem;\n  }\n  .rk-dash .rk-tl-occurrence select {\n    min-height: 2.75rem;\n  }\n}\n";
 
   // src/lib/markdown-lite.js
   var INLINE = /(`[^`\n]+`|\*\*[^*\s](?:[^*\n]*[^*\s])?\*\*|(?<![\w*])\*[A-Za-z0-9](?:[^*\n]*[^*\s])?\*(?![\w*]))/g;
@@ -2641,6 +2641,14 @@
   justify-content: flex-end;
   gap: 0.375rem;
 }
+/* Host's small button is snug (10px sides, 24px tall); Accept is the result's one action, so it
+   gets room around its label and a little air above the box it sits on. */
+.rk-review-actions .rk-accept {
+  padding: 0.375rem 0.875rem;
+}
+.rk-review-actions:has(.rk-accept) {
+  margin-bottom: 0.25rem;
+}
 .rk-composer-note {
   display: flex;
   align-items: center;
@@ -2755,20 +2763,25 @@
   font-size: 0.75rem;
   color: var(--rk-text-secondary);
 }
+/* The send button keeps the same gap to the top, bottom and right edge of the box. With one line
+   of text it sits on that line's centre; a taller line (a bigger Chat Text Size) pushes it in by
+   --rk-send-inset on the bottom and right alike. Longer text grows the box upward and the button
+   stays on the last line. */
 .rk-composer {
+  --rk-field-font: var(--conversation-text-font-size);
+  --rk-send-inset: max(0px, calc((var(--rk-field-font) * 1.375 + 0.5rem - 1.625rem) / 2));
   display: flex;
   align-items: flex-end;
   gap: 0.25rem;
-  min-height: 2.5625rem;
   border: 1px solid var(--ui-stroke-secondary);
   border-radius: 0.3rem;
   background: var(--rk-composer-fill);
-  padding: 0.3125rem 0.5rem;
+  padding: 0.375rem calc(0.375rem + var(--rk-send-inset)) 0.375rem 0.625rem;
 }
 .rk-composer-field {
   min-width: 0;
   flex: 1;
-  min-height: 1.8125rem;
+  min-height: 1.625rem;
   max-height: 9.375rem;
   field-sizing: content;
   resize: none;
@@ -2776,8 +2789,8 @@
   background: transparent;
   padding: 0.25rem 0.25rem 0.25rem 0;
   font: inherit;
-  font-size: var(--conversation-text-font-size);
-  line-height: normal;
+  font-size: var(--rk-field-font);
+  line-height: 1.375;
   color: var(--rk-text-primary);
   outline: none;
 }
@@ -2786,16 +2799,13 @@
 .rk-composer-field::placeholder {
   color: var(--rk-text-tertiary);
 }
-/* The field has no outline of its own: the box around it shows the focus. */
-.rk-composer:focus-within {
-  border-color: var(--rk-focus);
-}
 .rk-send {
   display: inline-grid;
   width: 1.625rem;
   height: 1.625rem;
   flex-shrink: 0;
   place-items: center;
+  margin-bottom: var(--rk-send-inset);
   border: 0;
   border-radius: 999px;
   padding: 0;
@@ -3729,7 +3739,7 @@
     const signInFirst = Boolean(notice?.signIn && onSignIn);
     return /* @__PURE__ */ jsxs("section", { "aria-label": reply ? "Reply" : "Review", className: "rk-composer-wrap", children: [
       canAccept && /* @__PURE__ */ jsx(ResultFiles, { api, attention: attention.entry?.attention, openFile, resultRun: view.resultRun, taskId: view.taskId }, `${view.taskId}:${attention.entry?.attention?.run_id}`),
-      canAccept && !refused && /* @__PURE__ */ jsx("div", { className: "rk-review-actions", children: /* @__PURE__ */ jsx(Button, { disabled: Boolean(sending || accepting || catchingUp), onClick: () => void send("accept"), size: "sm", children: accepting ? "Accepted" : "Accept" }) }),
+      canAccept && !refused && /* @__PURE__ */ jsx("div", { className: "rk-review-actions", children: /* @__PURE__ */ jsx(Button, { className: "rk-accept", disabled: Boolean(sending || accepting || catchingUp), onClick: () => void send("accept"), size: "sm", children: accepting ? "Accepted" : "Accept" }) }),
       canAccept && refused && retry && /* @__PURE__ */ jsx("div", { className: "rk-review-actions", children: /* @__PURE__ */ jsx(RecoveryActions, { api, onDone: () => {
         onRetried?.();
         onRefresh();
