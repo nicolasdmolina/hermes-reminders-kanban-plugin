@@ -96,12 +96,9 @@ export function startAttention(ctx, route) {
     open: note => openTask(note.taskId, note.occurrenceId),
     dialogOpen: () => visibleTasks.size > 0,
     visible: () => [...visibleTasks.values()],
-    feed: () => $attention.get().feed
-  })
-
-  const show = note => {
-    if (!note) return
-    if (away()) {
+    feed: () => $attention.get().feed,
+    away,
+    native: note => {
       // Native OS notification; core shows it only while the user is away and the
       // "Plugin notifications" setting is on. A click focuses Hermes and lands on the task.
       // onActivate (this window's callback) opens the task. activate carries it too, so a click
@@ -109,11 +106,15 @@ export function startAttention(ctx, route) {
       const params = { task: note.taskId, ...(note.occurrenceId ? { occurrence: note.occurrenceId } : {}), n: Date.now().toString(36) }
       const activate = { path: route, params }
       ctx.os.notify({ title: note.title, body: note.body, activate, onActivate: () => openTask(note.taskId, note.occurrenceId) })
-      return
     }
-    // Already looking at that task: its conversation updates in place instead. Another task's
-    // toast never sits over an open dialog's actions: it waits until the dialog closes.
-    toasts.offer(note)
+  })
+
+  // The keeper picks: the system's notification while Hermes is away, else a toast. Either way
+  // the note first takes the place of the older toasts it covers. Already looking at that task:
+  // its conversation updates in place instead. Another task's toast never sits over an open
+  // dialog's actions: it waits until the dialog closes.
+  const show = note => {
+    if (note) toasts.offer(note)
   }
 
   const poll = async () => {

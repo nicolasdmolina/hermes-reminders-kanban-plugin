@@ -2,10 +2,11 @@
 // Accept. Each row is the file's type tile, name and size; Preview shows text, Markdown and images
 // inline, read by task, run and index (never by path); Open launches it, offered only on the Mac
 // that has it. Rows and wording come from lib/result-files.js.
-import { Button, Codicon, MessageTextContent } from '@hermes/plugin-sdk'
+import { Button, Codicon } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
-import { previewBody, previewFailure, previewPath, resultFileRows } from '../lib/result-files.js'
+import { OPEN_FAILED, previewBody, previewFailure, previewPath, resultFileRows } from '../lib/result-files.js'
+import { FilePreview } from './FilePreview.jsx'
 
 /** attention: the feed's attention for this task. resultRun: the result on screen. openFile(path)
  *  → Promise<boolean>: given only to a Desktop on the Mac that has the files (filesHere). */
@@ -37,7 +38,7 @@ export function ResultFiles({ api, attention, openFile = null, resultRun, taskId
   const open = async row => {
     setNotice(null)
     const done = await Promise.resolve(openFile(row.path)).catch(() => false)
-    if (!done) setNotice({ index: row.index, text: "Couldn't open it. It may have been moved or deleted." })
+    if (!done) setNotice({ index: row.index, text: OPEN_FAILED })
   }
 
   return (
@@ -74,11 +75,7 @@ export function ResultFiles({ api, attention, openFile = null, resultRun, taskId
                 {notice.text}
               </p>
             )}
-            {expanded && !row.missing && (
-              <div aria-busy={!shown.body || undefined} aria-label={`Preview of ${row.name}`} className="rk-file-preview" id={panel} role="region" tabIndex={-1}>
-                <PreviewBody body={shown.body} />
-              </div>
-            )}
+            {expanded && !row.missing && <FilePreview body={shown.body} id={panel} name={row.name} />}
             {expanded && row.missing && (
               <p className="rk-composer-note" role="status">
                 {previewBody({ status: 'missing' }).text}
@@ -89,12 +86,4 @@ export function ResultFiles({ api, attention, openFile = null, resultRun, taskId
       })}
     </ul>
   )
-}
-
-function PreviewBody({ body }) {
-  if (!body) return <p className="rk-file-wait">Loading preview…</p>
-  if (body.kind === 'image') return <img alt={body.alt} className="rk-file-image" src={body.src} />
-  if (body.kind === 'markdown') return <MessageTextContent media={false} text={body.text} />
-  if (body.kind === 'text') return <pre className="rk-file-text-body">{body.text}</pre>
-  return <p className="rk-file-wait">{body.text}</p>
 }

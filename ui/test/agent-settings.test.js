@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { capabilitiesOf, effectiveLevel, effectiveModel, markNotPicked, modelAvailable, modelName, notPicked, pickedLists, pickupListsLabel, reasoningLevels, reasoningRowState, toggleList } from '../src/lib/agent-settings.js'
+import { capabilitiesOf, catalogModels, effectiveLevel, effectiveModel, markNotPicked, modelAvailable, modelName, notPicked, pickedLists, pickupListsLabel, reasoningLevels, reasoningRowState, startLevel, taskModelLabel, toggleList } from '../src/lib/agent-settings.js'
 import { startableReady } from '../src/lib/reconciliation.js'
 
 const shared = JSON.parse(readFileSync(new URL('./fixtures/model-availability.json', import.meta.url)))
@@ -70,4 +70,33 @@ test('with the saved model unavailable, Reasoning is not interactive and says De
   assert.deepEqual(reasoningRowState({ saved: 'high', stale: false, levels: ['low', 'high'] }), { interactive: true, level: 'high', note: null })
   assert.deepEqual(reasoningRowState({ saved: 'xhigh', stale: false, levels: ['low', 'high'] }), { interactive: true, level: 'high', note: 'clamped' })
   assert.deepEqual(reasoningRowState({ saved: null, stale: false, levels: ['low'] }), { interactive: true, level: null, note: null })
+})
+
+test("the chip and the card name a task's own model, with its level only when it has one", () => {
+  const label = level => level.toUpperCase()
+  assert.equal(taskModelLabel(null, label), null)
+  assert.equal(taskModelLabel({ model: 'openai/gpt-5.5', provider: 'openrouter' }, label), 'gpt-5.5')
+  assert.equal(taskModelLabel({ model: 'claude-sonnet-5-5', provider: 'anthropic', reasoning: 'high' }, label), 'claude-sonnet-5-5 · HIGH')
+  assert.equal(taskModelLabel({ model: 'm', provider: 'p', reasoning: null }, label), 'm')
+})
+
+test("a row of the model menu shows this Mac's level as that model takes it", () => {
+  assert.equal(startLevel('max', ['low', 'medium', 'high'], null), 'high')
+  assert.equal(startLevel('high', ['low', 'medium', 'high'], null), 'high')
+  assert.equal(startLevel('none', ['none', 'low'], { can_disable_reasoning: false }), 'low')
+  // No saved level, a model without reasoning, or no answer yet: nothing to show.
+  assert.equal(startLevel(null, ['low'], null), null)
+  assert.equal(startLevel('high', ['low', 'high'], { reasoning: false }), null)
+  assert.equal(startLevel('high', undefined, null), null)
+  // Hermes cannot say what the model takes: the level goes as saved.
+  assert.equal(startLevel('max', null, null), 'max')
+  assert.equal(startLevel('max', [], null), 'max')
+})
+
+test('every listed model is asked about under its provider row', () => {
+  assert.deepEqual(catalogModels(null), [])
+  assert.deepEqual(
+    catalogModels({ providers: [{ slug: 'anthropic', models: ['a', 'b'] }, { slug: 'lab' }, { slug: 'openrouter', models: ['x/y'] }] }),
+    [{ provider: 'anthropic', model: 'a' }, { provider: 'anthropic', model: 'b' }, { provider: 'openrouter', model: 'x/y' }]
+  )
 })

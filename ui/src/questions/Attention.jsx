@@ -81,7 +81,7 @@ export function AttentionChip({ cards = null, held = [], occurrences = null, onO
   }
   if (waiting.length === 1) {
     return (
-      <Tip label={`${waiting[0].label}: ${waiting[0].title}`}>
+      <Tip label={`${waiting[0].label}: ${waiting[0].title}${waiting[0].reason ? `. ${waiting[0].reason}` : ''}`}>
         <Button className="rk-attn-chip" onClick={() => open(waiting[0])} size="xs" variant="ghost">
           {face}
         </Button>
@@ -107,7 +107,14 @@ export function AttentionChip({ cards = null, held = [], occurrences = null, onO
               {group.tasks.map(task => (
                 <DropdownMenuItem className="rk-attn-item" key={task.taskId} onSelect={() => open(task)} title={task.title}>
                   <span aria-hidden className="rk-agent-dot rk-attn-item-dot" data-tone={task.tone} />
-                  <span className="rk-attn-item-title">{task.title}</span>
+                  {task.reason ? (
+                    <span className="rk-attn-item-text">
+                      <span className="rk-attn-item-title">{task.title}</span>
+                      <span className="rk-attn-item-reason">{task.reason}</span>
+                    </span>
+                  ) : (
+                    <span className="rk-attn-item-title">{task.title}</span>
+                  )}
                   <WaitTime className="rk-attn-item-wait" since={task.since} />
                 </DropdownMenuItem>
               ))}

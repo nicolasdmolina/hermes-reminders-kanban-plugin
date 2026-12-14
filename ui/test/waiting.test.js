@@ -32,6 +32,27 @@ test("a review card carries the result's summary", () => {
   assert.equal(on(row('result'), live('result', 'review', { history: { runs: [], summary: 'Done earlier.' } })).waitingText, 'Done earlier.')
 })
 
+test("a result's table reads as its words on the card, never as pipes and dashes", () => {
+  const table = '## Paint\n\n| Brand | Price |\n| --- | ---: |\n| **Harbor** | $42 |\n\nDone.'
+  assert.equal(on(row('result'), live('result', 'review', { attention: result(table) })).waitingText, 'Paint Brand Price Harbor $42 Done.')
+  // The summary reaches the card cut to a length, which can fall inside a row.
+  assert.equal(plainLine('| Brand | Price |\n| --- | --- |\n| Harbor | $42 |\n| North'), 'Brand Price Harbor $42 North')
+  assert.equal(plainLine('| Brand | Price |\n| --- | --- |\n| Harbor | $42 |\n| '), 'Brand Price Harbor $42')
+})
+
+test('a result that opens with a long link reads as its words, though its event holds only the first 400 characters', () => {
+  const full = `[The paint guide](https://example.com/${'a'.repeat(420)}) has the numbers.\n\n- **Harbor** covers best`
+  const cut = result(full.slice(0, 400))
+  // The event's cut falls inside the link, before its closing bracket.
+  assert.match(plainLine(cut.payload.summary), /\]\(https:/)
+  assert.equal(on(row('result'), live('result', 'review', { attention: cut, history: { runs: [], summary: full } })).waitingText, 'The paint guide has the numbers. Harbor covers best')
+  // A long result's line stays short on the card.
+  const long = `${'word '.repeat(300)}end`
+  assert.equal(on(row('result'), live('result', 'review', { attention: result(long.slice(0, 400)), history: { runs: [], summary: long } })).waitingText.length, 400)
+  // A summary that is some other text is not this event's whole text.
+  assert.equal(on(row('result'), live('result', 'review', { attention: result('Painted it.'), history: { runs: [], summary: 'An older result.' } })).waitingText, 'Painted it.')
+})
+
 test('a failed card says why, at its check and its retry: how the last attempt ended, or why Accept was refused', () => {
   const check = { recovery: { run_id: 1, cause: 'ordinary', action: 'reconcile', reconciliation: 'required' } }
   const checking = agentState(row('failed'), null, live('failed', 'reconcile', check))
@@ -100,6 +121,8 @@ test('menu entries carry the same start', () => {
 
 test('plain lines drop Markdown and keep the words', () => {
   assert.equal(plainLine('# Plan\nUse *two* coats.\n\n1. Sand\n2. Paint'), 'Plan Use two coats. Sand Paint')
+  assert.equal(plainLine('- Prep\n  - Sand\n\n  Let it *dry*.\n  - Prime'), 'Prep Sand Let it dry. Prime')
+  assert.equal(plainLine('- Harbor\n  - Two **coats**\n- Northline'), 'Harbor Two coats Northline')
   assert.equal(plainLine(''), '')
 })
 

@@ -429,7 +429,7 @@ def test_a_held_handback_settles_when_the_message_it_waited_for_was_withdrawn(wo
     _, chat_id = start(world, task)
     typed = world.chats.type(chat_id, "Actually, make it red")
     assert "not final" in hand(world, tools.FINISH, chat_id, "Blue")["message"]
-    world.chats.withdraw(typed)  # the person takes the message back before it runs
+    world.chats.take_back(typed)  # the person takes the message back before it runs
     world.chats.finish(chat_id)
     wait_for(lambda: world.control.observe(task)["state"] == "result")
     assert world.control.observe(task)["summary"] == "Blue"
@@ -1044,12 +1044,24 @@ def test_a_held_run_lock_is_seen_from_another_connection(world):
     assert not board.run_in_flight(world.conn, run_id)
 
 
+def test_prompt_asks_for_the_result_as_a_chat_reply_with_formatting():
+    """The popup shows a result through the chat's Markdown renderer. Told to write "in plain
+    words", the agent handed back one flat paragraph where a chat reply had lists and tables."""
+    from reminders_kanban.execution import tools as tools_module
+
+    text = runner_module.prompt(SimpleNamespace(title="T", body="", result=None), [])
+    summary = tools_module.SCHEMAS[runner_module.FINISH]["parameters"]["properties"]["summary"]
+    for said in (text, summary["description"]):
+        assert "Markdown" in said and "tables" in said and "plain words" not in said
+
+
 def test_prompt_never_lets_the_agent_complete_the_reminder():
     task = SimpleNamespace(title="T", body="Notes here", result=None)
     text = runner_module.prompt(task, [SimpleNamespace(author="someone", body="ignored")])
     assert "Never mark the reminder complete" in text
     assert "ignored" not in text and "Notes here" in text
     again = runner_module.follow_up([])
+    assert runner_module.follow_up([], steered=True) == runner_module.STEERED_RETRY
     # Later turns carry no instructions: the first message and each turn's context hold them.
     assert again.startswith("Your last attempt") and "Never mark" not in again
 
@@ -1100,7 +1112,7 @@ def test_retry_of_a_refused_result_asks_the_same_chat_for_one_that_covers_it(wor
 def test_a_withdrawn_message_after_a_result_leaves_it_acceptable(world):
     task, chat_id = result_in_chat(world)
     typed = world.chats.type(chat_id, "Make it red")
-    world.chats.withdraw(typed)  # taken back before it ran
+    world.chats.take_back(typed)  # taken back before it ran
     assert world.control.accept(task)
 
 
@@ -1239,6 +1251,10 @@ def test_a_repeated_stop_reuses_the_stop_already_working(world, monkeypatch):
     stopping = [t for t in threading.enumerate() if t.name.startswith("reminders-kanban-stop-")]
     assert len(stopping) == 1
     world.chats.down = False
+    # Sol round 4, T15: Hermes could not be read at the press, so that stop is never verified,
+    # even once Hermes answers. A new press reads the chat and verifies.
+    wait_for(lambda: world.control.stop_progress(task) == "unverified")
+    world.control.stop(task)
     wait_for(lambda: world.control._workers_stopped(task))
 
 
@@ -1257,7 +1273,7 @@ def test_a_steer_past_a_queued_message_never_makes_the_result_acceptable(world):
     B still waits even though C (queued after it) already ran, and B then runs without a
     handback: A's result never answers the chat."""
     task, run_id, chat_id, (b, c) = board_turn_with_queue(world, "Is it dry?", "Use red")
-    world.chats.steer(c)
+    world.chats.steer_in_desktop(c)
     held = hand(world, tools.FINISH, chat_id, "Blue")
     assert held["ok"] and "not final" in held["message"]  # B still waits
     assert world.control.observe(task)["state"] == "active"
@@ -1270,24 +1286,250 @@ def test_a_steer_past_a_queued_message_never_makes_the_result_acceptable(world):
         world.control.accept(task)
 
 
-def test_a_message_steered_into_the_results_own_turn_makes_it_unproven(world):
-    """Nothing else waits, but C was steered into the turn that handed back: Hermes cannot show
-    the agent saw C before it handed back, so the result is not accepted."""
-    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
-    world.chats.steer(c)
-    hand(world, tools.FINISH, chat_id, "Blue")
+def test_a_plain_answer_to_a_newer_message_is_the_result_even_after_a_steer(world):
+    """Sol round 2, T10. The person queues B, then C, and steers B into the board's turn A. A
+    hands back, then C runs cleanly and answers in plain words. A's result is stale (C ran
+    after it), whatever was steered into A: the check used to meet B first and call it
+    unproven, so C's reply was never read and the card went to Needs a check. C's reply is
+    judged on its own: it is the chat's newest answer, so it is the result, and Accept takes it."""
+    task, run_id, chat_id, (b, c) = board_turn_with_queue(world, "Use red", "Is it dry?")
+    world.chats.steer_in_desktop(b)
+    assert "not final" in hand(world, tools.FINISH, chat_id, "Blue")["message"]  # C still waits
+    world.chats.finish(chat_id)  # A ends, having taken B; C runs
+    wait_for(lambda: c["status"] == "started")
+    prompts = world.chats.prompts(chat_id)
+    handback = board.get_run(world.conn, run_id).metadata["handback"]
+    world.chats.answer(chat_id, "Yes, it is dry.")
     world.chats.finish(chat_id)
+    wait_for(lambda: world.control.observe(task)["state"] != "active")
+    seen = world.control.observe(task)
+    assert (seen["state"], seen["summary"]) == ("result", "Yes, it is dry.")
+    assert world.chats.statuses(chat_id) == [
+        "terminal/completed", "terminal/steered", "terminal/completed"]
+    assert chat_module.standing(world.chats.prompts(chat_id), handback) == "stale"
+    assert chat_module.standing(prompts, handback) == "waiting"  # while C ran
+    assert world.control.accept(task)
+
+
+def held_after_a_steer(world, task, run_id, text="Blue"):
+    """The card holds that result with the steer on its run. Accept never takes it, by any way
+    of asking, and says why."""
+    from reminders_kanban.execution import STEERED_RESULT, AcceptRefused
+
+    seen = world.control.observe(task)
+    assert seen["state"] == "result" and seen["summary"] == text
+    held = seen["runs"][-1]
+    assert held["id"] == run_id and held["outcome"] == "review_requested"
+    assert held["metadata"]["steered"] is True and held["error"] is None
+    for asked in ({}, {"result": run_id}, {"result": str(run_id)}):
+        with pytest.raises(AcceptRefused) as refused:
+            world.control.accept(task, **asked)
+        assert str(refused.value) == STEERED_RESULT == runner_module.STEERED
+        assert refused.value.kind == "retry"
+    assert world.control.observe(task)["state"] == "result"
+
+
+def test_a_result_whose_turn_took_a_steered_message_is_held_for_retry_never_accepted(world):
+    """Decided 2026-12-08 with ticket 02. Nothing else waits and the turn completed, but C was
+    steered into it: Hermes cannot show the agent saw C before it handed back. The attempt does
+    not fail: the task holds the result for review, Accept refuses it, and Retry asks the same
+    chat for one that covers every message."""
+    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
+    world.chats.steer_in_desktop(c)
+    hand(world, tools.FINISH, chat_id, "Blue")
+    assert world.control.observe(task)["state"] == "active"  # that turn still works
+    settle(world, task)
+    held_after_a_steer(world, task, run_id)
+    world.runner.reconcile(world.conn)  # looking again changes nothing
+    assert len(world.control.observe(task)["runs"]) == 1
+    # The person is told it was their own steered message, not a riddle about Hermes.
+    assert "steered" in runner_module.STEERED and "Retry" in runner_module.STEERED
+    assert "steered" not in runner_module.UNPROVEN
+    assert world.control.retry_result(task)
+    retried_after_a_steer(world, task, chat_id)
+
+
+def test_ask_for_changes_on_a_held_result_sends_the_words_and_its_result_is_accepted(world):
+    """Ask for changes works on a held result as on any other: the chat gets the person's
+    words, not the board's retry prompt, and the result that turn hands back is accepted."""
+    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
+    world.chats.steer_in_desktop(c)
+    hand(world, tools.FINISH, chat_id, "Blue")
+    settle(world, task)
+    assert world.control.request_changes(task, "change-1", "Two coats please")
+    start(world, task)
+    assert world.chats.last(chat_id) == "Two coats please"
+    assert hand(world, tools.FINISH, chat_id, "Red, two coats")["ok"]
+    settle(world, task)
+    assert world.control.accept(task)
+
+
+def test_a_held_result_stays_refused_when_hermes_no_longer_lists_the_steered_message(world):
+    """The steer is on the run, so Accept does not depend on Hermes still showing that message."""
+    from reminders_kanban.execution import STEERED_RESULT, AcceptRefused
+
+    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
+    world.chats.steer_in_desktop(c)
+    hand(world, tools.FINISH, chat_id, "Blue")
+    settle(world, task)
+    with world.chats.lock:
+        world.chats.chats[chat_id]["queue"].remove(c)
+    with pytest.raises(AcceptRefused) as refused:
+        world.control.accept(task, result=run_id)
+    assert str(refused.value) == STEERED_RESULT
+    assert world.control.observe(task)["state"] == "result"
+
+
+def test_a_question_asked_by_a_turn_that_took_a_steered_message_is_still_asked(world):
+    """Nothing is accepted on a question, so a steer into its turn changes nothing: the person
+    answers it, and that answer is a new message the agent reads after everything else."""
+    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
+    world.chats.steer_in_desktop(c)
+    hand(world, tools.ASK, chat_id, "Gloss or matte?")
+    settle(world, task)
+    seen = world.control.observe(task)
+    assert seen["state"] == "question" and seen["runs"][-1]["summary"] == "Gloss or matte?"
+
+
+def test_a_steered_turn_that_did_not_finish_still_fails(world):
+    """Only a steer is forgiven. The turn that took the message was stopped after it handed
+    back, so nothing shows it finished: the attempt fails, as before."""
+    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
+    world.chats.steer_in_desktop(c)
+    hand(world, tools.FINISH, chat_id, "Blue")
+    world.chats.interrupt(chat_id)
     wait_for(lambda: world.control.observe(task)["state"] == "failed")
-    assert board.get_run(world.conn, run_id).error == runner_module.UNPROVEN
     with pytest.raises(UnsupportedControl):
         world.control.accept(task)
+
+
+def test_a_turn_that_did_not_finish_is_not_blamed_on_a_steer(world):
+    """The same refusal for another reason (the turn was interrupted after it handed back while
+    a message waited) keeps the general sentence."""
+    task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
+    hand(world, tools.FINISH, chat_id, "Blue")
+    world.chats.take_back(c)
+    world.chats.interrupt(chat_id)
+    wait_for(lambda: world.control.observe(task)["state"] == "failed")
+    assert board.get_run(world.conn, run_id).error == runner_module.UNPROVEN
+
+
+def late_steer(world):
+    """The result settled while its turn still ran; then the person queued a message and
+    steered it into that turn, which took it."""
+    task = world.control.create("op", "title", "Paint it", assignee="default")
+    _, chat_id = start(world, task)
+    running(world, chat_id)
+    assert hand(world, tools.FINISH, chat_id, "Blue")["ok"]
+    assert world.control.observe(task)["state"] == "result"
+    world.chats.steer_in_desktop(world.chats.type(chat_id, "Use red"))
+    return task, chat_id
+
+
+def retried_after_a_steer(world, task, chat_id):
+    """The retry asks the same chat for a result that covers the steered message, and that one
+    is accepted."""
+    start(world, task)
+    assert world.chats.last(chat_id) == runner_module.STEERED_RETRY
+    assert board.get_task(world.conn, task).session_id == chat_id
+    assert hand(world, tools.FINISH, chat_id, "Red")["ok"]
+    settle(world, task)
+    assert world.control.observe(task)["state"] == "result"
+    assert world.control.accept(task)
+
+
+def test_accept_says_a_steered_message_is_why_it_refuses_a_result_already_shown(world):
+    """Accept pressed before the board looked at the chat again: it reads the same rule as the
+    runner and says the same thing, and its Retry asks for a result that covers the message."""
+    from reminders_kanban.execution import STEERED_RESULT, AcceptRefused
+
+    task, chat_id = late_steer(world)
+    world.chats.finish(chat_id)
+    wait_for(lambda: not world.chats.busy(chat_id) and world.control._workers_stopped(task))
+    with pytest.raises(AcceptRefused) as refused:
+        world.control.accept(task)
+    assert str(refused.value) == STEERED_RESULT == runner_module.STEERED
+    assert refused.value.kind == "retry"
+    assert world.control.observe(task)["state"] == "result"  # the card keeps it, with Retry
+    assert world.control.retry_result(task)
+    retried_after_a_steer(world, task, chat_id)
+
+
+@pytest.mark.parametrize("looked", ["while Hermes hands it over", "after the turn took it"])
+def test_a_message_steered_in_after_the_result_showed_holds_it_for_retry(
+        world, looked):
+    """Whenever the board next looks at the chat, in transfer or only once the turn ended, the
+    card stops offering Accept before anyone presses it: it holds the result, says the steered
+    message is why, and Retry asks for a result that covers it."""
+    task, chat_id = late_steer(world)
+    if looked == "while Hermes hands it over":
+        world.runner.reconcile(world.conn)
+        assert world.control.observe(task)["state"] == "active"  # that turn still works
+    world.chats.finish(chat_id)
+    wait_for(lambda: not world.chats.busy(chat_id))
+    world.runner.reconcile(world.conn)
+    wait_for(lambda: world.control._workers_stopped(task)
+             and world.control.observe(task)["state"] != "active")
+    seen = world.control.observe(task)
+    assert seen["runs"][-1]["metadata"]["typed"]["text"] == "Use red"
+    held_after_a_steer(world, task, seen["runs"][-1]["id"])
+    world.runner.reconcile(world.conn)  # looking again changes nothing
+    assert len(world.control.observe(task)["runs"]) == len(seen["runs"])
+    assert world.control.retry_result(task)
+    retried_after_a_steer(world, task, chat_id)
+
+
+def failed_after_a_late_steer(world, task):
+    """The attempt that follows the steered message failed, and says the steer is why."""
+    wait_for(lambda: world.control._workers_stopped(task)
+             and world.control.observe(task)["state"] != "active")
+    seen = world.control.observe(task)
+    assert seen["state"] == "failed"
+    last = seen["runs"][-1]
+    assert last["metadata"]["typed"]["text"] == "Use red" and last["metadata"]["steered"] is True
+    assert last["error"] == runner_module.STEERED
+    assert not seen["runs"][-2]["metadata"].get("steered")  # the old result was never held
+    with pytest.raises(UnsupportedControl):
+        world.control.accept(task)
+    world.runner.reconcile(world.conn)  # looking again changes nothing
+    assert len(world.control.observe(task)["runs"]) == len(seen["runs"])
+
+
+def test_a_late_steer_whose_turn_then_failed_fails_the_result_on_the_next_look(world):
+    """Sol round 2, T2. The result showed while its turn still ran, the person steered a
+    message into that turn, and the turn errored after taking it. Hermes calls that message
+    interrupted, which the board used to pass over: the old result kept offering Accept. The
+    receiving turn did not finish, so nothing is held: the next look fails the attempt."""
+    task, chat_id = late_steer(world)
+    world.chats.finish(chat_id, error="The model stopped answering.")
+    wait_for(lambda: not world.chats.busy(chat_id))
+    assert world.chats.statuses(chat_id) == ["terminal/failed", "terminal/interrupted"]
+    world.runner.reconcile(world.conn)
+    failed_after_a_late_steer(world, task)
+
+
+def test_accept_never_holds_the_result_of_a_turn_that_failed_after_a_late_steer(world):
+    """The same, with Accept pressed before the board looked again. It accepts nothing and does
+    not hold the failed turn's result for Retry: the task follows the steered message, and that
+    attempt fails."""
+    from reminders_kanban.execution import AcceptRefused
+
+    task, chat_id = late_steer(world)
+    world.chats.finish(chat_id, error="The model stopped answering.")
+    wait_for(lambda: not world.chats.busy(chat_id) and world.control._workers_stopped(task))
+    with pytest.raises(UnsupportedControl) as refused:
+        world.control.accept(task)
+    assert not isinstance(refused.value, AcceptRefused)
+    assert not world.control.observe(task)["runs"][0]["metadata"].get("steered")
+    world.runner.reconcile(world.conn)
+    failed_after_a_late_steer(world, task)
 
 
 def test_a_steer_the_turn_never_took_runs_later_and_makes_the_result_stale(world):
     """C was steered into A, but A ended before taking it, so C went back to its queue place
     and ran on its own afterwards (with a new generation), handing nothing back."""
     task, run_id, chat_id, (c,) = board_turn_with_queue(world, "Use red")
-    world.chats.steer(c, taken=False)
+    world.chats.steer_in_desktop(c, taken=False)
     hand(world, tools.FINISH, chat_id, "Blue")
     world.chats.finish(chat_id)  # A ends; C returns to the queue and runs
     running(world, chat_id, typed=True)
@@ -1442,7 +1684,8 @@ def test_an_unverified_stop_says_what_hermes_did_not_take(world):
     world.chats.down = True
     world.control.stop(task)
     wait_for(lambda: board.get_run(world.conn, run_id).metadata["stop"] == "unverified")
-    assert board.get_run(world.conn, run_id).metadata["stop_left"] == ["Hermes did not answer."]
+    assert board.get_run(world.conn, run_id).metadata["stop_left"] == [
+        stop_module.UNREAD, "Hermes did not answer."]
     assert world.control.stop_progress(task) == "unverified"
 
 

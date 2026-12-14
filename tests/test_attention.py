@@ -28,12 +28,13 @@ def conversation(setup):  # noqa: F811
         original_observe(task), comments=list(comments.values()), runs=[])
     owner._workers_stopped = lambda task: True
 
-    def comment(task, key, text):
+    def comment(task, key, text, files=()):
         comments.setdefault(key, text.strip())
         return list(comments).index(key) + 1
 
     owner.comment = comment
-    owner.request_changes = lambda task, key, text: owner.resume(task)
+    owner.commented = lambda task, key: list(comments).index(key) + 1 if key in comments else None
+    owner.request_changes = lambda task, key, text, files=(): owner.resume(task)
 
     def phase(state):
         owner.tasks["0"] = state
@@ -81,6 +82,107 @@ def test_feed_reconnect_and_progress(conversation):
     assert Attention(attention.owner).feed(after=feed["cursor"])["events"] == []
     assert feed["tasks"][0]["required_action"] == "retry"
     assert feed["needs_you_count"] == 1
+
+
+def test_a_result_that_becomes_held_after_it_was_announced_is_a_new_event(conversation):
+    """Sol round 3, T11: "Result ready" went out for a result; then its run was marked as having
+    taken a steered message (Accept found it, or the tick did). The result's own token was
+    consumed long ago, so without an event of its own no client would ever say it is now held.
+    The held event has its own token and names the result it is about; what replies and
+    snoozes name (the task's attention token) stays the result's."""
+    attention, _, owner, _, phase, _ = conversation
+    phase("result")
+    runs = [dict(id=1, outcome="review_requested", ended_at=1, metadata={})]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs, comments=[])
+    first = attention.feed()
+    assert [e["kind"] for e in first["events"]] == ["result"]
+    token = first["events"][0]["token"]
+    assert attention.feed(after=first["cursor"])["events"] == []
+    runs[0]["metadata"] = {"steered": True}
+    feed = attention.feed(after=first["cursor"])
+    [held] = feed["events"]
+    assert (held["kind"], held["result"], held["token"]) == ("result_held", token, token + ":held")
+    assert held["task_id"] == "0" and held["reason"] == feed["tasks"][0]["accept_refused"]["reason"]
+    assert feed["tasks"][0]["attention"]["token"] == token
+    assert feed["tasks"][0]["required_action"] == "retry"
+    # Said once, and again to a client that starts over.
+    assert Attention(attention.owner).feed(after=feed["cursor"])["events"] == []
+    assert [e["kind"] for e in attention.feed()["events"]] == ["result", "result_held"]
+    # A new result is not the held one.
+    owner.tasks["0"] = "active"
+    phase("result")
+    runs.append(dict(id=2, outcome="review_requested", ended_at=2, metadata={}))
+    later = attention.feed(after=feed["cursor"])
+    assert [e["kind"] for e in later["events"]] == ["result"]
+
+
+def test_an_event_written_while_a_feed_read_its_tasks_waits_for_the_next_read(
+        conversation, monkeypatch):
+    """Sol round 4, T20. One poll reads the task as ready for review. Before it reads the
+    journal, another poll sees the same result held and writes the held event. The first answer
+    must not carry that event beside the older task state: the client would find the task not
+    held, drop the event and move its cursor past it for good. The event is left out and the
+    cursor stops short of it, so the next read brings it with the task as it is then."""
+    attention, _, owner, _, phase, _ = conversation
+    phase("result")
+    runs = [dict(id=1, outcome="review_requested", ended_at=1, metadata={})]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs, comments=[])
+    first = attention.feed()
+    token = first["events"][0]["token"]
+    capture, raced = Attention._capture, []
+
+    def then_another_poll(self, *args, **kwargs):
+        view = capture(self, *args, **kwargs)
+        if not raced:
+            raced.append(True)
+            runs[0]["metadata"] = {"steered": True}
+            other = Attention(attention.owner).feed(after=first["cursor"])
+            assert [e["kind"] for e in other["events"]] == ["result_held"]
+            raced.append(other["events"][0]["id"])
+        return view
+
+    monkeypatch.setattr(Attention, "_capture", then_another_poll)
+    feed = attention.feed(after=first["cursor"])
+    assert raced and not feed["tasks"][0].get("accept_refused")
+    assert feed["events"] == [] and first["cursor"] <= feed["cursor"] < raced[1]
+    later = attention.feed(after=feed["cursor"])
+    assert [(e["kind"], e["result"]) for e in later["events"]] == [("result_held", token)]
+    assert later["tasks"][0]["accept_refused"] and later["cursor"] > feed["cursor"]
+    assert attention.feed(after=later["cursor"])["events"] == []
+
+
+def test_a_feed_never_carries_an_event_past_its_own_cursor(conversation, monkeypatch):
+    """Sol round 5, T22. One poll notes where the journal stands. Another poll then journals the
+    ordinary result. The first poll goes on to find that result held and writes the held event.
+    Its answer must not carry that event with a cursor still before the ordinary result: the
+    next read would bring the result, and the client would say "Needs a retry" a second time
+    under that event's own token. An answer holds every event up to its cursor and none past
+    it; the rest come with the next read, each once."""
+    attention, _, owner, _, phase, _ = conversation
+    start = attention.feed()
+    assert start["events"] == []
+    phase("result")
+    runs = [dict(id=1, outcome="review_requested", ended_at=1, metadata={})]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs, comments=[])
+    capture, raced = Attention._capture, []
+
+    def after_another_poll(self, *args, **kwargs):
+        if not raced:
+            raced.append(True)
+            other = Attention(attention.owner).feed(after=start["cursor"])
+            assert [e["kind"] for e in other["events"]] == ["result"]
+            runs[0]["metadata"] = {"steered": True}
+        return capture(self, *args, **kwargs)
+
+    monkeypatch.setattr(Attention, "_capture", after_another_poll)
+    feed = attention.feed(after=start["cursor"])
+    assert raced and feed["tasks"][0]["accept_refused"]
+    assert all(event["id"] <= feed["cursor"] for event in feed["events"])
+    later = attention.feed(after=feed["cursor"])
+    told = [event["kind"] for event in [*feed["events"], *later["events"]]]
+    assert told == ["result", "result_held"]  # each once, in the journal's order
+    assert all(event["id"] <= later["cursor"] for event in later["events"])
+    assert attention.feed(after=later["cursor"])["events"] == []
 
 
 def test_stale_token_and_source_veto(conversation):
@@ -162,7 +264,8 @@ def test_second_client_cannot_duplicate_pending_comment(conversation):
         attention.submit(**body)
     assert attention.submit(**dict(body, key="other"))["reason"] == "attention_already_submitted"
     assert len(comments) == 1
-    assert attention.feed()["submissions"][0]["status"] == "pending"
+    # The reply it found written is the answer: finished, never written twice.
+    assert attention.feed()["submissions"][0]["status"] == "submitted"
 
 
 def test_worker_exit_and_denied_source(conversation):

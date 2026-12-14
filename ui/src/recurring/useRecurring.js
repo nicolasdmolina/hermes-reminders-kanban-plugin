@@ -157,9 +157,11 @@ export function useRecurring(scope, delegation, { onChoose } = {}) {
    *  for one card, in ticket 10's settlement shape. */
   /** takeOver: the reminder is another Mac's Hermes's and the person chose Take over here; the
    *  choice ('ready' or 'every') then replaces that Mac's claim (lib/elsewhere.js). */
-  const act = async (action, card, { takeOver = false } = {}) => {
+  /** conversation: for 'stop' from a task popup's /stop, the chat it was typed in, which an
+   *  occurrence bound to another chat since refuses (`moved`). */
+  const act = async (action, card, { takeOver = false, conversation = null } = {}) => {
     const row = card.agent?.row
-    if (action === 'stop') return stop(row)
+    if (action === 'stop') return stop(row, conversation)
     if (action === 'rerun' || action === 'rerun-confirmed') return rerun(card, row, { confirmed: action === 'rerun-confirmed' })
     const body =
       action === 'accept'
@@ -194,9 +196,9 @@ export function useRecurring(scope, delegation, { onChoose } = {}) {
 
   /** Stop (occurrence-contract.md, delegation-contract.md "Stop a recurring occurrence"): the same
    *  outcomes as ticket 13's one-off Stop, read by its stopOutcome. The reminder is never written. */
-  const stop = async row => {
+  const stop = async (row, conversation = null) => {
     try {
-      const answer = await postOccurrences(scope, { action: 'stop', occurrence_id: row?.key })
+      const answer = await postOccurrences(scope, { action: 'stop', occurrence_id: row?.key, ...(conversation ? { conversation } : {}) })
       const outcome = stopOutcome(answer)
       await Promise.all([reread(), client.invalidateQueries({ queryKey: queryKey(scope, 'attention-live') })])
       void refreshBoard()
@@ -332,7 +334,7 @@ export function useRecurring(scope, delegation, { onChoose } = {}) {
   const agent = useMemo(
     () => ({
       ...delegation,
-      act: (action, card) => (card.agent?.row?.scope || ((action === 'ready' || action === 'every') && isRecurring(card)) ? act(action, card) : delegation.act(action, card)),
+      act: (action, card, options) => (card.agent?.row?.scope || ((action === 'ready' || action === 'every') && isRecurring(card)) ? act(action, card) : delegation.act(action, card, options)),
       choose: card => {
         // Only a plain reminder has the Delegate menu to open; a stopped one opens its Run again ask.
         if (!card.agent) setAsking(card.id)

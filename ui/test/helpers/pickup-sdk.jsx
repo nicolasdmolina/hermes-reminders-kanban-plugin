@@ -19,6 +19,13 @@ export const Switch = ({ checked, disabled, onCheckedChange, ...props }) => (
 )
 const passthrough = ({ children }) => children
 export const Tip = passthrough
+// The composer's host pieces (ticket 05): plain stand-ins, and no host strings (English shows).
+export const KbdGroup = () => null
+export const DisclosureCaret = () => null
+export const useI18n = () => ({ t: {} })
+export const icons = { Pencil: () => null, SteeringWheel: () => null }
+export const composerInputBacking = ''
+export const PRIMARY_ICON_BTN = ''
 export const Dialog = passthrough
 export const DialogContent = passthrough
 export const DialogTitle = passthrough
@@ -50,7 +57,7 @@ export const PopoverContent = DropdownMenuContent
 export const PopoverTrigger = DropdownMenuTrigger
 
 export const ModelMenuCloseContext = createContext(null)
-export function ModelCatalogMenu({ controller, request, ownerConnectionId, profile, header }) {
+export function ModelCatalogMenu({ controller, request, ownerConnectionId, profile, header, footer }) {
   // The native menu uses both profile and connection in its own catalog key and asks its dispatcher.
   const options = useQuery({
     queryKey: ['model-options', profile, 'global', 'owner', ownerConnectionId],
@@ -64,5 +71,6 @@ export function ModelCatalogMenu({ controller, request, ownerConnectionId, profi
       const model = 'unlisted-custom-model'
       if (await controller.select(model, options.data.providers[0].slug) !== false) host.rememberCustomModel(model)
     }}>Add custom model</button>
+    {footer}
   </div>
 }

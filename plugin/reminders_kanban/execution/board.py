@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     priority INTEGER NOT NULL DEFAULT 0, created_at INTEGER, started_at INTEGER,
     completed_at INTEGER, workspace_kind TEXT NOT NULL DEFAULT 'scratch', workspace_path TEXT,
     result TEXT, idempotency_key TEXT UNIQUE, current_run_id INTEGER, block_kind TEXT,
-    max_retries INTEGER, session_id TEXT, conversation_id TEXT
+    max_retries INTEGER, session_id TEXT, conversation_id TEXT, launch TEXT
 );
 CREATE TABLE IF NOT EXISTS task_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, profile TEXT,
@@ -44,6 +44,12 @@ CREATE TABLE IF NOT EXISTS rk_admission (
 CREATE TABLE IF NOT EXISTS rk_settings (key TEXT PRIMARY KEY, value INTEGER);
 CREATE TABLE IF NOT EXISTS rk_pending_chat (task_id TEXT PRIMARY KEY, request TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rk_reserved (task_id TEXT PRIMARY KEY, until REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS rk_checked_off (task_id TEXT PRIMARY KEY, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS rk_reply_files (
+    comment_id INTEGER NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL,
+    name TEXT NOT NULL, filename TEXT NOT NULL, sha TEXT NOT NULL, data TEXT,
+    PRIMARY KEY (comment_id, position)
+);
 """
 
 
@@ -69,6 +75,8 @@ class Task:
     # conversation id its tools report (stable across compression).
     session_id: str | None = None
     conversation_id: str | None = None
+    # The model picked for this one task (JSON, agent_settings.task_launch); None = this Mac's.
+    launch: str | None = None
 
 
 @dataclass
@@ -134,7 +142,7 @@ def connect(path) -> sqlite3.Connection:
 
 
 # Columns added after a store was first made. ALTER TABLE takes the write lock only when needed.
-_ADDED = {"tasks": {"session_id": "TEXT", "conversation_id": "TEXT"},
+_ADDED = {"tasks": {"session_id": "TEXT", "conversation_id": "TEXT", "launch": "TEXT"},
           "task_runs": {"chat": "INTEGER NOT NULL DEFAULT 0"}}
 
 
@@ -159,7 +167,7 @@ def _add_columns(conn):
 CARRIED_OVER = 1
 QUEUE_CARRIED = 2
 _TASK_COLUMNS = [f for f in Task.__dataclass_fields__
-                 if f not in {"current_run_id", "session_id", "conversation_id"}]
+                 if f not in {"current_run_id", "session_id", "conversation_id", "launch"}]
 _RUN_COLUMNS = ["profile", "status", "started_at", "ended_at", "outcome", "summary", "metadata",
                 "error"]
 
@@ -293,13 +301,15 @@ def append_event(conn, task_id, kind, payload=None, *, run_id=None):
 
 
 def create_task(conn, *, title, body, assignee, idempotency_key, workspace_kind="scratch",
-                max_retries=1, **_ignored):
+                max_retries=1, launch=None, **_ignored):
+    """``launch``: the model picked for this one task (``agent_settings.task_launch``)."""
     task_id = "t_" + uuid.uuid4().hex[:12]
     with write_txn(conn):
         conn.execute(
             "INSERT INTO tasks(id, title, body, assignee, status, created_at, workspace_kind, "
-            "idempotency_key, max_retries) VALUES (?,?,?,?, 'ready', ?,?,?,?)",
-            (task_id, title, body, assignee, now(), workspace_kind, idempotency_key, max_retries),
+            "idempotency_key, max_retries, launch) VALUES (?,?,?,?, 'ready', ?,?,?,?,?)",
+            (task_id, title, body, assignee, now(), workspace_kind, idempotency_key, max_retries,
+             json.dumps(launch) if launch else None),
         )
         append_event(conn, task_id, "created", {"assignee": assignee})
     return task_id
@@ -323,6 +333,69 @@ def add_comment(conn, task_id, author, body):
         ).lastrowid
         append_event(conn, task_id, "commented", {"author": author})
     return comment
+
+
+def check_off(conn, task_id, standing):
+    """Write, or take back, that the workflows read the task's reminder checked off and took it
+    for the person's acceptance (``TaskControl.checked_off``)."""
+    with write_txn(conn):
+        if standing:
+            conn.execute("INSERT OR IGNORE INTO rk_checked_off VALUES (?, ?)", (task_id, now()))
+        else:
+            conn.execute("DELETE FROM rk_checked_off WHERE task_id=?", (task_id,))
+
+
+def checked_off(conn, task_id):
+    """Whether a recognized check-off stands for the task: the person decided, so nothing new
+    goes into its chat (``typed``)."""
+    return conn.execute("SELECT 1 FROM rk_checked_off WHERE task_id=?",
+                        (task_id,)).fetchone() is not None
+
+
+def add_reply(conn, task_id, author, body, files=()):
+    """A reply and the files that went with it, in one write: the comment is never saved without
+    them. ``files``: ``typed.checked`` items (``kind``, ``name``, ``filename``, ``data``, ``sha``)
+    in their order. The bytes stay here until the task is done or archived (``_release``), so a
+    reply sent again (its prompt was withdrawn, or the chat was deleted) still carries them."""
+    with write_txn(conn):
+        comment = add_comment(conn, task_id, author, body)
+        conn.executemany(
+            "INSERT INTO rk_reply_files VALUES (?,?,?,?,?,?,?)",
+            [(comment, i, f["kind"], f["name"], f["filename"], f["sha"], f["data"])
+             for i, f in enumerate(files)])
+    return comment
+
+
+def reply_files(conn, task_id):
+    """What went with each of the task's replies, ``{comment_id: [{"kind", "name", "sha"}]}``,
+    held or released."""
+    out = {}
+    for row in conn.execute(
+            "SELECT f.comment_id, f.kind, f.name, f.sha FROM rk_reply_files f "
+            "JOIN task_comments c ON c.id=f.comment_id WHERE c.task_id=? "
+            "ORDER BY f.comment_id, f.position", (task_id,)):
+        out.setdefault(row["comment_id"], []).append(
+            {"kind": row["kind"], "name": row["name"], "sha": row["sha"]})
+    return out
+
+
+def held_files(conn, comment_ids):
+    """The bytes of the files that went with these replies, ready to stage
+    (``chat._staged_image``, ``chat._staged_file``): ``[{"kind", "name", "filename", "data"}]``,
+    replies in the order given, each one's files in theirs. ``data`` is None once released."""
+    out = []
+    for comment_id in comment_ids:
+        out += [{"kind": r["kind"], "name": r["name"], "filename": r["filename"],
+                 "data": r["data"]} for r in conn.execute(
+                    "SELECT kind, name, filename, data FROM rk_reply_files WHERE comment_id=? "
+                    "ORDER BY position", (comment_id,))]
+    return out
+
+
+def _release(conn, task_id):
+    """A finished task's replies keep what went with them (their names), not the bytes."""
+    conn.execute("UPDATE rk_reply_files SET data=NULL WHERE data IS NOT NULL AND comment_id IN "
+                 "(SELECT id FROM task_comments WHERE task_id=?)", (task_id,))
 
 
 def list_comments(conn, task_id):
@@ -411,20 +484,25 @@ FOLLOWS = 1
 FOLLOWED = ("blocked", "review")
 
 
-def adopt_run(conn, task_id, typed, covered):
+def adopt_run(conn, task_id, typed, covered, *, result_update=None):
     """A turn the person typed in the task's chat (``typed``: its admission id and words) becomes
     the task's attempt: ``blocked``/``review`` -> ``running`` with a new open run, unless a run
     already covers that prompt. ``covered(conn, task_id)`` is read inside this write. Returns the
-    new run's id, or None (the task moved on, or the prompt is covered)."""
+    new run's id, or None (the task moved on, or the prompt is covered). A result update that the
+    board has not submitted can also yield its place in the queue to that person's turn."""
     with write_txn(conn):
         task = get_task(conn, task_id)
-        if task is None or task.status not in FOLLOWED or typed["admission"] in covered(
+        followable = (*FOLLOWED, "ready", "scheduled") if result_update else FOLLOWED
+        if task is None or task.status not in followable or typed["admission"] in covered(
                 conn, task_id):
             return None
+        metadata = {"follows": FOLLOWS, "typed": typed}
+        if result_update:
+            metadata["result_update"] = result_update
         run_id = conn.execute(
             "INSERT INTO task_runs(task_id, profile, status, started_at, chat, metadata) "
             "VALUES (?,?,'running',?,1,?)",
-            (task_id, task.assignee, now(), json.dumps({"follows": FOLLOWS, "typed": typed}))
+            (task_id, task.assignee, now(), json.dumps(metadata))
         ).lastrowid
         conn.execute("UPDATE tasks SET status='running', block_kind=NULL, current_run_id=? "
                      "WHERE id=?", (run_id, task_id))
@@ -437,6 +515,14 @@ def bind_chat(conn, task_id, session_id, conversation_id):
     with write_txn(conn):
         conn.execute("UPDATE tasks SET session_id=?, conversation_id=? WHERE id=?",
                      (session_id, conversation_id, task_id))
+
+
+def chat_of(task):
+    """The chat a task is bound to, as a popup names it (its conversation id, which compression
+    keeps; the session id where Hermes gave none), or None for a task with no chat."""
+    if task is None or not task.session_id:
+        return None
+    return task.conversation_id or task.session_id
 
 
 def task_for_chat(conn, conversation_id, session_id=None):
@@ -560,6 +646,7 @@ def complete_task(conn, task_id, result=None):
         run_id = _end_run(conn, task_id, outcome="completed", status="done",
                           metadata={"approval": "manual"}, synthesize=True)
         append_event(conn, task_id, "completed", None, run_id=run_id)
+        _release(conn, task_id)
     return True
 
 
@@ -573,6 +660,7 @@ def archive_task(conn, task_id):
         conn.execute("UPDATE tasks SET status='archived', current_run_id=NULL WHERE id=?",
                      (task_id,))
         append_event(conn, task_id, "archived", None)
+        _release(conn, task_id)
     return True
 
 

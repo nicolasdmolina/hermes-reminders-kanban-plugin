@@ -11,6 +11,7 @@ import { filesHere } from '../lib/result-files.js'
 import { bindingDest, chatPath, claims, classifyLinkError, hasHermesTask, notesWithoutLink, taskLinkOf } from '../lib/task-link.js'
 import { DialogHead, StatusPill } from '../task/shell.jsx'
 import { BILLING_ROUTE, REPAIR_ROUTE } from '../recovery/Recovery.jsx'
+import { ChatPills } from './ChatModel.jsx'
 import { LinkProblem, TaskConversation } from './TaskPanel.jsx'
 
 /** Transport bound to one connection/profile scope; late answers reject as superseded. */
@@ -56,7 +57,7 @@ export function TaskSection({ binding = null, foreign = false, details, earlier 
   // The conversation shows the button only when there is a chat or a web page ("Only on this Mac"
   // without a chat has no web page).
   const open = useCallback(
-    ({ shown, chatOccurrence, taskId }) =>
+    ({ shown, chatOccurrence, taskId, draft = null, expect = null }) =>
       openTaskChat({
         read: () => api.get(chatPath(dest, chatOccurrence)),
         openSession: typeof host.openSession === 'function' ? (id, options) => host.openSession(id, options) : null,
@@ -71,7 +72,10 @@ export function TaskSection({ binding = null, foreign = false, details, earlier 
         url: dest?.url ?? null,
         shown,
         connection: scope[0],
-        profile: dest?.profile ?? scope[1]
+        profile: dest?.profile ?? scope[1],
+        draft,
+        expect,
+        composer: host.composer && typeof host.composer.setDraft === 'function' ? host.composer : null
       }),
     [api, dest, onClose, scope[0], scope[1]]
   )
@@ -110,6 +114,8 @@ export function TaskSection({ binding = null, foreign = false, details, earlier 
       api={api}
       autoFocus
       canOpenChat={typeof host.openSession === 'function'}
+      // The regular chat's model and effort pills in the box (ticket 06): Desktop's own menus.
+      composerPills={ChatPills}
       dest={dest}
       details={details}
       earlier={earlier}

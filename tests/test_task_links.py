@@ -34,6 +34,21 @@ def test_identity_history_and_replay(tmp_path):
     assert store.bind("copied-reminder", "first", "board", "task-3", "default")[1] != link
 
 
+def test_a_working_task_with_a_chat_offers_a_message(tmp_path):
+    store = Links(tmp_path)
+    owner, link = store.bind("reminder", "first", "board", "task-1", "default")
+
+    def working(session_id):
+        return lambda **binding: dict(
+            task={"assignee": binding["profile"], "session_id": session_id}, state="active",
+            host_status="running", summary=None, comments=[], runs=[])
+
+    assert store.resolve(owner, link, working("chat-1"))["actions"] == ["pause", "stop", "say"]
+    assert store.resolve(owner, link, working(None))["actions"] == ["pause", "stop"]
+    store.bind("reminder", "second", "board", "task-2", "default")
+    assert store.resolve(owner, link, working("chat-1"), "first")["actions"] == []
+
+
 def test_owner_and_reconnect(tmp_path):
     store = Links(tmp_path)
     owner, link = store.bind("r", "o", "b", "t", "default")
@@ -248,6 +263,7 @@ def test_a_task_link_shows_a_stop_still_being_cleared_as_working(tmp_path):
 
     stopping = look()
     assert stopping["state"] == "active"
+    assert stopping["actions"] == ["pause", "stop"]  # no message into a chat being stopped
     assert [a["stop_progress"] for a in stopping["attempts"]] == ["stopping"]
     with board.connect_closing(board.path_for(home)) as conn:
         runner._note(conn, run, stop="unverified")

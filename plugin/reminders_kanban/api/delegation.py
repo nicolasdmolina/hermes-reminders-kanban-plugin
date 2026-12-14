@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from reminders_kanban import agent_settings
 from reminders_kanban.api.preview import Home
 from reminders_kanban.execution import ResultChanged, UnsupportedControl
 from reminders_kanban.execution.admission import Admission
@@ -26,6 +27,8 @@ class Action(BaseModel):
     maximum: int | None = Field(default=None, ge=1, strict=True)
     ownership: dict[str, Any] | None = None
     instruction_version: int | None = Field(default=None, ge=1)
+    # The model picked for this one task (agent_settings.task_launch). Only with "ready".
+    launch: Any = None
 
 
 def service(home: Home):
@@ -82,6 +85,11 @@ def run(service, action=None):
             if action.action != "maximum":
                 return {"status": "attention", "reason": "invalid_request"}
             fields["ownership"] = ownership
+        launch = fields.pop("launch", None)
+        if launch is not None:
+            if action.action != "ready":
+                return {"status": "attention", "reason": "invalid_request"}
+            fields["launch"] = agent_settings.task_launch(launch)
         return service.apply(**fields)
     except helper.HelperError as exc:
         return {"status": exc.code, "current": exc.current}
@@ -104,12 +112,20 @@ def apply(action: Action, response: Response, owner: Service):
     return run(owner, action)
 
 
+class Stop(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # The chat a task popup's /stop was typed in: checked against the task's, never a target.
+    conversation: StrictStr | None = None
+
+
 @router.post("/delegation/{task_id}/stop")
-def stop(task_id: str, response: Response, owner: Service):
+def stop(task_id: str, response: Response, owner: Service, body: Stop | None = None):
     response.headers["Cache-Control"] = "no-store"
     if owner is None:
         return run(owner)
     try:
+        if body is not None and body.conversation is not None:
+            return owner.stop(task_id, conversation=body.conversation)
         return owner.stop(task_id)
     except helper.HelperError as exc:
         return {"status": exc.code, "current": exc.current}

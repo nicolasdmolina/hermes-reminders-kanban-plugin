@@ -1,0 +1,1075 @@
+[
+  {
+    "text": "Wrote /Users/me/report.md today.",
+    "files": [
+      {
+        "index": 0,
+        "start": 6,
+        "end": 25,
+        "label": "/Users/me/report.md",
+        "token": "/Users/me/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "Wrote [/Users/me/report.md](#rk-file-KEY-0) today."
+  },
+  {
+    "text": "Open `~/My Notes/todo.md` now",
+    "files": [
+      {
+        "index": 0,
+        "start": 5,
+        "end": 25,
+        "label": "`~/My Notes/todo.md`",
+        "token": "~/My Notes/todo.md",
+        "name": "todo.md"
+      }
+    ],
+    "linked": "Open [`~/My Notes/todo.md`](#rk-file-KEY-0) now"
+  },
+  {
+    "text": "the [notes](<~/My Notes/todo.md>).",
+    "files": [
+      {
+        "index": 0,
+        "start": 4,
+        "end": 33,
+        "label": "notes",
+        "token": "~/My Notes/todo.md",
+        "name": "todo.md"
+      }
+    ],
+    "linked": "the [notes](#rk-file-KEY-0)."
+  },
+  {
+    "text": "Done 🎉 see `~/out/r.md` and [the log](/tmp/run.log).",
+    "files": [
+      {
+        "index": 0,
+        "start": 12,
+        "end": 24,
+        "label": "`~/out/r.md`",
+        "token": "~/out/r.md",
+        "name": "r.md"
+      },
+      {
+        "index": 1,
+        "start": 29,
+        "end": 52,
+        "label": "the log",
+        "token": "/tmp/run.log",
+        "name": "run.log"
+      }
+    ],
+    "linked": "Done 🎉 see [`~/out/r.md`](#rk-file-KEY-0) and [the log](#rk-file-KEY-1)."
+  },
+  {
+    "text": "/a/b.md then `/a/b.md` then /c/d.py:42",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 7,
+        "label": "/a/b.md",
+        "token": "/a/b.md",
+        "name": "b.md"
+      },
+      {
+        "index": 0,
+        "start": 13,
+        "end": 22,
+        "label": "`/a/b.md`",
+        "token": "/a/b.md",
+        "name": "b.md"
+      },
+      {
+        "index": 1,
+        "start": 28,
+        "end": 38,
+        "label": "/c/d.py:42",
+        "token": "/c/d.py",
+        "name": "d.py"
+      }
+    ],
+    "linked": "[/a/b.md](#rk-file-KEY-0) then [`/a/b.md`](#rk-file-KEY-0) then [/c/d.py:42](#rk-file-KEY-1)"
+  },
+  {
+    "text": "**/a/b.md** and [`report.md`](/a/report.md)",
+    "files": [
+      {
+        "index": 0,
+        "start": 2,
+        "end": 9,
+        "label": "/a/b.md",
+        "token": "/a/b.md",
+        "name": "b.md"
+      },
+      {
+        "index": 1,
+        "start": 16,
+        "end": 43,
+        "label": "`report.md`",
+        "token": "/a/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "**[/a/b.md](#rk-file-KEY-0)** and [`report.md`](#rk-file-KEY-1)"
+  },
+  {
+    "text": "No paths here, only https://example.com/a/b.md",
+    "files": [],
+    "linked": "No paths here, only https://example.com/a/b.md"
+  },
+  {
+    "text": "```\n/a/b.md\n```\nafter 🎉🎉 /c/d.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 27,
+        "end": 34,
+        "label": "/c/d.md",
+        "token": "/c/d.md",
+        "name": "d.md"
+      }
+    ],
+    "linked": "```\n/a/b.md\n```\nafter 🎉🎉 [/c/d.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "[Report](/out/report(1).md) is done.",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 27,
+        "label": "Report",
+        "token": "/out/report(1).md",
+        "name": "report(1).md"
+      }
+    ],
+    "linked": "[Report](#rk-file-KEY-0) is done."
+  },
+  {
+    "text": "See [Report [v2]](/out/report.md).",
+    "files": [
+      {
+        "index": 0,
+        "start": 4,
+        "end": 33,
+        "label": "Report [v2]",
+        "token": "/out/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "See [Report [v2]](#rk-file-KEY-0)."
+  },
+  {
+    "text": "[Appendix](#rk-file-0) and /out/report.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "More at www.example.com/?path=/out/report.md",
+    "files": [],
+    "linked": "More at www.example.com/?path=/out/report.md"
+  },
+  {
+    "text": "```\r\n/a/b.md\r\n```\r\nafter /c/d.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 25,
+        "end": 32,
+        "label": "/c/d.md",
+        "token": "/c/d.md",
+        "name": "d.md"
+      }
+    ],
+    "linked": "```\r\n/a/b.md\r\n```\r\nafter [/c/d.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "See [the report][r] and /c/d.md\n\n[r]: /out/report.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "Old <a href=\"/out/report.md\">report</a> and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[deep](/out/(((1))).md) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "<file:///out/report.md> and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "`[x](/out/report.md)` and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[Preview: r](#preview/%2Fout%2Freport.md) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[![thumb](https://example.com/thumb.png)](/tmp/report.md) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[Guide](guide.html?lang=en&theme=dark) and /tmp/report.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 43,
+        "end": 57,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "[Guide](guide.html?lang=en&theme=dark) and [/tmp/report.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "Output:**/tmp/report.md**",
+    "files": [
+      {
+        "index": 0,
+        "start": 9,
+        "end": 23,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "Output:**[/tmp/report.md](#rk-file-KEY-0)**"
+  },
+  {
+    "text": "[Report\nv2](/tmp/report(1).md) and /tmp/notes.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 30,
+        "label": "Report\nv2",
+        "token": "/tmp/report(1).md",
+        "name": "report(1).md"
+      },
+      {
+        "index": 1,
+        "start": 35,
+        "end": 48,
+        "label": "/tmp/notes.md",
+        "token": "/tmp/notes.md",
+        "name": "notes.md"
+      }
+    ],
+    "linked": "[Report v2](#rk-file-KEY-0) and [/tmp/notes.md](#rk-file-KEY-1)"
+  },
+  {
+    "text": "[Report](/tmp/R&D.md) and /tmp/notes.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 21,
+        "label": "Report",
+        "token": "/tmp/R&D.md",
+        "name": "R&D.md"
+      },
+      {
+        "index": 1,
+        "start": 26,
+        "end": 39,
+        "label": "/tmp/notes.md",
+        "token": "/tmp/notes.md",
+        "name": "notes.md"
+      }
+    ],
+    "linked": "[Report](#rk-file-KEY-0) and [/tmp/notes.md](#rk-file-KEY-1)"
+  },
+  {
+    "text": "[Report](#pre[1]view/%2Ftmp%2Freport.md) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "<img src=\"/tmp/plot.png\" alt=\"Plot\"> and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[Notes](#rk-file-01234567[1]89abcdef-0) and /tmp/report.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[Report](#pre[1]view/%2Ftmp%2Freport.md)",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "<img src=\"/tmp/plot.png\" alt=\"Plot\"> and /tmp/report.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "```mermaid\ngraph TD; A-->B;\n```\nSaved /tmp/flow.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 38,
+        "end": 50,
+        "label": "/tmp/flow.md",
+        "token": "/tmp/flow.md",
+        "name": "flow.md"
+      }
+    ],
+    "linked": "```mermaid\ngraph TD; A-->B;\n```\nSaved [/tmp/flow.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "A note[^1] in /tmp/a.md.\n\n[^1]: The note.",
+    "files": [
+      {
+        "index": 0,
+        "start": 14,
+        "end": 23,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      }
+    ],
+    "linked": "A note[^1] in [/tmp/a.md](#rk-file-KEY-0).\n\n[^1]: The note."
+  },
+  {
+    "text": "````md\n```\n````\n/tmp/report.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 16,
+        "end": 30,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "````md\n```\n````\n[/tmp/report.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "~~~\n```\n~~~\n/tmp/report.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 12,
+        "end": 26,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "~~~\n```\n~~~\n[/tmp/report.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "```\ncode\n```js\n/tmp/in.md\n```\n/tmp/report.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 30,
+        "end": 44,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "```\ncode\n```js\n/tmp/in.md\n```\n[/tmp/report.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "- ```\n  /tmp/in.md\n  ```\n/tmp/report.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 25,
+        "end": 39,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "- ```\n  /tmp/in.md\n  ```\n[/tmp/report.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "![shot](/a/shot.png) and /c/d.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 20,
+        "label": "shot",
+        "token": "/a/shot.png",
+        "name": "shot.png",
+        "picture": true
+      },
+      {
+        "index": 1,
+        "start": 25,
+        "end": 32,
+        "label": "/c/d.md",
+        "token": "/c/d.md",
+        "name": "d.md"
+      }
+    ],
+    "linked": "[shot](#rk-file-KEY-0) and [/c/d.md](#rk-file-KEY-1)"
+  },
+  {
+    "text": "MEDIA:/tmp/plot.png",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 19,
+        "label": "plot.png",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[plot.png](#rk-file-KEY-0)"
+  },
+  {
+    "text": "Here it is.\nMEDIA:~/out/plot.png\nDone.",
+    "files": [
+      {
+        "index": 0,
+        "start": 12,
+        "end": 32,
+        "label": "plot.png",
+        "token": "~/out/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "Here it is.\n[plot.png](#rk-file-KEY-0)\nDone."
+  },
+  {
+    "text": "Chart: MEDIA: /tmp/plot.png:12, and the data MEDIA:/tmp/data.csv.",
+    "files": [
+      {
+        "index": 0,
+        "start": 7,
+        "end": 27,
+        "label": "plot.png",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      },
+      {
+        "index": 1,
+        "start": 45,
+        "end": 64,
+        "label": "data.csv",
+        "token": "/tmp/data.csv",
+        "name": "data.csv"
+      }
+    ],
+    "linked": "Chart: [plot.png](#rk-file-KEY-0):12, and the data [data.csv](#rk-file-KEY-1)."
+  },
+  {
+    "text": "[the shot](/a/shot.png) and `/a/shot.png`",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 23,
+        "label": "the shot",
+        "token": "/a/shot.png",
+        "name": "shot.png",
+        "picture": true
+      },
+      {
+        "index": 0,
+        "start": 28,
+        "end": 41,
+        "label": "`/a/shot.png`",
+        "token": "/a/shot.png",
+        "name": "shot.png"
+      }
+    ],
+    "linked": "[the shot](#rk-file-KEY-0) and [`/a/shot.png`](#rk-file-KEY-0)"
+  },
+  {
+    "text": "![](/a/shot.png) then ![ ](file:///a/my%20shot.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 16,
+        "label": "shot.png",
+        "token": "/a/shot.png",
+        "name": "shot.png",
+        "picture": true
+      },
+      {
+        "index": 1,
+        "start": 22,
+        "end": 51,
+        "label": "my shot.png",
+        "token": "file:///a/my%20shot.png",
+        "name": "my shot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[shot.png](#rk-file-KEY-0) then [my shot.png](#rk-file-KEY-1)"
+  },
+  {
+    "text": "![my shot](<~/My Shots/a b.png> \"title\")",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 40,
+        "label": "my shot",
+        "token": "~/My Shots/a b.png",
+        "name": "a b.png",
+        "picture": true
+      }
+    ],
+    "linked": "[my shot](#rk-file-KEY-0)"
+  },
+  {
+    "text": "![one](/p/1.png)\n![two](/p/2.jpg)\n![three](/p/3.gif)\n![four](/p/4.webp)\n![five](/p/5.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 16,
+        "label": "one",
+        "token": "/p/1.png",
+        "name": "1.png",
+        "picture": true
+      },
+      {
+        "index": 1,
+        "start": 17,
+        "end": 33,
+        "label": "two",
+        "token": "/p/2.jpg",
+        "name": "2.jpg",
+        "picture": true
+      },
+      {
+        "index": 2,
+        "start": 34,
+        "end": 52,
+        "label": "three",
+        "token": "/p/3.gif",
+        "name": "3.gif",
+        "picture": true
+      },
+      {
+        "index": 3,
+        "start": 53,
+        "end": 71,
+        "label": "four",
+        "token": "/p/4.webp",
+        "name": "4.webp",
+        "picture": true
+      },
+      {
+        "index": 4,
+        "start": 72,
+        "end": 89,
+        "label": "five",
+        "token": "/p/5.png",
+        "name": "5.png",
+        "picture": true
+      }
+    ],
+    "linked": "[one](#rk-file-KEY-0)\n[two](#rk-file-KEY-1)\n[three](#rk-file-KEY-2)\n[four](#rk-file-KEY-3)\n[five](#rk-file-KEY-4)"
+  },
+  {
+    "text": "![shot](img/shot.png) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "`MEDIA:/tmp/plot.png` and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "MEDIA:plot.png and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "MEDIA:/tmp/my plot.png and /c/d.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 34,
+        "label": "d.md",
+        "token": "/tmp/my plot.png and /c/d.md",
+        "name": "d.md"
+      }
+    ],
+    "linked": "[d.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "![](/a/we[i]rd.png) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "Saved the plan.<br>Open /tmp/plan.md<br/>or `/tmp/notes.md`",
+    "files": [
+      {
+        "index": 0,
+        "start": 24,
+        "end": 36,
+        "label": "/tmp/plan.md",
+        "token": "/tmp/plan.md",
+        "name": "plan.md"
+      },
+      {
+        "index": 1,
+        "start": 44,
+        "end": 59,
+        "label": "`/tmp/notes.md`",
+        "token": "/tmp/notes.md",
+        "name": "notes.md"
+      }
+    ],
+    "linked": "Saved the plan.<br>Open [/tmp/plan.md](#rk-file-KEY-0)<br/>or [`/tmp/notes.md`](#rk-file-KEY-1)"
+  },
+  {
+    "text": "<b>Bold</b> <i>it</i> <em>em</em> <strong>strong</strong> <u>u</u> <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub>2</sub>O x<sup>2</sup> and /tmp/a.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 143,
+        "end": 152,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      }
+    ],
+    "linked": "<b>Bold</b> <i>it</i> <em>em</em> <strong>strong</strong> <u>u</u> <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub>2</sub>O x<sup>2</sup> and [/tmp/a.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "Above /tmp/a.md\n\n<hr>\n\nBelow [the log](/tmp/run.log)",
+    "files": [
+      {
+        "index": 0,
+        "start": 6,
+        "end": 15,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      },
+      {
+        "index": 1,
+        "start": 29,
+        "end": 52,
+        "label": "the log",
+        "token": "/tmp/run.log",
+        "name": "run.log"
+      }
+    ],
+    "linked": "Above [/tmp/a.md](#rk-file-KEY-0)\n\n<hr>\n\nBelow [the log](#rk-file-KEY-1)"
+  },
+  {
+    "text": "<details>\n<summary>Files</summary>\n\nSee /tmp/a.md and [log](/tmp/run.log)\n\n</details>",
+    "files": [
+      {
+        "index": 0,
+        "start": 40,
+        "end": 49,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      },
+      {
+        "index": 1,
+        "start": 54,
+        "end": 73,
+        "label": "log",
+        "token": "/tmp/run.log",
+        "name": "run.log"
+      }
+    ],
+    "linked": "<details>\n<summary>Files</summary>\n\nSee [/tmp/a.md](#rk-file-KEY-0) and [log](#rk-file-KEY-1)\n\n</details>"
+  },
+  {
+    "text": "| File | Note |\n| --- | --- |\n| /tmp/a.md<br>/tmp/b.md | first<br>second |",
+    "files": [
+      {
+        "index": 0,
+        "start": 32,
+        "end": 41,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      },
+      {
+        "index": 1,
+        "start": 45,
+        "end": 54,
+        "label": "/tmp/b.md",
+        "token": "/tmp/b.md",
+        "name": "b.md"
+      }
+    ],
+    "linked": "| File | Note |\n| --- | --- |\n| [/tmp/a.md](#rk-file-KEY-0)<br>[/tmp/b.md](#rk-file-KEY-1) | first<br>second |"
+  },
+  {
+    "text": "<p>See /tmp/a.md</p>\n\nAfter /tmp/c.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 28,
+        "end": 37,
+        "label": "/tmp/c.md",
+        "token": "/tmp/c.md",
+        "name": "c.md"
+      }
+    ],
+    "linked": "<p>See /tmp/a.md</p>\n\nAfter [/tmp/c.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "Intro\n\n<br>\nSee /tmp/a.md\n\nAfter /tmp/c.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 33,
+        "end": 42,
+        "label": "/tmp/c.md",
+        "token": "/tmp/c.md",
+        "name": "c.md"
+      }
+    ],
+    "linked": "Intro\n\n<br>\nSee /tmp/a.md\n\nAfter [/tmp/c.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "Text\n<br>\nmore /tmp/a.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 15,
+        "end": 24,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      }
+    ],
+    "linked": "Text\n<br>\nmore [/tmp/a.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "<b>/tmp/a.md</b> and <code>`/tmp/b.md`</code>",
+    "files": [
+      {
+        "index": 0,
+        "start": 3,
+        "end": 12,
+        "label": "/tmp/a.md",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      },
+      {
+        "index": 1,
+        "start": 27,
+        "end": 38,
+        "label": "`/tmp/b.md`",
+        "token": "/tmp/b.md",
+        "name": "b.md"
+      }
+    ],
+    "linked": "<b>[/tmp/a.md](#rk-file-KEY-0)</b> and <code>[`/tmp/b.md`](#rk-file-KEY-1)</code>"
+  },
+  {
+    "text": "<b class=\"x\">bold</b> and /tmp/a.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "<details open>\n<summary>Log</summary>\n\n/tmp/a.md\n\n</details>",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "<span>x</span> and /tmp/a.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "![thumb](https://example.com/thumb.png) beside /tmp/report.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 47,
+        "end": 61,
+        "label": "/tmp/report.md",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "![thumb](https://example.com/thumb.png) beside [/tmp/report.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "MEDIA:/tmp/plot.png (final).png",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 31,
+        "label": "plot.png (final).png",
+        "token": "/tmp/plot.png (final).png",
+        "name": "plot.png (final).png",
+        "picture": true
+      }
+    ],
+    "linked": "[plot.png (final).png](#rk-file-KEY-0)"
+  },
+  {
+    "text": "MEDIA:~/My Shots/my plot.png",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 28,
+        "label": "my plot.png",
+        "token": "~/My Shots/my plot.png",
+        "name": "my plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[my plot.png](#rk-file-KEY-0)"
+  },
+  {
+    "text": "See MEDIA:/tmp/my plot.png (final).png and more",
+    "files": [
+      {
+        "index": 0,
+        "start": 4,
+        "end": 26,
+        "label": "my plot.png",
+        "token": "/tmp/my plot.png",
+        "name": "my plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "See [my plot.png](#rk-file-KEY-0) (final).png and more"
+  },
+  {
+    "text": "MEDIA:/tmp/plot.png trailing words",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 19,
+        "label": "plot.png",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[plot.png](#rk-file-KEY-0) trailing words"
+  },
+  {
+    "text": "MEDIA:\"/tmp/my plot.png\" and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "See MEDIA:/tmp/my notes.xyz and /c/d.md",
+    "files": [
+      {
+        "index": 0,
+        "start": 4,
+        "end": 39,
+        "label": "d.md",
+        "token": "/tmp/my notes.xyz and /c/d.md",
+        "name": "d.md"
+      }
+    ],
+    "linked": "See [d.md](#rk-file-KEY-0)"
+  },
+  {
+    "text": "[<b class=\"x\">Report</b>](/tmp/report.md)",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "![<i title=\"t\">Plot</i>](/tmp/plot.png) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "[<b>Report</b>](/tmp/report.md) and [`<b class>`](/tmp/b.md)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 31,
+        "label": "<b>Report</b>",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      },
+      {
+        "index": 1,
+        "start": 36,
+        "end": 60,
+        "label": "`<b class>`",
+        "token": "/tmp/b.md",
+        "name": "b.md"
+      }
+    ],
+    "linked": "[<b>Report</b>](#rk-file-KEY-0) and [`<b class>`](#rk-file-KEY-1)"
+  },
+  {
+    "text": "![<p>Plot</p>](/tmp/plot.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 29,
+        "label": "<p>Plot</p>",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[Plot](#rk-file-KEY-0)"
+  },
+  {
+    "text": "[<p>Report</p>](/tmp/report.md) and ![a<hr>b](/tmp/plot.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 31,
+        "label": "<p>Report</p>",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      },
+      {
+        "index": 1,
+        "start": 36,
+        "end": 60,
+        "label": "a<hr>b",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[Report](#rk-file-KEY-0) and [a b](#rk-file-KEY-1)"
+  },
+  {
+    "text": "[`<p>` and <details>more</details>](/tmp/a.md)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 46,
+        "label": "`<p>` and <details>more</details>",
+        "token": "/tmp/a.md",
+        "name": "a.md"
+      }
+    ],
+    "linked": "[`<p>` and  more](#rk-file-KEY-0)"
+  },
+  {
+    "text": "![<hr>](/tmp/plot.png) and /c/d.md",
+    "files": [],
+    "inert": true
+  },
+  {
+    "text": "![A descriptive plot](/tmp/a.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 33,
+        "label": "A descriptive plot",
+        "token": "/tmp/a.png",
+        "name": "a.png",
+        "picture": true
+      }
+    ],
+    "linked": "[A descriptive plot](#rk-file-KEY-0)"
+  },
+  {
+    "text": "[First](/tmp/report.md) and [Second](/tmp/report.md)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 23,
+        "label": "First",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      },
+      {
+        "index": 0,
+        "start": 28,
+        "end": 52,
+        "label": "Second",
+        "token": "/tmp/report.md",
+        "name": "report.md"
+      }
+    ],
+    "linked": "[First](#rk-file-KEY-0) and [Second](#rk-file-KEY-0)"
+  },
+  {
+    "text": "See /tmp/plot.png.\n\n![Paint coverage over time](/tmp/plot.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 4,
+        "end": 17,
+        "label": "/tmp/plot.png",
+        "token": "/tmp/plot.png",
+        "name": "plot.png"
+      },
+      {
+        "index": 0,
+        "start": 20,
+        "end": 62,
+        "label": "Paint coverage over time",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "See [/tmp/plot.png](#rk-file-KEY-0).\n\n[Paint coverage over time](#rk-file-KEY-0)"
+  },
+  {
+    "text": "![](/tmp/plot.png) and ![Paint coverage over time](/tmp/plot.png)",
+    "files": [
+      {
+        "index": 0,
+        "start": 0,
+        "end": 18,
+        "label": "plot.png",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      },
+      {
+        "index": 0,
+        "start": 23,
+        "end": 65,
+        "label": "Paint coverage over time",
+        "token": "/tmp/plot.png",
+        "name": "plot.png",
+        "picture": true
+      }
+    ],
+    "linked": "[plot.png](#rk-file-KEY-0) and [Paint coverage over time](#rk-file-KEY-0)"
+  }
+]

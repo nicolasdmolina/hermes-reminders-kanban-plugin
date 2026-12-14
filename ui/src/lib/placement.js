@@ -146,9 +146,10 @@ export function agentState(row, limits = null, live = null) {
   // once a new attempt runs, asks, delivers or stops, or once the owner authorized a new attempt
   // (currentRecovery). /attention carries the same durable recovery, read live; it wins over the
   // last tick's row. Only a usage wait shows a time (its native next check).
-  // The live read wins as a whole: its state and its recovery (an explicit null included) replace
-  // the tick's, so a stale row never hides a fresh recovery nor revives a finished one.
-  const recoveryRow = live ? { ...row, status, recovery: 'recovery' in live ? live.recovery : row?.recovery } : row
+  // The live read wins as a whole: its state, its recovery and its Accept refusal (an explicit null
+  // included) replace the tick's, so a stale row never hides a fresh recovery nor revives a
+  // finished one, nor holds a newer result with the refusal of the one it replaced.
+  const recoveryRow = live ? { ...row, status, recovery: 'recovery' in live ? live.recovery : row?.recovery, accept_refused: refused } : row
   state.recoveryRow = recoveryRow
   const shown = waitingForSource ? null : recoveryView(currentRecovery(recoveryRow, status))
   if (shown) {

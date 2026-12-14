@@ -23,6 +23,9 @@ class Action(BaseModel):
     resources: list[str] = Field(default_factory=list)
     # Take over here: replace another Mac's claim on the reminder (delegation-contract.md).
     take_over: bool = False
+    # stop only: the chat a task popup's /stop was typed in (delegation-contract.md, "Stop a
+    # delegated task").
+    conversation: StrictStr | None = None
 
 
 def service(home: Home):

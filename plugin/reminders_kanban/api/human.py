@@ -194,8 +194,10 @@ class Human:
                 (source["id"],),
             ).fetchone() is not None
 
-    def _live(self):
-        """Ids of reminders this install's Hermes has work out for (not finished or stopped)."""
+    def _live(self, strict=False):
+        """Ids of reminders this install's Hermes has work out for (not finished or stopped).
+        ``strict`` raises ``sqlite3.Error`` when that cannot be read; otherwise such a store
+        counts for nothing."""
         live = set()
         for name in ("delegation.sqlite3", "current-occurrences.sqlite3"):
             path = self.home / "reminders-kanban" / name
@@ -207,6 +209,8 @@ class Human:
                         "SELECT state FROM delegated "
                         "WHERE json_extract(state, '$.status') != 'done'").fetchall()
             except sqlite3.Error:
+                if strict:
+                    raise
                 continue
             for (state,) in states:
                 row = json.loads(state)
@@ -738,6 +742,17 @@ class Human:
                                 return outcome(origin, current=current)
                         if any(current["title"].startswith(v) for v in labels.values()):
                             return outcome("conflict", reason="agent_owned", current=current)
+                        if action == "complete":
+                            # One Hermes has work out for is its own whatever the title says (a
+                            # one-off given to it from the board keeps an ordinary title). Done
+                            # from here would reach the workflow as a check-off in Reminders,
+                            # which accepts the result the card holds without a check.
+                            try:
+                                working = current["id"] in self._live(strict=True)
+                            except sqlite3.Error:
+                                return outcome("persistence_failed", current=current)
+                            if working:
+                                return outcome("conflict", reason="agent_owned", current=current)
                         if action == "undo":
                             # Only a repeating reminder this board marked done, and only while it
                             # is exactly as marking done left it (UndoCompletion.swift).

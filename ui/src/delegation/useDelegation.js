@@ -237,18 +237,19 @@ export function useDelegation(scope, boardReadAt = 0, { watching = false } = {})
    * One deliberate card action: 'ready' (delegate), 'accept', 'resume' or 'stop'. Resolves to
    * { result: { status }, shown } in the shape ticket 10's move settlement reads; the delegation
    * read is refreshed before it resolves, so the card lands where the row now places it.
+   * conversation: for 'stop' from a task popup's /stop, the chat it was typed in (postStop).
    */
-  const act = async (action, card) => {
+  const act = async (action, card, { launch = null, conversation = null } = {}) => {
     const row = card.agent?.row
     const body =
       action === 'ready'
-        ? { action, expected: card.source }
+        ? { action, expected: card.source, ...(launch ? { launch } : {}) }
         : action === 'resume'
           ? { action, expected: { id: row.expected.id }, instruction_version: row.guard?.instruction_version }
           : { action, expected: { id: row.expected.id } }
     try {
       if (action === 'stop') {
-        const answer = await postStop(scope, row.task_id)
+        const answer = await postStop(scope, row.task_id, conversation)
         const outcome = stopOutcome(answer)
         // The answer already says what Hermes had done; the board needs it before any read lands.
         if (isRouted(scope)) client.setQueryData(key, current => withStop(current, answer))

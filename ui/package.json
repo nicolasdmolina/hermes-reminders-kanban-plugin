@@ -10,6 +10,8 @@
     "check": "node build.mjs && node --test 'test/*.test.js'"
   },
   "devDependencies": {
+    "@radix-ui/react-dialog": "1.2.0",
+    "@radix-ui/react-tooltip": "1.3.0",
     "@tanstack/react-query": "5.104.1",
     "esbuild": "0.25.10",
     "jsdom": "29.1.1",

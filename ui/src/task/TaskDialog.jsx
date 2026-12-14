@@ -7,6 +7,7 @@ import { Codicon, Dialog, DialogContent, DialogTitle } from '@hermes/plugin-sdk'
 import { pluginContext } from '../api/client.js'
 import { dueInfo, priorityLabel, repeatSummary, splitTitle } from '../lib/cards.js'
 import { dialogQueuedLabel } from '../lib/delegation-outcomes.js'
+import { keepsEscape } from '../lib/keeps-escape.js'
 import { isRecurring } from '../lib/occurrences.js'
 import { holdActivity } from '../lib/reconciliation.js'
 import { cardBinding, linkParts } from '../lib/task-link.js'
@@ -61,6 +62,7 @@ export function TaskDialog({ actions, card, headActions = null, onClose, onClose
         bodyClassName={linked ? `${BODY} rk-task-dialog-body` : BODY}
         className={`rk-task-dialog max-w-none${linked ? ' rk-task-dialog-tall' : ''}${linked && (card?.agent?.column === 'Ready for Agent' || card?.agent?.status === 'ready' || card?.agent?.waiting) ? ' rk-task-dialog-brief' : ''}`}
         onCloseAutoFocus={onCloseAutoFocus}
+        onEscapeKeyDown={event => keepsEscape(event) && event.preventDefault()}
         onOpenAutoFocus={linked ? event => (event.preventDefault(), event.currentTarget?.focus?.()) : undefined}
         showCloseButton={false}
       >

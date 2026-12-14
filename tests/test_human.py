@@ -379,6 +379,41 @@ def test_reopen_refuses_recurring_and_delegated(world, kind):
     assert "human-reopen" not in calls
 
 
+@pytest.mark.parametrize("store", ["delegation.sqlite3", "current-occurrences.sqlite3"])
+def test_complete_refuses_a_reminder_hermes_has_work_out_for_whatever_its_title(world, store):
+    """A one-off given to Hermes from the board keeps its ordinary title. Marking it done from
+    here would reach the workflow as a check-off in Apple Reminders, which accepts whatever
+    result the card holds (one held for Retry too). Only Reminders itself checks it off."""
+    import sqlite3
+
+    human, rows, calls = world
+    work = {"status": "result", "destination": {"task": "t"}, "expected": copy.deepcopy(rows[0])}
+
+    def has(row):
+        with sqlite3.connect(human.home / "reminders-kanban" / store) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS delegated (source TEXT PRIMARY KEY, state TEXT)")
+            db.execute("INSERT OR REPLACE INTO delegated VALUES ('one', ?)", (json.dumps(row),))
+
+    has(work)
+    result = human.apply(action("complete", copy.deepcopy(rows[0])))
+    assert (result["status"], result["reason"]) == ("conflict", "agent_owned")
+    assert "complete-occurrence" not in calls and not rows[0]["completed"]
+    # A stop Hermes has not confirmed still holds it.
+    has({**work, "status": "stopped", "guard": {"worker_stop_verified": False}})
+    assert human.apply(action("complete", copy.deepcopy(rows[0])))["reason"] == "agent_owned"
+    # Taken back with a verified Stop, it is the person's again.
+    has({**work, "status": "stopped", "guard": {"worker_stop_verified": True}})
+    assert human.apply(action("complete", copy.deepcopy(rows[0])))["status"] == "ok"
+    assert rows[0]["completed"]
+
+
+def test_complete_is_not_let_through_when_hermes_work_cannot_be_read(world):
+    human, rows, calls = world
+    (human.home / "reminders-kanban/delegation.sqlite3").write_text("not a database")
+    assert human.apply(action("complete", copy.deepcopy(rows[0])))["status"] != "ok"
+    assert "complete-occurrence" not in calls and not rows[0]["completed"]
+
+
 def test_reopen_uncertainty_blocks_new_writes_and_changed_source(world):
     human, rows, calls = world
     assert human.apply(action("complete", copy.deepcopy(rows[0])))["status"] == "ok"

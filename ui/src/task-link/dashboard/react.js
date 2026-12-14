@@ -3,4 +3,4 @@
 const React = globalThis.__HERMES_PLUGIN_SDK__?.React
 
 export default React
-export const { createContext, createElement, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } = React ?? {}
+export const { cloneElement, createContext, createElement, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } = React ?? {}

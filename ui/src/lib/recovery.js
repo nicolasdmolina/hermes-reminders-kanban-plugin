@@ -39,6 +39,22 @@ const KINDS = {
 export const ACCEPT_REFUSED = { card: KINDS.retry.card, stale: 'New message since', tone: KINDS.retry.tone }
 
 /**
+ * The one refusal of the result on screen (`resultRun`), from whichever read has it: the board's
+ * row, the /attention feed's task or an occurrence's /occurrences row. Reads land at different
+ * times, and a refusal holds its result until a Retry or Accept replaces it, so a read without one
+ * is only behind; a refusal of another run (the result a Retry replaced) holds nothing. One with
+ * no run, or a result with none, counts when no read names the run on screen.
+ */
+export function currentRefusal(resultRun, ...reads) {
+  const refusals = reads.filter(Boolean)
+  if (resultRun != null) {
+    const named = refusals.find(refused => refused.run_id === resultRun)
+    if (named) return named
+  }
+  return refusals.find(refused => resultRun == null || refused.run_id == null) ?? null
+}
+
+/**
  * The conversation's pill once Accept was refused for good, in the card's words: from the row
  * (`accept_refused`, with its kind) or, before the board rereads, Accept's own answer (its reason).
  */
@@ -120,6 +136,7 @@ function lineFor(recovery, { nextCheck, due, occupied, canRepair }) {
         ? { text: 'The last attempt is still closing.' }
         : { text: 'Retry starts a new attempt on the same task.' }
     case 'reconcile':
+      if (recovery.result_update && recovery.reason) return { text: recovery.reason }
       return {
         text: canRepair
           ? "Hermes isn't sure whether this finished. Check it in Hermes, or stop it to take it back."

@@ -10,7 +10,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 
 import { usePreferences } from '../api/preferences.js'
 import { emptyText, moveShortcuts, SearchHidden } from '../board/Board.jsx'
-import { AgentStatus } from '../delegation/Agent.jsx'
+import { AgentModel, AgentStatus } from '../delegation/Agent.jsx'
 import { WaitTime } from '../delegation/WaitTime.jsx'
 import { CardNotice } from '../editor/Editor.jsx'
 import { cardMeta } from '../lib/card-meta.js'
@@ -251,6 +251,7 @@ function Row({ card, col, dim, editor, now, onOpen, row, showList, snoozes, tabS
             <>
               {completed && <span>{completed}</span>}
               {doneOccurrence && <span>{doneOccurrence}</span>}
+              <AgentModel agent={status} />
             </>
           ) : (
             <>

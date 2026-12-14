@@ -235,6 +235,11 @@ class Links:
                     "ready": ["stop"],
                 }.get(state, [])
             )
+            # A message into the task's chat while Hermes works on it (``chat/messages``): only
+            # a running task with a chat, never one whose stop is still being cleared.
+            if (state == "active" and observed.get("host_status") == "running"
+                    and observed["task"].get("session_id") and not historical):
+                actions = [*actions, "say"]
             return {
                 "status": "resolved",
                 "destination": destination,

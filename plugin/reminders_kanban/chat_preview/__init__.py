@@ -15,9 +15,12 @@ handback tools become what the agent said: ``reminders_kanban_finish`` is its re
 
 import json
 import os
+import re
 import shlex
 
-from reminders_kanban.execution.runner import RETRY, SUPERSEDED
+from reminders_kanban.chat_preview.files import marks
+from reminders_kanban.execution.chat import ref_name, references
+from reminders_kanban.execution.runner import RETRY, STEERED_RETRY, SUPERSEDED
 
 FINISH, ASK = "reminders_kanban_finish", "reminders_kanban_ask"
 REPLY = "reminders-kanban:"
@@ -29,12 +32,52 @@ TEXT_LIMIT = 8000
 ERROR_LIMIT = 300
 TURN_LIMIT = 30
 FAILED = {"failed", "crashed", "timed_out"}
+SAID = {"user", "assistant", "handback"}  # what a person or the agent said: its paths link
 
 
 def _text(content):
     if isinstance(content, list):
         return "\n".join(str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in content)
     return "" if content is None else str(content)
+
+
+def typed_words(content):
+    """A message's own words, without what Hermes added when it expanded the references in it:
+    the attached context and its warnings, as Desktop shows the row (``hydration.ts``:
+    ``displayContentForMessage``). The ``@file:`` tokens the person typed stay in the words."""
+    found = ATTACHED.search(content)
+    return WARNINGS.sub("", content[:found.start()] if found else content).strip()
+
+
+# What Hermes adds to a person's message for the model, after the words (``hydration.ts``): the
+# files its references read, any warnings about them, and a line per picture that came with it,
+# last of all. A stored row ends each picture's line with a placeholder per picture; the typed
+# ask Hermes keeps for a turn with pictures (``TYPED_ASK``) has the lines alone.
+ATTACHED = re.compile(r"(?:^|\n)--- Attached Context ---\s*\n")
+WARNINGS = re.compile(r"(?:^|\n)--- Context Warnings ---[\s\S]*$")
+PICTURES = re.compile(
+    r"\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)$")
+TYPED_PICTURES = re.compile(r"\n\n((?:\[Image attached(?: at)?: [^\n]+\](?:\n|$))+)$")
+# Hermes' stamp on a turn with pictures (``agent/message_metadata.py``): what the person sent, with
+# the line per picture. The row's content then also holds what was added for the model after it
+# (a plugin's context: the board's standing instructions), which must never show as their words.
+TYPED_ASK = "typed_ask"
+
+
+def carried(text, typed=False):
+    """``(words, attachments)``: a person's message as Desktop shows it, the files and pictures
+    that went with it apart from its words (``{"kind": "file", "name"}``, ``{"kind": "image"}``),
+    and nothing Hermes added for the model. typed: ``text`` is Hermes' typed ask (``TYPED_ASK``),
+    whose picture lines have no placeholders."""
+    pictures = 0
+    hints = (TYPED_PICTURES if typed else PICTURES).search(text)
+    if hints:
+        count = len(re.findall(r"^\[Image attached(?: at)?: .+\]$", hints.group(1), re.M))
+        if typed or count == hints.group(2).count("[screenshot]"):
+            pictures, text = count, text[:hints.start()]
+    refs, words = references(typed_words(text))
+    return words, [{"kind": "file", "name": ref_name(ref)} for ref in refs] \
+        + [{"kind": "image"}] * pictures
 
 
 def _cap(text, limit=TEXT_LIMIT):
@@ -157,7 +200,7 @@ def _board_text(text):
     """Whether a prompt is the board's own words, not the person's: the first message (it
     carries the handback instructions, as every later prompt did before they became plain
     words) or a retry. A later reply or change request is only the person's words."""
-    return (FINISH in text and ASK in text) or text.strip() in (RETRY, SUPERSEDED)
+    return (FINISH in text and ASK in text) or text.strip() in (RETRY, SUPERSEDED, STEERED_RETRY)
 
 
 def _carried(run, started):
@@ -171,9 +214,13 @@ def _carried(run, started):
 
 
 def _words(run, first, task, runs, comments, started=None):
-    """What the person said in the board prompt ``run`` sent: ``[text, ...]`` (empty for a
-    retry). The first prompt of a chat carries the reminder and any earlier replies. Replies
-    count as sent only by an earlier prompt Hermes took (``_carried``)."""
+    """What the person said in the board prompt ``run`` sent: ``[(text, attachments), ...]``
+    (empty for a retry), where ``attachments`` are the files and pictures a reply went with
+    (``TaskControl.observe``). The first prompt of a chat carries the reminder and any earlier
+    replies. Replies count as sent only by an earlier prompt Hermes took (``_carried``)."""
+    submit = (run.get("metadata") or {}).get("submit") or {}
+    if submit.get("result_update"):
+        return []
     said = [c for c in _replies(comments) if not str(c.get("author", "")).startswith(RECOVERY)]
     upper = _through(run)
     lower = max((_through(r) or 0 for r in runs
@@ -184,8 +231,29 @@ def _words(run, first, task, runs, comments, started=None):
     if first:
         head = str(task.get("title") or "").strip()
         notes = str(task.get("body") or "").strip()
-        texts.append("\n\n".join(part for part in (head, notes) if part) or "Task")
-    return texts + [str(c.get("body", "")).strip() for c in carried]
+        texts.append(("\n\n".join(part for part in (head, notes) if part) or "Task", []))
+    return texts + [(str(c.get("body", "")).strip(), c.get("attachments") or [])
+                    for c in carried]
+
+
+# Hermes wraps a message steered into a running turn in a marker meant for the model
+# (``agent/prompt_builder.py``: ``STEER_MARKER_OPEN``, ``STEER_MARKER_CLOSE``). Its opening line
+# may be reworded; its name and its closing line are what Hermes' own readers rely on.
+STEER_OPEN, STEER_CLOSE = "[OUT-OF-BAND USER MESSAGE", "[/OUT-OF-BAND USER MESSAGE]"
+
+
+def steered_text(content):
+    """The person's own words in a steered message's row, without Hermes' marker (several
+    steered together are a line each). Only the outer wrapper comes off, its first opening line
+    and its last closing one: a marker the person typed or pasted in between is their words. A
+    row without the marker is shown as it is."""
+    start = content.find(STEER_OPEN)
+    if start < 0:
+        return content.strip()
+    line = content.find("\n", start)
+    body = content[line + 1:] if line >= 0 else ""
+    end = body.rfind(STEER_CLOSE)
+    return (body[:end] if end >= 0 else body).strip() or content.strip()
 
 
 def _turn_error(run):
@@ -199,14 +267,15 @@ def _ended_by(run, at):
     return ended is not None and at is not None and ended + 1 <= at
 
 
-def entries(rows, task, runs, comments, live=None, started=None):
+def entries(rows, task, runs, comments, live=None, started=None, linked=True):
     """Preview entries, oldest first: ``{"entries": [...], "truncated": bool}``.
 
     rows: Hermes message dicts (``SessionDB.get_messages``), oldest first. task, runs,
     comments: ``TaskControl.observe``'s, read after the rows, so every board prompt in them has
     its run. live: the request id of the prompt Hermes is running now (or True when it runs one
     it has not written yet), else None. started: the request ids of prompts Hermes handed to a
-    turn and did not reject (``Chats.transcript``).
+    turn and did not reject (``Chats.transcript``). linked: False where no file can be previewed,
+    so a path a message writes stays text (``files.marks``).
     """
     by_request = {_request(r): r for r in runs if _request(r)}
     by_admission = {typed["admission"]: r for r in runs
@@ -237,10 +306,12 @@ def entries(rows, task, runs, comments, live=None, started=None):
         if kind in SYNTHETIC:
             continue
         if role == "user":
-            text = _text(row.get("content"))
+            asked = meta.get(TYPED_ASK) if isinstance(meta, dict) else None
+            typed = isinstance(asked, str)
+            text = asked if typed else _text(row.get("content"))
             if kind == "steer":
                 out.append({"kind": "user", "id": f"m{ident}", "at": at, "steer": True,
-                            "text": _cap(text.removeprefix("[USER STEER]").strip())})
+                            "text": _cap(steered_text(text))})
                 continue
             request = meta.get("submission_id") if isinstance(meta, dict) else None
             run = by_request.get(request)
@@ -254,20 +325,34 @@ def entries(rows, task, runs, comments, live=None, started=None):
             current_run = own or (current_run if waited else None)
             if run is None:
                 # Fail closed: the board's instructions never show, even for a prompt no run
-                # claims; it starts a turn with nothing the person said.
-                board = _board_text(text)
+                # claims; it starts a turn with nothing the person said. A row matched to the
+                # prompt Hermes admitted (``Chats.transcript``) shows what was sent, with what
+                # went with it, never what the turn made of it for the model.
+                admitted = row.get("admitted")
+                sent = admitted.get("text") if isinstance(admitted, dict) else None
+                board = _board_text(sent if isinstance(sent, str) else text)
                 first_seen = first_seen or board
+                if board:
+                    words, attachments = None, []
+                elif isinstance(sent, str):
+                    words = references(sent)[1]
+                    attachments = [dict(item) for item in admitted.get("attachments") or ()
+                                   if isinstance(item, dict)]
+                else:
+                    words, attachments = carried(text, typed)
                 out.append({"kind": "user", "id": f"m{ident}", "at": at, "request": request,
-                            "text": None if board else _cap(text)})
+                            "text": None if board else _cap(words),
+                            **({"attachments": attachments} if attachments else {})})
                 continue
             words = _words(run, not first_seen, task, runs, comments, started)
             first_seen = True
             if not words:  # a retry: a turn boundary with nothing the person said
                 out.append({"kind": "user", "id": f"m{ident}", "at": at, "text": None,
                             "request": request})
-            for index, words_text in enumerate(words):
+            for index, (words_text, attachments) in enumerate(words):
                 out.append({"kind": "user", "id": f"m{ident}" + (f":{index}" if index else ""),
-                            "at": at, "text": words_text, "request": request})
+                            "at": at, "text": words_text, "request": request,
+                            **({"attachments": attachments} if attachments else {})})
             continue
         if role != "assistant":
             continue
@@ -318,4 +403,10 @@ def entries(rows, task, runs, comments, live=None, started=None):
     truncated = len(turns) > TURN_LIMIT
     if truncated:
         out = out[turns[-TURN_LIMIT][0]:]
+    for entry in out:
+        # The file paths a message writes, or that it must be drawn inert (``files.marks``). A
+        # step's arguments and a tool's output are never searched, so only words shown as a
+        # message can link a file.
+        if entry["kind"] in SAID:
+            entry.update(marks(entry.get("text"), linked))
     return {"entries": out, "truncated": truncated}

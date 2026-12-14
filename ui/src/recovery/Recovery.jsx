@@ -98,12 +98,15 @@ export function RecoveryActions({ api, onAsk, onBilling, onDone, onRepair, rec, 
   }
   const buttons = recoveryButtons(rec, { ask: Boolean(onAsk) })
   if (!buttons.length) return null
+  // What Retry goes to: the occurrence, or the task's row. A held result can show before the row
+  // is read (the browser page's /recovery answers after the feed), and Retry waits for it.
+  const sourceId = rec.row?.expected?.id ?? null
+  const target = rec.occurrenceKey ?? sourceId
 
   const retry = async () => {
-    if (busy) return
+    if (busy || !target) return
     setBusy(true)
     setProblem(null)
-    const sourceId = rec.row?.expected?.id
     try {
       // A repeating reminder's occurrence retries through its own route, by occurrence key.
       const response = rec.occurrenceKey
@@ -138,7 +141,7 @@ export function RecoveryActions({ api, onAsk, onBilling, onDone, onRepair, rec, 
       {buttons.includes('retry') && (
         // Busy keeps the button focusable (aria-disabled, presses ignored): disabling the focused
         // button would drop keyboard focus to the page while the owner works.
-        <Button aria-disabled={busy || undefined} disabled={rec.occupied} onClick={() => void retry()} size="xs">
+        <Button aria-disabled={busy || undefined} disabled={rec.occupied || !target} onClick={() => void retry()} size="xs">
           {busy ? 'Retrying…' : 'Retry'}
         </Button>
       )}

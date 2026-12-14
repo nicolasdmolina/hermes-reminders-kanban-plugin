@@ -1,0 +1,13 @@
+const _MEDIA_EXT_ALTERNATION = [...MEDIA_DELIVERY_EXTS].sort((a, b) => b.length - a.length).join('|')
+const _MEDIA_PATH_ANCHORED = `(?:~/|/|[A-Za-z]:[/\\\\])\\S+?(?:[^\\S\\n]+\\S+?)*?\\.(?:${_MEDIA_EXT_ALTERNATION})(?=[\\s\`"'*_,;:)\\]}]|MEDIA:|$)`
+const _MEDIA_PATH_BARE = '[^\\s`"]+'
+const _MEDIA_TRAILING_PUNCTUATION = '.,;:!?'
+  return value.includes('/') || value.includes('\\') || /\.[^.]/.test(value)
+  `(^|\\n)[\\t ]*[\`"']?MEDIA:\\s*(?<line>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?[\\t ]*(\\n|$)`,
+  `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
+    .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
+    .replace(MEDIA_TAG_RE, (match, value: string) => mediaLink(value) ?? match)
+  while (end > 0 && _MEDIA_TRAILING_PUNCTUATION.includes(value[end - 1] ?? '')) {
+    if (!isPlausibleMediaPath(value.slice(0, end - 1))) {
+  return last === '`' || last === '"' ? trimmed.slice(0, -1) : trimmed
+  const quoted = quote && quote === raw.at(-1) && ['"', "'", '`'].includes(quote)

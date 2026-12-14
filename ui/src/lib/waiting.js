@@ -17,16 +17,27 @@ export const PAUSED_WHY = {
   source_unavailable: SOURCE_WAIT.line
 }
 
+// A block's lines of text, in reading order: a list's items with the lists under them, a table's cells.
+const lines = block =>
+  block.items?.flatMap(item => (typeof item === 'string' ? [item] : lines(item))) ?? (block.type === 'table' ? [block.head, ...block.rows].flat() : [block.text])
+
 /** Markdown as one plain line: marks dropped, lines and blocks joined by spaces. */
 export function plainLine(text) {
   const parts = []
   for (const block of markdownBlocks(text)) {
-    for (const line of block.items ?? [block.text]) {
+    for (const line of lines(block)) {
       parts.push(block.type === 'pre' ? line : inlineSpans(line).map(span => span.text ?? span.code ?? span.label).join(''))
     }
   }
   return parts.join(' ').replace(/\s+/g, ' ').trim()
 }
+
+/** A result's event holds only its first 400 characters (execution/board.py), and that cut can
+ *  fall inside a link or a table row. The task's latest summary is the whole text when it starts
+ *  with them: `cut` as that whole text, else as it is. */
+export const whole = (cut, full) => (cut && typeof full === 'string' && full.startsWith(cut) ? full : (cut ?? full))
+// The most a card's line holds: it shows two lines of it.
+const LINE_LIMIT = 400
 
 // The run that ended last; scheduling can append a synthetic record after it.
 const lastRun = live => (live?.history?.runs ?? []).filter(run => run?.outcome !== 'scheduled').at(-1) ?? null
@@ -39,7 +50,7 @@ function reason(state, row, live) {
   // Paused whatever its next step: Resume, a check first, or the reminder itself.
   if (state.status === 'paused') return HELD[heldReason(row)]?.line ?? PAUSED_WHY[row?.guard?.reason] ?? REASONS.paused
   if (state.action === 'reply') return said(live, 'question', 'reason') ?? (lastRun(live)?.outcome === 'blocked' ? lastRun(live).summary : null)
-  if (state.action === 'review') return said(live, 'result', 'summary') ?? live?.history?.summary
+  if (state.action === 'review') return whole(said(live, 'result', 'summary'), live?.history?.summary)
   if (state.acceptRefused) return state.acceptRefused.reason
   // An empty balance or a broken sign-in: what Hermes waits for, as the dialog says it.
   if (ACCOUNT.has(state.recovery?.action)) return state.recovery.line?.text
@@ -63,7 +74,8 @@ const time = value => {
  */
 export function waitingOn(state, row, live = null) {
   if (state?.column !== 'Needs you') return { waitingText: null, waitingSince: null }
-  const text = plainLine(reason(state, row, live) ?? '')
+  // Flattened first and cut after, so the cut never lands inside a mark.
+  const text = plainLine(reason(state, row, live) ?? '').slice(0, LINE_LIMIT)
   return { waitingText: text || null, waitingSince: time(live && 'waiting_since' in live ? live.waiting_since : row?.waiting_since) }
 }
 

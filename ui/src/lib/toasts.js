@@ -4,14 +4,21 @@
 // A toast for the task whose dialog is open is dropped (you're looking at it). While any dialog is
 // open, other toasts wait, and ones already up are retired and wait too; once no dialog is open,
 // each is shown if its task still needs you. A watcher runs only while a toast is up or waiting.
+// A newer toast replaces every older one it covers (each task the older one tells of is one the
+// newer tells of too), whether that one is up or waiting. One toast can tell of several tasks.
+// That holds for a notification the system shows instead (Hermes is away): it goes through here
+// too, so the older toast is gone before the person is back.
 // The host exports no dismiss: re-posting a toast's id with a 1 ms duration retires it.
 import { stillNeedsYou, toastFate } from './attention.js'
 
+const tasksOf = note => note.taskIds ?? [note.taskId]
+const covers = (newer, older) => tasksOf(older).every(id => tasksOf(newer).includes(id))
 const taskOf = (note, feed) => (feed?.tasks ?? []).find(task => task.task_id === note.taskId) ?? { task_id: note.taskId }
 
 /**
  * notify(input) → id (or a promise of it): the host's toast door. open(note): its Open action.
  * dialogOpen(), visible(), feed(): what is on screen now and the newest attention read.
+ * away(), native(note): whether Hermes is not in front, and the system notification sent then.
  * timers: { every, stopEvery, later } (setInterval, clearInterval, setTimeout). ms: { toast, watch }.
  * Returns { offer(note), stop() }.
  */
@@ -21,7 +28,7 @@ const REAL_TIMERS = {
   later: (fn, ms) => setTimeout(fn, ms)
 }
 
-export function toastKeeper({ notify, open, dialogOpen, visible, feed, timers = REAL_TIMERS, ms = { toast: 10_000, watch: 250 } }) {
+export function toastKeeper({ notify, open, dialogOpen, visible, feed, away = () => false, native = () => {}, timers = REAL_TIMERS, ms = { toast: 10_000, watch: 250 } }) {
   const showing = new Map()
   let held = []
   let watcher = null
@@ -78,8 +85,14 @@ export function toastKeeper({ notify, open, dialogOpen, visible, feed, timers = 
       .catch(() => {})
   }
   return {
-    /** A new notification while Hermes is in front. */
+    /** A new notification: a toast while Hermes is in front, the system's own while it is away. */
     offer(note) {
+      // A newer word about the same task (its result is held for Retry now) takes the place of the
+      // one up or waiting: "Result ready" never outlives what the card says. A toast that also
+      // tells of another task stays: nothing newer says that part.
+      held = held.filter(old => !covers(note, old))
+      for (const [id, old] of showing) if (covers(note, old)) retire(id)
+      if (away()) return native(note)
       const fate = fateOf(note, dialogOpen())
       if (fate === 'show') show(note)
       if (fate === 'hold') {

@@ -38,6 +38,9 @@ export function getEfforts(scope, model, target) {
   return request(scope, `/agent-settings/efforts?provider=${encodeURIComponent(model?.provider ?? '')}&model=${encodeURIComponent(model?.model ?? '')}`)
 }
 
+/** Many models' levels in one request, in the order asked ({ provider, model } each). */
+export const postEfforts = (scope, models) => request(scope, '/agent-settings/efforts', { method: 'POST', body: { models } })
+
 /** Both the native model menu and the row metadata use this dispatcher. */
 export function modelRequest(scope, target) {
   return async (method, params) => {
@@ -59,8 +62,10 @@ export function modelRequest(scope, target) {
   }
 }
 
-export async function getModelCatalog(scope, target) {
-  const result = await modelRequest(scope, target)('model.options', { explicit_only: true })
+/** refresh: Hermes reads each provider's list again instead of its cached one (the host's
+ *  Refresh models row). */
+export async function getModelCatalog(scope, target, { refresh = false } = {}) {
+  const result = await modelRequest(scope, target)('model.options', refresh ? { explicit_only: true, refresh: true } : { explicit_only: true })
   if (!Array.isArray(result?.providers) || result.providers.some(row =>
     !row || !Array.isArray(row.models) || (row.aliases != null && !Array.isArray(row.aliases)) ||
     (row.unavailable_models != null && !Array.isArray(row.unavailable_models))

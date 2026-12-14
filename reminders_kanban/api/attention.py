@@ -5,6 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from reminders_kanban.api.chat_messages import Attachment
 from reminders_kanban.api.delegation import Service
 from reminders_kanban.execution import UnsupportedControl
 from reminders_kanban.reminders import helper
@@ -19,7 +20,9 @@ class Submission(BaseModel):
     task_id: str = Field(min_length=1)
     token: str = Field(min_length=1)
     action: Literal["reply", "request_changes"]
-    text: str = Field(min_length=1, max_length=100000)
+    # Empty only with attachments: a reply may be files alone (``Attention.submit``).
+    text: str = Field(max_length=100000)
+    attachments: list[Attachment] | None = None
 
 
 def run(owner, **arguments):
@@ -47,4 +50,4 @@ def feed(response: Response, owner: Service, after: int = Query(default=0, ge=0)
 @router.post("/attention/submissions")
 def submit(body: Submission, response: Response, owner: Service):
     response.headers["Cache-Control"] = "no-store"
-    return run(owner, **body.model_dump())
+    return run(owner, **body.model_dump(exclude_none=True))

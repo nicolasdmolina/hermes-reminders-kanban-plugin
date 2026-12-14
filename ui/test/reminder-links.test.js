@@ -13,6 +13,7 @@ const sdk = `
 import { createElement } from 'react'
 const none = () => null
 export const Codicon = none, GlyphSpinner = none, Loader = none, MessageTextContent = none, StatusDot = none, Tip = ({ children }) => children
+export const KbdGroup = none, DisclosureCaret = none, composerInputBacking = '', PRIMARY_ICON_BTN = '', useI18n = () => ({ t: {} }), icons = { Pencil: none, SteeringWheel: none }
 export const Button = ({ size, variant, children, ...props }) => createElement('button', props, children)
 export const Dialog = ({ children }) => children
 export const DialogContent = ({ children }) => createElement('div', { role: 'dialog' }, children)
@@ -21,6 +22,9 @@ export const atom = value => ({ get: () => value })
 export const useValue = value => value.get()
 export const gatewayActivationEpoch = () => 0
 export const host = { state: { profile: atom('default') } }
+// The task chat's model pills (ticket 06) are bundled with the dialog; a reminder shows none.
+export const DropdownMenu = none, DropdownMenuContent = none, DropdownMenuItem = none, DropdownMenuSeparator = none, DropdownMenuTrigger = none
+export const useQuery = () => ({}), useQueryClient = () => ({})
 `
 
 async function loadDialog() {

@@ -26,12 +26,13 @@ def conversation(setup):  # noqa: F811
         original_observe(task), comments=list(comments.values()), runs=[])
     owner._workers_stopped = lambda task: True
 
-    def comment(task, key, text):
+    def comment(task, key, text, files=()):
         comments.setdefault(key, text.strip())
         return list(comments).index(key) + 1
 
     owner.comment = comment
-    owner.request_changes = lambda task, key, text: owner.resume(task)
+    owner.commented = lambda task, key: list(comments).index(key) + 1 if key in comments else None
+    owner.request_changes = lambda task, key, text, files=(): owner.resume(task)
 
     def phase(state):
         owner.tasks["0"] = state
@@ -163,7 +164,8 @@ def test_second_client_cannot_duplicate_pending_comment(conversation):
         attention.submit(**body)
     assert attention.submit(**dict(body, key="other"))["reason"] == "attention_already_submitted"
     assert len(comments) == 1
-    assert attention.feed()["submissions"][0]["status"] == "pending"
+    # The reply it found written is the answer: finished, never written twice.
+    assert attention.feed()["submissions"][0]["status"] == "submitted"
 
 
 def test_worker_exit_and_denied_source(conversation):

@@ -300,6 +300,15 @@
   color: var(--rk-text-tertiary);
   font-weight: 400;
 }
+/* A task given its own model says which, after its state. */
+.rk-agent-model {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--rk-text-tertiary);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* The running dot holds still, like core's SessionStatusDot: color says the state, and a fading
    dot fell under 3:1 at its faintest frame (ticket 34 measured 2.21:1 on light tiles). */
 
@@ -320,6 +329,16 @@
 .rk-agent-why {
   font-size: 0.75rem;
   color: var(--rk-text-tertiary);
+}
+/* The model this one task starts with, beside Delegate: quiet until a model is picked. */
+.rk-task-model {
+  min-width: 0;
+  max-width: 14rem;
+  gap: 0.25rem;
+  color: var(--rk-text-secondary);
+}
+.rk-task-model[data-picked] {
+  color: var(--rk-text-primary);
 }
 .rk-agent-ask {
   font-size: 0.75rem;

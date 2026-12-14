@@ -42,7 +42,7 @@ import time
 from contextlib import contextmanager
 
 from reminders_kanban.execution import board, result_files
-from reminders_kanban.execution.chat import ChatMissing, Chats, ChatUnavailable, mark
+from reminders_kanban.execution.chat import ChatMissing, Chats, ChatUnavailable, mark, redirected
 from reminders_kanban.execution.runner import ASK, FINISH, STANDING, _note, adopt, conclude
 
 TOOLSET = "reminders_kanban"
@@ -63,7 +63,9 @@ SCHEMAS = {
         "description": ("Hand back the result of a task started from Apple Reminders. Only "
                         "works inside that task's chat. Call once, when the work is done."),
         "parameters": {"type": "object", "properties": {"summary": {
-            "type": "string", "description": "What you did and the result, in plain words."},
+            "type": "string",
+            "description": ("What you did and the result, written as you would answer in a chat. "
+                            "Plain language; Markdown (lists, tables, links) is shown formatted.")},
             # The limit is in words, not maxItems, for the same reason as choices below.
             "files": {"type": "array", "items": {"type": "string"},
                       "description": ("Absolute paths of files you made for the person, if "
@@ -187,7 +189,12 @@ def _chat_handback(conn, chats, name, text, run, session_id, choices=None, files
         handback["choices"] = choices
     if files:
         handback["files"] = files
-    _note(conn, run.id, handback=handback)
+    with board.write_txn(conn):
+        # A redirect the board already sent into this turn holds it as a steer does. Read in the
+        # handback's own write, so one sent meanwhile marks the handback instead (``typed``).
+        if redirected(handback, (board.get_run(conn, run.id).metadata or {}).get("redirects")):
+            handback["redirected"] = True
+        _note(conn, run.id, handback=handback)
     try:
         if conclude(conn, chats, run.id, session_id):
             return _settled(name, True)

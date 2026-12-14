@@ -182,6 +182,9 @@ test('the chat as a thread: your words and what Hermes said', () => {
     ['hermes', 'note', 'Ok'],
     ['hermes', 'question', 'Which?']
   ])
+  // A reply's files, by name, stay with it: one of files alone still counts as yours.
+  const shot = [{ kind: 'image', name: 'shot.png' }]
+  assert.deepEqual(chatThread([{ ...user('f', 6, ''), attachments: shot }]), [{ type: 'you', text: '', at: 6, attachments: shot }])
 })
 
 test('the board\'s lines sit in the chat by time and the thread\'s labels carry over', () => {

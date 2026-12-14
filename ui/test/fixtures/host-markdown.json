@@ -1,0 +1,610 @@
+{
+  "Summarise [~/in.txt](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>Summarise <a href=\"#rk-file-KEY-0\" target=\"_blank\">~/in.txt</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Summarise <span>~/in.txt</span></p></div></div>"
+  },
+  "Wrote [`/out/report.md`](#rk-file-KEY-0) and [/out/shot.png](#rk-file-KEY-1). See [the site](https://example.com).": {
+    "active": "<div data-status=\"complete\"><div><p>Wrote <a href=\"#rk-file-KEY-0\" target=\"_blank\"><code>/out/report.md</code></a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">/out/shot.png</a>. See <a href=\"https://example.com/\" target=\"_blank\" title=\"https://example.com/\">the site</a>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Wrote <span><code>/out/report.md</code></span> and <span>/out/shot.png</span>. See <a href=\"https://example.com/\" target=\"_blank\">the site</a>.</p></div></div>"
+  },
+  "The **report** body": {
+    "active": "<div data-status=\"complete\"><div><p>The <span data-streamdown=\"strong\">report</span> body</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>The <span data-streamdown=\"strong\">report</span> body</p></div></div>"
+  },
+  "[Appendix](#rk-file-0) and [/out/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-0\" target=\"_blank\">Appendix</a> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">/out/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Appendix</span> and <span>/out/report.md</span></p></div></div>"
+  },
+  "[Open the notes](#rk-file-KEY-0) beside /out/secret.md": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Open the notes</a> beside /out/secret.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Open the notes</span> beside /out/secret.md</p></div></div>"
+  },
+  "the [notes](<~/My Notes/todo.md>).": {
+    "active": "<div data-status=\"complete\"><div><p>the </p><div><span><svg></svg></span><span title=\"~/My Notes/todo.md\">todo.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div>.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>the <span>notes</span>.</p></div></div>"
+  },
+  "Done 🎉 see `~/out/r.md` and [the log](/tmp/run.log).": {
+    "active": "<div data-status=\"complete\"><div><p>Done 🎉 see <code>~/out/r.md</code> and </p><div><span><svg></svg></span><span title=\"/tmp/run.log\">run.log</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div>.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Done 🎉 see <code>~/out/r.md</code> and <span>the log</span>.</p></div></div>"
+  },
+  "**/a/b.md** and [`report.md`](/a/report.md)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-streamdown=\"strong\">/a/b.md</span> and </p><div><span><svg></svg></span><span title=\"/a/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span data-streamdown=\"strong\">/a/b.md</span> and <span><code>report.md</code></span></p></div></div>"
+  },
+  "[Report](/out/report(1).md) is done.": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/out/report(1).md\">report(1).md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> is done.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span> is done.</p></div></div>"
+  },
+  "See [Report [v2]](/out/report.md).": {
+    "active": "<div data-status=\"complete\"><div><p>See </p><div><span><svg></svg></span><span title=\"/out/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div>.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>Report [v2]</span>.</p></div></div>"
+  },
+  "See [the report][r] and /c/d.md\n\n[r]: /out/report.md": {
+    "active": "<div data-status=\"complete\"><div><p>See [the report][r] and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See [the report][r] and /c/d.md</p></div></div>"
+  },
+  "Old <a href=\"/out/report.md\">report</a> and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p>Old </p><div><span><svg></svg></span><span title=\"/out/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and /c/d.md<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Old <span>report</span> and /c/d.md</p></div></div>"
+  },
+  "[deep](/out/(((1))).md) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/out/(((1))).md\">(((1))).md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and /c/d.md<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>deep</span> and /c/d.md</p></div></div>"
+  },
+  "<file:///out/report.md> and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span title=\"Blocked URL: undefined\">file:///out/report.md [blocked]</span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span title=\"Blocked URL: undefined\">file:///out/report.md [blocked]</span> and /c/d.md</p></div></div>"
+  },
+  "[Preview: r](#preview/%2Fout%2Freport.md) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p>and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>and /c/d.md</p></div></div>"
+  },
+  "[![thumb](https://example.com/thumb.png)](/tmp/report.md) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and /c/d.md<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span><span>thumb</span></span> and /c/d.md</p></div></div>"
+  },
+  "[Report\nv2](/tmp/report(1).md) and /tmp/notes.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report(1).md\">report(1).md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and /tmp/notes.md<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report<br>\nv2</span> and /tmp/notes.md</p></div></div>"
+  },
+  "Wrote [/Users/me/report.md](#rk-file-KEY-0) today.": {
+    "active": "<div data-status=\"complete\"><div><p>Wrote <a href=\"#rk-file-KEY-0\" target=\"_blank\">/Users/me/report.md</a> today.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Wrote <span>/Users/me/report.md</span> today.</p></div></div>"
+  },
+  "Open [`~/My Notes/todo.md`](#rk-file-KEY-0) now": {
+    "active": "<div data-status=\"complete\"><div><p>Open <a href=\"#rk-file-KEY-0\" target=\"_blank\"><code>~/My Notes/todo.md</code></a> now</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Open <span><code>~/My Notes/todo.md</code></span> now</p></div></div>"
+  },
+  "the [notes](#rk-file-KEY-0).": {
+    "active": "<div data-status=\"complete\"><div><p>the <a href=\"#rk-file-KEY-0\" target=\"_blank\">notes</a>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>the <span>notes</span>.</p></div></div>"
+  },
+  "Done 🎉 see [`~/out/r.md`](#rk-file-KEY-0) and [the log](#rk-file-KEY-1).": {
+    "active": "<div data-status=\"complete\"><div><p>Done 🎉 see <a href=\"#rk-file-KEY-0\" target=\"_blank\"><code>~/out/r.md</code></a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">the log</a>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Done 🎉 see <span><code>~/out/r.md</code></span> and <span>the log</span>.</p></div></div>"
+  },
+  "[/a/b.md](#rk-file-KEY-0) then [`/a/b.md`](#rk-file-KEY-0) then [/c/d.py:42](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">/a/b.md</a> then <a href=\"#rk-file-KEY-0\" target=\"_blank\"><code>/a/b.md</code></a> then <a href=\"#rk-file-KEY-1\" target=\"_blank\">/c/d.py:42</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>/a/b.md</span> then <span><code>/a/b.md</code></span> then <span>/c/d.py:42</span></p></div></div>"
+  },
+  "**[/a/b.md](#rk-file-KEY-0)** and [`report.md`](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-streamdown=\"strong\"><a href=\"#rk-file-KEY-0\" target=\"_blank\">/a/b.md</a></span> and <a href=\"#rk-file-KEY-1\" target=\"_blank\"><code>report.md</code></a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span data-streamdown=\"strong\"><span>/a/b.md</span></span> and <span><code>report.md</code></span></p></div></div>"
+  },
+  "No paths here, only https://example.com/a/b.md": {
+    "active": "<div data-status=\"complete\"><div><p>No paths here, only <a href=\"https://example.com/a/b.md\" target=\"_blank\" title=\"https://example.com/a/b.md\">https://example.com/a/b.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>No paths here, only <a href=\"https://example.com/a/b.md\" target=\"_blank\">https://example.com/a/b.md</a></p></div></div>"
+  },
+  "```\n/a/b.md\n```\nafter 🎉🎉 [/c/d.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>/a/b.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>after 🎉🎉 <a href=\"#rk-file-KEY-0\" target=\"_blank\">/c/d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>/a/b.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>after 🎉🎉 <span>/c/d.md</span></p></div></div>"
+  },
+  "[Report](#rk-file-KEY-0) is done.": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Report</a> is done.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span> is done.</p></div></div>"
+  },
+  "See [Report [v2]](#rk-file-KEY-0).": {
+    "active": "<div data-status=\"complete\"><div><p>See <a href=\"#rk-file-KEY-0\" target=\"_blank\">Report [v2]</a>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>Report [v2]</span>.</p></div></div>"
+  },
+  "More at www.example.com/?path=/out/report.md": {
+    "active": "<div data-status=\"complete\"><div><p>More at <a href=\"http://www.example.com/?path=/out/report.md\" target=\"_blank\" title=\"http://www.example.com/?path=/out/report.md\">www.example.com/?path=/out/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>More at <a href=\"http://www.example.com/?path=/out/report.md\" target=\"_blank\">www.example.com/?path=/out/report.md</a></p></div></div>"
+  },
+  "```\r\n/a/b.md\r\n```\r\nafter [/c/d.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>/a/b.md</p><p>after <a href=\"#rk-file-KEY-0\" target=\"_blank\">/c/d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>/a/b.md</p><p>after <span>/c/d.md</span></p></div></div>"
+  },
+  "![shot](/a/shot.png) and [/c/d.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"shot\" src=\"file:///a/shot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">/c/d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>shot</span> and <span>/c/d.md</span></p></div></div>"
+  },
+  "`[x](/out/report.md)` and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><code>[x](/out/report.md)</code> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><code>[x](/out/report.md)</code> and /c/d.md</p></div></div>"
+  },
+  "[Guide](guide.html?lang=en&theme=dark) and [/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><span title=\"Blocked URL: guide.html?lang=en&amp;theme=dark\">Guide [blocked]</span> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span title=\"Blocked URL: guide.html?lang=en&amp;theme=dark\">Guide [blocked]</span> and <span>/tmp/report.md</span></p></div></div>"
+  },
+  "Output:**[/tmp/report.md](#rk-file-KEY-0)**": {
+    "active": "<div data-status=\"complete\"><div><p>Output:<span data-streamdown=\"strong\"><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Output:<span data-streamdown=\"strong\"><span>/tmp/report.md</span></span></p></div></div>"
+  },
+  "[Report v2](#rk-file-KEY-0) and [/tmp/notes.md](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Report v2</a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">/tmp/notes.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report v2</span> and <span>/tmp/notes.md</span></p></div></div>"
+  },
+  "See [the report](/out/report.md) and `/out/notes.md`.": {
+    "active": "<div data-status=\"complete\"><div><p>See </p><div><span><svg></svg></span><span title=\"/out/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and <code>/out/notes.md</code>.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>the report</span> and <code>/out/notes.md</code>.</p></div></div>"
+  },
+  "See the report and `/out/notes.md`.": {
+    "active": "<div data-status=\"complete\"><div><p>See the report and <code>/out/notes.md</code>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See the report and <code>/out/notes.md</code>.</p></div></div>"
+  },
+  "See [the keys](/etc/hosts) and ![shot](/a/shot.png) and [docs](https://example.com/).": {
+    "active": "<div data-status=\"complete\"><div><p>See </p><div><span><svg></svg></span><span title=\"/etc/hosts\">hosts</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and <span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"shot\" src=\"file:///a/shot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <a href=\"https://example.com/\" target=\"_blank\" title=\"https://example.com/\">docs</a>.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>the keys</span> and <span>shot</span> and <a href=\"https://example.com/\" target=\"_blank\">docs</a>.</p></div></div>"
+  },
+  "[Report](/tmp/R&D.md) and /tmp/notes.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/R&amp;D.md\">R&amp;D.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and /tmp/notes.md<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span> and /tmp/notes.md</p></div></div>"
+  },
+  "[Report](#rk-file-KEY-0) and [/tmp/notes.md](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Report</a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">/tmp/notes.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span> and <span>/tmp/notes.md</span></p></div></div>"
+  },
+  "[Report](#pre[1]view/%2Ftmp%2Freport.md) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and /c/d.md<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span> and /c/d.md</p></div></div>"
+  },
+  "<img src=\"/tmp/plot.png\" alt=\"Plot\"> and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"Plot\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Plot</span> and /c/d.md</p></div></div>"
+  },
+  "[Appendix](#rk-file-0) and /out/report.md": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-0\" target=\"_blank\">Appendix</a> and /out/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Appendix</span> and /out/report.md</p></div></div>"
+  },
+  "![shot](/a/shot.png) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"shot\" src=\"file:///a/shot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>shot</span> and /c/d.md</p></div></div>"
+  },
+  "[Notes](#rk-file-KEYA[1]KEYB-0) and [/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Notes</a> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Notes</span> and <span>/tmp/report.md</span></p></div></div>"
+  },
+  "[Notes](#rk-file-01234567[1]89abcdef-0) and /tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Notes</a> and /tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Notes</span> and /tmp/report.md</p></div></div>"
+  },
+  "[Report](#pre[1]view/%2Ftmp%2Freport.md)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span></p></div></div>"
+  },
+  "<img src=\"/tmp/plot.png\" alt=\"Plot\"> and /tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"Plot\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Plot</span> and /tmp/report.md</p></div></div>"
+  },
+  "MEDIA: /tmp/clip.mp4": {
+    "active": "<div data-status=\"complete\"><div><p><span><span>clip.mp4</span><video controls=\"\" src=\"file:///tmp/clip.mp4\"></video></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Video: clip.mp4</span></p></div></div>"
+  },
+  "[clip](/tmp/demo.mp4) and [song](/tmp/a.mp3)": {
+    "active": "<div data-status=\"complete\"><div><p><span><span>demo.mp4</span><video controls=\"\" src=\"file:///tmp/demo.mp4\"></video></span> and <span><span>a.mp3</span><audio controls=\"\" src=\"file:///tmp/a.mp3\"></audio></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>clip</span> and <span>song</span></p></div></div>"
+  },
+  "[top](#top) and ![web](https://example.com/a.png) and [docs](https://example.com/)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#top\" target=\"_blank\">top</a> and <span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"web\" src=\"https://example.com/a.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <a href=\"https://example.com/\" target=\"_blank\" title=\"https://example.com/\">docs</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>top</span> and <span>web</span> and <a href=\"https://example.com/\" target=\"_blank\">docs</a></p></div></div>"
+  },
+  "```js\nconst a = 1\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>const</span><span> a</span><span> =</span><span> 1</span></span>\n<span></span></code></pre></div></pre></div></div></div></div>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>a</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>b</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td>1</td><td>2</td></tr></tbody></table></div></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>const</span><span> a</span><span> =</span><span> 1</span></span>\n<span></span></code></pre></div></pre></div></div></div></div>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>a</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>b</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td>1</td><td>2</td></tr></tbody></table></div></div></div>"
+  },
+  "Wrote /Users/me/report.md today.": {
+    "active": "<div data-status=\"complete\"><div><p>Wrote /Users/me/report.md today.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Wrote /Users/me/report.md today.</p></div></div>"
+  },
+  "Open `~/My Notes/todo.md` now": {
+    "active": "<div data-status=\"complete\"><div><p>Open <code>~/My Notes/todo.md</code> now</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Open <code>~/My Notes/todo.md</code> now</p></div></div>"
+  },
+  "/a/b.md then `/a/b.md` then /c/d.py:42": {
+    "active": "<div data-status=\"complete\"><div><p>/a/b.md then <code>/a/b.md</code> then /c/d.py:42</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>/a/b.md then <code>/a/b.md</code> then /c/d.py:42</p></div></div>"
+  },
+  "```\n/a/b.md\n```\nafter 🎉🎉 /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>/a/b.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>after 🎉🎉 /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>/a/b.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>after 🎉🎉 /c/d.md</p></div></div>"
+  },
+  "```\r\n/a/b.md\r\n```\r\nafter /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p>/a/b.md</p><p>after /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>/a/b.md</p><p>after /c/d.md</p></div></div>"
+  },
+  "[Guide](guide.html?lang=en&theme=dark) and /tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><p><span title=\"Blocked URL: guide.html?lang=en&amp;theme=dark\">Guide [blocked]</span> and /tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span title=\"Blocked URL: guide.html?lang=en&amp;theme=dark\">Guide [blocked]</span> and /tmp/report.md</p></div></div>"
+  },
+  "Output:**/tmp/report.md**": {
+    "active": "<div data-status=\"complete\"><div><p>Output:<span data-streamdown=\"strong\">/tmp/report.md</span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Output:<span data-streamdown=\"strong\">/tmp/report.md</span></p></div></div>"
+  },
+  "![web](https://example.com/a.png) and [docs](https://example.com/)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"web\" src=\"https://example.com/a.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <a href=\"https://example.com/\" target=\"_blank\" title=\"https://example.com/\">docs</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>web</span> and <a href=\"https://example.com/\" target=\"_blank\">docs</a></p></div></div>"
+  },
+  "<img src=\"/tmp/plot.png\" alt=\"Plot\"> and [/c/d.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"Plot\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">/c/d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Plot</span> and <span>/c/d.md</span></p></div></div>"
+  },
+  "Summarise ~/in.txt": {
+    "active": "<div data-status=\"complete\"><div><p>Summarise ~/in.txt</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Summarise ~/in.txt</p></div></div>"
+  },
+  "Wrote `/out/report.md` and /out/shot.png. See [the site](https://example.com).": {
+    "active": "<div data-status=\"complete\"><div><p>Wrote <code>/out/report.md</code> and /out/shot.png. See <a href=\"https://example.com/\" target=\"_blank\" title=\"https://example.com/\">the site</a>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Wrote <code>/out/report.md</code> and /out/shot.png. See <a href=\"https://example.com/\" target=\"_blank\">the site</a>.</p></div></div>"
+  },
+  "```mermaid\ngraph TD; A-->B;\n```\nSaved /tmp/flow.md": {
+    "active": "<div data-status=\"complete\"><div><div><button aria-label=\"Open diagram\" type=\"button\"><div><img alt=\"Mermaid diagram\" src=\"data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20class%3D%22pele%20pele-flowchart%22%20viewBox%3D%220%200%2064%20160%22%20width%3D%2264%22%20height%3D%22160%22%20style%3D%22--pele-bg%3Avar(--dt-background%2C%20rgb(1%2C%202%2C%203))%3B--pele-fg%3Avar(--dt-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-muted%3Avar(--dt-muted-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-line%3Avar(--dt-muted-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-surface%3Avar(--dt-muted%2C%20rgb(1%2C%202%2C%203))%3B--pele-surface-alt%3Avar(--dt-card%2C%20rgb(1%2C%202%2C%203))%3B--pele-border%3Avar(--dt-muted-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-accent%3Avar(--dt-primary%2C%20rgb(1%2C%202%2C%203))%3B--pele-critical%3Avar(--dt-destructive%2C%20rgb(1%2C%202%2C%203))%3Bmax-width%3A100%25%3Bheight%3Aauto%3B--_bg%3Avar(--pele-bg%2C%23fff)%3B--_fg%3Avar(--pele-fg%2C%231f1f1f)%3B--_m%3Avar(--pele-muted%2C%236e6e6e)%3B--_l%3Avar(--pele-line%2C%231f1f1f)%3B--_s%3Avar(--pele-surface%2C%23f3f3f3)%3B--_a%3Avar(--pele-surface-alt%2C%23e6e6e6)%3B--_b%3Avar(--pele-border%2C%238a8a8a)%3B--_c%3Avar(--pele-accent%2C%235b7bd5)%3Bcolor%3Avar(--_fg)%3B--_r%3Avar(--pele-radius%2C4px)%3B--_fm%3Avar(--pele-font-mono%2Cmonospace)%3Bfont%3A16px%20sans-serif%3Bletter-spacing%3Anormal%3Bword-spacing%3Anormal%3Btext-transform%3Anone%3Bdirection%3Altr%3Bfont-family%3Avar(--pele-font%2Csans-serif)%22%20fill%3D%22var(--_fg)%22%20role%3D%22graphics-document%20document%22%20aria-roledescription%3D%22flowchart%22%3E%3Cg%20class%3D%22pele-edges%22%20fill%3D%22none%22%20stroke%3D%22var(--_l)%22%20stroke-linecap%3D%22round%22%3E%3Cg%20class%3D%22pele-edge%22%20data-id%3D%22L_A_B_0%22%3E%3Cpath%20d%3D%22M32%2C56L32%2C97%22%2F%3E%3Cpath%20class%3D%22pele-marker%22%20d%3D%22M32%2C104L28.64%2C96L35.36%2C96Z%22%20fill%3D%22var(--_l)%22%20stroke%3D%22none%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3Cg%20class%3D%22pele-nodes%22%3E%3Cg%20class%3D%22pele-node%20pele-shape-rect%22%20data-id%3D%22A%22%20transform%3D%22translate(32%2C32)%22%3E%3Crect%20x%3D%22-24%22%20y%3D%22-24%22%20width%3D%2248%22%20height%3D%2248%22%20fill%3D%22var(--_s)%22%20stroke%3D%22var(--_b)%22%20style%3D%22rx%3Avar(--_r)%22%2F%3E%3Ctext%20class%3D%22pele-label%22%20x%3D%220%22%20y%3D%225.6%22%20text-anchor%3D%22middle%22%3EA%3C%2Ftext%3E%3C%2Fg%3E%3Cg%20class%3D%22pele-node%20pele-shape-rect%22%20data-id%3D%22B%22%20transform%3D%22translate(32%2C128)%22%3E%3Crect%20x%3D%22-24%22%20y%3D%22-24%22%20width%3D%2248%22%20height%3D%2248%22%20fill%3D%22var(--_s)%22%20stroke%3D%22var(--_b)%22%20style%3D%22rx%3Avar(--_r)%22%2F%3E%3Ctext%20class%3D%22pele-label%22%20x%3D%220%22%20y%3D%225.6%22%20text-anchor%3D%22middle%22%3EB%3C%2Ftext%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E\"></div></button><span><svg></svg></span></div><p>Saved /tmp/flow.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>graph</span><span> TD</span><span>; </span><span>A</span><span>--&gt;</span><span>B</span><span>;</span></span>\n<span></span></code></pre></div></pre></div></div></div></div><p>Saved /tmp/flow.md</p></div></div>"
+  },
+  "```mermaid\ngraph TD; A-->B;\n```\nSaved [/tmp/flow.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><div><button aria-label=\"Open diagram\" type=\"button\"><div><img alt=\"Mermaid diagram\" src=\"data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20class%3D%22pele%20pele-flowchart%22%20viewBox%3D%220%200%2064%20160%22%20width%3D%2264%22%20height%3D%22160%22%20style%3D%22--pele-bg%3Avar(--dt-background%2C%20rgb(1%2C%202%2C%203))%3B--pele-fg%3Avar(--dt-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-muted%3Avar(--dt-muted-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-line%3Avar(--dt-muted-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-surface%3Avar(--dt-muted%2C%20rgb(1%2C%202%2C%203))%3B--pele-surface-alt%3Avar(--dt-card%2C%20rgb(1%2C%202%2C%203))%3B--pele-border%3Avar(--dt-muted-foreground%2C%20rgb(1%2C%202%2C%203))%3B--pele-accent%3Avar(--dt-primary%2C%20rgb(1%2C%202%2C%203))%3B--pele-critical%3Avar(--dt-destructive%2C%20rgb(1%2C%202%2C%203))%3Bmax-width%3A100%25%3Bheight%3Aauto%3B--_bg%3Avar(--pele-bg%2C%23fff)%3B--_fg%3Avar(--pele-fg%2C%231f1f1f)%3B--_m%3Avar(--pele-muted%2C%236e6e6e)%3B--_l%3Avar(--pele-line%2C%231f1f1f)%3B--_s%3Avar(--pele-surface%2C%23f3f3f3)%3B--_a%3Avar(--pele-surface-alt%2C%23e6e6e6)%3B--_b%3Avar(--pele-border%2C%238a8a8a)%3B--_c%3Avar(--pele-accent%2C%235b7bd5)%3Bcolor%3Avar(--_fg)%3B--_r%3Avar(--pele-radius%2C4px)%3B--_fm%3Avar(--pele-font-mono%2Cmonospace)%3Bfont%3A16px%20sans-serif%3Bletter-spacing%3Anormal%3Bword-spacing%3Anormal%3Btext-transform%3Anone%3Bdirection%3Altr%3Bfont-family%3Avar(--pele-font%2Csans-serif)%22%20fill%3D%22var(--_fg)%22%20role%3D%22graphics-document%20document%22%20aria-roledescription%3D%22flowchart%22%3E%3Cg%20class%3D%22pele-edges%22%20fill%3D%22none%22%20stroke%3D%22var(--_l)%22%20stroke-linecap%3D%22round%22%3E%3Cg%20class%3D%22pele-edge%22%20data-id%3D%22L_A_B_0%22%3E%3Cpath%20d%3D%22M32%2C56L32%2C97%22%2F%3E%3Cpath%20class%3D%22pele-marker%22%20d%3D%22M32%2C104L28.64%2C96L35.36%2C96Z%22%20fill%3D%22var(--_l)%22%20stroke%3D%22none%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3Cg%20class%3D%22pele-nodes%22%3E%3Cg%20class%3D%22pele-node%20pele-shape-rect%22%20data-id%3D%22A%22%20transform%3D%22translate(32%2C32)%22%3E%3Crect%20x%3D%22-24%22%20y%3D%22-24%22%20width%3D%2248%22%20height%3D%2248%22%20fill%3D%22var(--_s)%22%20stroke%3D%22var(--_b)%22%20style%3D%22rx%3Avar(--_r)%22%2F%3E%3Ctext%20class%3D%22pele-label%22%20x%3D%220%22%20y%3D%225.6%22%20text-anchor%3D%22middle%22%3EA%3C%2Ftext%3E%3C%2Fg%3E%3Cg%20class%3D%22pele-node%20pele-shape-rect%22%20data-id%3D%22B%22%20transform%3D%22translate(32%2C128)%22%3E%3Crect%20x%3D%22-24%22%20y%3D%22-24%22%20width%3D%2248%22%20height%3D%2248%22%20fill%3D%22var(--_s)%22%20stroke%3D%22var(--_b)%22%20style%3D%22rx%3Avar(--_r)%22%2F%3E%3Ctext%20class%3D%22pele-label%22%20x%3D%220%22%20y%3D%225.6%22%20text-anchor%3D%22middle%22%3EB%3C%2Ftext%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E\"></div></button><span><svg></svg></span></div><p>Saved <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/flow.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>graph</span><span> TD</span><span>; </span><span>A</span><span>--&gt;</span><span>B</span><span>;</span></span>\n<span></span></code></pre></div></pre></div></div></div></div><p>Saved <span>/tmp/flow.md</span></p></div></div>"
+  },
+  "A note[^1] in /tmp/a.md.\n\n[^1]: The note.": {
+    "active": "<div data-status=\"complete\"><div><p>A note<sup data-streamdown=\"superscript\"><a href=\"#user-content-fn-1\" target=\"_blank\" data-footnote-ref=\"\">1</a></sup> in /tmp/a.md.</p>\n<section data-footnotes=\"\"><h2>Footnotes</h2>\n<ol>\n<li>\n<p>The note. <a href=\"#user-content-fnref-1\" target=\"_blank\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>A note<sup data-streamdown=\"superscript\"><span>1</span></sup> in /tmp/a.md.</p>\n<section data-footnotes=\"\"><h2>Footnotes</h2>\n<ol>\n<li>\n<p>The note. <span>↩</span></p>\n</li>\n</ol>\n</section></div></div>"
+  },
+  "A note[^1] in [/tmp/a.md](#rk-file-KEY-0).\n\n[^1]: The note.": {
+    "active": "<div data-status=\"complete\"><div><p>A note<sup data-streamdown=\"superscript\"><a href=\"#user-content-fn-1\" target=\"_blank\" data-footnote-ref=\"\">1</a></sup> in <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a>.</p>\n<section data-footnotes=\"\"><h2>Footnotes</h2>\n<ol>\n<li>\n<p>The note. <a href=\"#user-content-fnref-1\" target=\"_blank\" data-footnote-backref=\"\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>A note<sup data-streamdown=\"superscript\"><span>1</span></sup> in <span>/tmp/a.md</span>.</p>\n<section data-footnotes=\"\"><h2>Footnotes</h2>\n<ol>\n<li>\n<p>The note. <span>↩</span></p>\n</li>\n</ol>\n</section></div></div>"
+  },
+  "````md\n```\n````\n/tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span></span></code></pre></div></pre></div></div></div></div><p>/tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span></span></code></pre></div></pre></div></div></div></div><p>/tmp/report.md</p></div></div>"
+  },
+  "````md\n```\n````\n[/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span></span></code></pre></div></pre></div></div></div></div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span></span></code></pre></div></pre></div></div></div></div><p><span>/tmp/report.md</span></p></div></div>"
+  },
+  "~~~\n```\n~~~\n/tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>/tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>/tmp/report.md</p></div></div>"
+  },
+  "~~~\n```\n~~~\n[/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>```</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p><span>/tmp/report.md</span></p></div></div>"
+  },
+  "```\ncode\n```js\n/tmp/in.md\n```\n/tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>code</span></span>\n<span><span>```js</span></span>\n<span><span>/tmp/in.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>/tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>code</span></span>\n<span><span>```js</span></span>\n<span><span>/tmp/in.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p>/tmp/report.md</p></div></div>"
+  },
+  "```\ncode\n```js\n/tmp/in.md\n```\n[/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>code</span></span>\n<span><span>```js</span></span>\n<span><span>/tmp/in.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><div data-slot=\"code-card\"><button aria-label=\"Copy code\" type=\"button\" data-state=\"closed\" data-slot=\"tooltip-trigger\"><svg></svg></button><div data-slot=\"code-card-body\"><div><div><pre><div data-testid=\"shiki-container\"><pre><code><span><span>code</span></span>\n<span><span>```js</span></span>\n<span><span>/tmp/in.md</span></span>\n<span><span></span></span></code></pre></div></pre></div></div></div></div><p><span>/tmp/report.md</span></p></div></div>"
+  },
+  "- ```\n  /tmp/in.md\n  ```\n/tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><ul>\n<li>/tmp/in.md</li>\n</ul><p>/tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><ul>\n<li>/tmp/in.md</li>\n</ul><p>/tmp/report.md</p></div></div>"
+  },
+  "- ```\n  /tmp/in.md\n  ```\n[/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><ul>\n<li>/tmp/in.md</li>\n</ul><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><ul>\n<li>/tmp/in.md</li>\n</ul><p><span>/tmp/report.md</span></p></div></div>"
+  },
+  "[shot](#rk-file-KEY-0) and [/c/d.md](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">shot</a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">/c/d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>shot</span> and <span>/c/d.md</span></p></div></div>"
+  },
+  "MEDIA:/tmp/plot.png": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Image: plot.png</span></p></div></div>"
+  },
+  "[plot.png](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">plot.png</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>plot.png</span></p></div></div>"
+  },
+  "Here it is.\nMEDIA:~/out/plot.png\nDone.": {
+    "active": "<div data-status=\"complete\"><div><p>Here it is.<br>\n<span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png\" src=\"file://~/out/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span><br>\nDone.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Here it is.<br>\n<span>Image: plot.png</span><br>\nDone.</p></div></div>"
+  },
+  "Here it is.\n[plot.png](#rk-file-KEY-0)\nDone.": {
+    "active": "<div data-status=\"complete\"><div><p>Here it is.<br>\n<a href=\"#rk-file-KEY-0\" target=\"_blank\">plot.png</a><br>\nDone.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Here it is.<br>\n<span>plot.png</span><br>\nDone.</p></div></div>"
+  },
+  "Chart: MEDIA: /tmp/plot.png:12, and the data MEDIA:/tmp/data.csv.": {
+    "active": "<div data-status=\"complete\"><div><p>Chart: <span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span>:12, and the data </p><div><span><svg></svg></span><span title=\"/tmp/data.csv\">data.csv</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div>.<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Chart: <span>Image: plot.png</span>:12, and the data <span>File: data.csv</span>.</p></div></div>"
+  },
+  "[the shot](/a/shot.png) and `/a/shot.png`": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"shot.png\" src=\"file:///a/shot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <code>/a/shot.png</code></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>the shot</span> and <code>/a/shot.png</code></p></div></div>"
+  },
+  "[the shot](#rk-file-KEY-0) and [`/a/shot.png`](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">the shot</a> and <a href=\"#rk-file-KEY-0\" target=\"_blank\"><code>/a/shot.png</code></a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>the shot</span> and <span><code>/a/shot.png</code></span></p></div></div>"
+  },
+  "![](/a/shot.png) then ![ ](file:///a/my%20shot.png)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"\" src=\"file:///a/shot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> then <span>[Image blocked:  ]</span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span></span> then <span>[Image blocked:  ]</span></p></div></div>"
+  },
+  "[shot.png](#rk-file-KEY-0) then [my shot.png](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">shot.png</a> then <a href=\"#rk-file-KEY-1\" target=\"_blank\">my shot.png</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>shot.png</span> then <span>my shot.png</span></p></div></div>"
+  },
+  "![my shot](<~/My Shots/a b.png> \"title\")": {
+    "active": "<div data-status=\"complete\"><div><p><span>[Image blocked: my shot]</span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>[Image blocked: my shot]</span></p></div></div>"
+  },
+  "[my shot](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">my shot</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>my shot</span></p></div></div>"
+  },
+  "![one](/p/1.png)\n![two](/p/2.jpg)\n![three](/p/3.gif)\n![four](/p/4.webp)\n![five](/p/5.png)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"one\" src=\"file:///p/1.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span><br>\n<span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"two\" src=\"file:///p/2.jpg\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span><br>\n<span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"three\" src=\"file:///p/3.gif\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span><br>\n<span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"four\" src=\"file:///p/4.webp\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span><br>\n<span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"five\" src=\"file:///p/5.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>one</span><br>\n<span>two</span><br>\n<span>three</span><br>\n<span>four</span><br>\n<span>five</span></p></div></div>"
+  },
+  "[one](#rk-file-KEY-0)\n[two](#rk-file-KEY-1)\n[three](#rk-file-KEY-2)\n[four](#rk-file-KEY-3)\n[five](#rk-file-KEY-4)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">one</a><br>\n<a href=\"#rk-file-KEY-1\" target=\"_blank\">two</a><br>\n<a href=\"#rk-file-KEY-2\" target=\"_blank\">three</a><br>\n<a href=\"#rk-file-KEY-3\" target=\"_blank\">four</a><br>\n<a href=\"#rk-file-KEY-4\" target=\"_blank\">five</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>one</span><br>\n<span>two</span><br>\n<span>three</span><br>\n<span>four</span><br>\n<span>five</span></p></div></div>"
+  },
+  "![shot](img/shot.png) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span>[Image blocked: shot]</span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>[Image blocked: shot]</span> and /c/d.md</p></div></div>"
+  },
+  "`MEDIA:/tmp/plot.png` and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/plot.png` and /c/d.md\">d.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>File: d.md</span></p></div></div>"
+  },
+  "MEDIA:plot.png and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png\" src=\"plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Image: plot.png</span> and /c/d.md</p></div></div>"
+  },
+  "MEDIA:/tmp/my plot.png and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/my plot.png and /c/d.md\">d.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>File: d.md</span></p></div></div>"
+  },
+  "![](/a/we[i]rd.png) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"\" src=\"file:///a/we%255Bi%255Drd.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span></span> and /c/d.md</p></div></div>"
+  },
+  "Saved the plan.<br>Open /tmp/plan.md<br/>or `/tmp/notes.md`": {
+    "active": "<div data-status=\"complete\"><div><p>Saved the plan.<br>Open /tmp/plan.md<br>or <code>/tmp/notes.md</code></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Saved the plan.<br>Open /tmp/plan.md<br>or <code>/tmp/notes.md</code></p></div></div>"
+  },
+  "Saved the plan.<br>Open [/tmp/plan.md](#rk-file-KEY-0)<br/>or [`/tmp/notes.md`](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p>Saved the plan.<br>Open <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/plan.md</a><br>or <a href=\"#rk-file-KEY-1\" target=\"_blank\"><code>/tmp/notes.md</code></a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Saved the plan.<br>Open <span>/tmp/plan.md</span><br>or <span><code>/tmp/notes.md</code></span></p></div></div>"
+  },
+  "<b>Bold</b> <i>it</i> <em>em</em> <strong>strong</strong> <u>u</u> <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub>2</sub>O x<sup>2</sup> and /tmp/a.md": {
+    "active": "<div data-status=\"complete\"><div><p><b>Bold</b> <i>it</i> <em>em</em> <span data-streamdown=\"strong\">strong</span> u <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub data-streamdown=\"subscript\">2</sub>O x<sup data-streamdown=\"superscript\">2</sup> and /tmp/a.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><b>Bold</b> <i>it</i> <em>em</em> <span data-streamdown=\"strong\">strong</span> u <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub data-streamdown=\"subscript\">2</sub>O x<sup data-streamdown=\"superscript\">2</sup> and /tmp/a.md</p></div></div>"
+  },
+  "<b>Bold</b> <i>it</i> <em>em</em> <strong>strong</strong> <u>u</u> <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub>2</sub>O x<sup>2</sup> and [/tmp/a.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><b>Bold</b> <i>it</i> <em>em</em> <span data-streamdown=\"strong\">strong</span> u <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub data-streamdown=\"subscript\">2</sub>O x<sup data-streamdown=\"superscript\">2</sup> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><b>Bold</b> <i>it</i> <em>em</em> <span data-streamdown=\"strong\">strong</span> u <s>s</s> <code>code</code> <kbd>Ctrl</kbd> H<sub data-streamdown=\"subscript\">2</sub>O x<sup data-streamdown=\"superscript\">2</sup> and <span>/tmp/a.md</span></p></div></div>"
+  },
+  "Above /tmp/a.md\n\n<hr>\n\nBelow [the log](/tmp/run.log)": {
+    "active": "<div data-status=\"complete\"><div><p>Above /tmp/a.md</p><div></div><p>Below </p><div><span><svg></svg></span><span title=\"/tmp/run.log\">run.log</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Above /tmp/a.md</p><div></div><p>Below <span>the log</span></p></div></div>"
+  },
+  "Above [/tmp/a.md](#rk-file-KEY-0)\n\n<hr>\n\nBelow [the log](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p>Above <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a></p><div></div><p>Below <a href=\"#rk-file-KEY-1\" target=\"_blank\">the log</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Above <span>/tmp/a.md</span></p><div></div><p>Below <span>the log</span></p></div></div>"
+  },
+  "<details>\n<summary>Files</summary>\n\nSee /tmp/a.md and [log](/tmp/run.log)\n\n</details>": {
+    "active": "<div data-status=\"complete\"><div><details>\n<summary>Files</summary>\n<p>See /tmp/a.md and </p><div><span><svg></svg></span><span title=\"/tmp/run.log\">run.log</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p>\n</details></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><details>\n<summary>Files</summary>\n<p>See /tmp/a.md and <span>log</span></p>\n</details></div></div>"
+  },
+  "<details>\n<summary>Files</summary>\n\nSee [/tmp/a.md](#rk-file-KEY-0) and [log](#rk-file-KEY-1)\n\n</details>": {
+    "active": "<div data-status=\"complete\"><div><details>\n<summary>Files</summary>\n<p>See <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">log</a></p>\n</details></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><details>\n<summary>Files</summary>\n<p>See <span>/tmp/a.md</span> and <span>log</span></p>\n</details></div></div>"
+  },
+  "| File | Note |\n| --- | --- |\n| /tmp/a.md<br>/tmp/b.md | first<br>second |": {
+    "active": "<div data-status=\"complete\"><div>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>File</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>Note</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td>/tmp/a.md<br>/tmp/b.md</td><td>first<br>second</td></tr></tbody></table></div></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>File</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>Note</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td>/tmp/a.md<br>/tmp/b.md</td><td>first<br>second</td></tr></tbody></table></div></div></div>"
+  },
+  "| File | Note |\n| --- | --- |\n| [/tmp/a.md](#rk-file-KEY-0)<br>[/tmp/b.md](#rk-file-KEY-1) | first<br>second |": {
+    "active": "<div data-status=\"complete\"><div>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>File</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>Note</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a><br><a href=\"#rk-file-KEY-1\" target=\"_blank\">/tmp/b.md</a></td><td>first<br>second</td></tr></tbody></table></div></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>File</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>Note</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td><span>/tmp/a.md</span><br><span>/tmp/b.md</span></td><td>first<br>second</td></tr></tbody></table></div></div></div>"
+  },
+  "<p>See /tmp/a.md</p>\n\nAfter /tmp/c.md": {
+    "active": "<div data-status=\"complete\"><div><p>See /tmp/a.md</p><p>After /tmp/c.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See /tmp/a.md</p><p>After /tmp/c.md</p></div></div>"
+  },
+  "<p>See /tmp/a.md</p>\n\nAfter [/tmp/c.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>See /tmp/a.md</p><p>After <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/c.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See /tmp/a.md</p><p>After <span>/tmp/c.md</span></p></div></div>"
+  },
+  "Intro\n\n<br>\nSee /tmp/a.md\n\nAfter /tmp/c.md": {
+    "active": "<div data-status=\"complete\"><div><p>Intro</p><br>\nSee /tmp/a.md<p>After /tmp/c.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Intro</p><br>\nSee /tmp/a.md<p>After /tmp/c.md</p></div></div>"
+  },
+  "Intro\n\n<br>\nSee /tmp/a.md\n\nAfter [/tmp/c.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>Intro</p><br>\nSee /tmp/a.md<p>After <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/c.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Intro</p><br>\nSee /tmp/a.md<p>After <span>/tmp/c.md</span></p></div></div>"
+  },
+  "Text\n<br>\nmore /tmp/a.md": {
+    "active": "<div data-status=\"complete\"><div><p>Text<br>\n<br><br>\nmore /tmp/a.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Text<br>\n<br><br>\nmore /tmp/a.md</p></div></div>"
+  },
+  "Text\n<br>\nmore [/tmp/a.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>Text<br>\n<br><br>\nmore <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Text<br>\n<br><br>\nmore <span>/tmp/a.md</span></p></div></div>"
+  },
+  "<b>/tmp/a.md</b> and <code>`/tmp/b.md`</code>": {
+    "active": "<div data-status=\"complete\"><div><p><b>/tmp/a.md</b> and <code><code>/tmp/b.md</code></code></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><b>/tmp/a.md</b> and <code><code>/tmp/b.md</code></code></p></div></div>"
+  },
+  "<b>[/tmp/a.md](#rk-file-KEY-0)</b> and <code>[`/tmp/b.md`](#rk-file-KEY-1)</code>": {
+    "active": "<div data-status=\"complete\"><div><p><b><a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/a.md</a></b> and <code><a href=\"#rk-file-KEY-1\" target=\"_blank\"><code>/tmp/b.md</code></a></code></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><b><span>/tmp/a.md</span></b> and <code><span><code>/tmp/b.md</code></span></code></p></div></div>"
+  },
+  "<b class=\"x\">bold</b> and /tmp/a.md": {
+    "active": "<div data-status=\"complete\"><div><p><b>bold</b> and /tmp/a.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><b>bold</b> and /tmp/a.md</p></div></div>"
+  },
+  "<details open>\n<summary>Log</summary>\n\n/tmp/a.md\n\n</details>": {
+    "active": "<div data-status=\"complete\"><div><details>\n<summary>Log</summary>\n<p>/tmp/a.md</p>\n</details></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><details>\n<summary>Log</summary>\n<p>/tmp/a.md</p>\n</details></div></div>"
+  },
+  "<span>x</span> and /tmp/a.md": {
+    "active": "<div data-status=\"complete\"><div><p><span>x</span> and /tmp/a.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>x</span> and /tmp/a.md</p></div></div>"
+  },
+  "![thumb](https://example.com/thumb.png) beside /tmp/report.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"thumb\" src=\"https://example.com/thumb.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> beside /tmp/report.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>thumb</span> beside /tmp/report.md</p></div></div>"
+  },
+  "![thumb](https://example.com/thumb.png) beside [/tmp/report.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"thumb\" src=\"https://example.com/thumb.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> beside <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/report.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>thumb</span> beside <span>/tmp/report.md</span></p></div></div>"
+  },
+  "Done:\n\n- [Report](/tmp/report.md)\n- the chart\n\n| File | Note |\n| --- | --- |\n| /tmp/a.md | first |\n\nMEDIA:/tmp/plot.png": {
+    "active": "<div data-status=\"complete\"><div><p>Done:</p><ul>\n<li><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div></li>\n<li>the chart</li>\n</ul>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>File</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>Note</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td>/tmp/a.md</td><td>first</td></tr></tbody></table></div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Done:</p><ul>\n<li><span>Report</span></li>\n<li>the chart</li>\n</ul>\n\n\n\n\n\n\n\n\n\n\n\n\n<div><table><thead><tr data-streamdown=\"table-row\"><th><span>File</span><span data-md-col-handle=\"true\"><span></span></span></th><th><span>Note</span><span data-md-col-handle=\"true\"><span></span></span></th></tr></thead><tbody data-streamdown=\"table-body\"><tr data-streamdown=\"table-row\"><td>/tmp/a.md</td><td>first</td></tr></tbody></table></div><p><span>Image: plot.png</span></p></div></div>"
+  },
+  "Read [the notes](/tmp/notes.md) first": {
+    "active": "<div data-status=\"complete\"><div><p>Read </p><div><span><svg></svg></span><span title=\"/tmp/notes.md\">notes.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> first<p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Read <span>the notes</span> first</p></div></div>"
+  },
+  "See [the log](/tmp/run.log)": {
+    "active": "<div data-status=\"complete\"><div><p>See </p><div><span><svg></svg></span><span title=\"/tmp/run.log\">run.log</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>the log</span></p></div></div>"
+  },
+  "[Report](/tmp/report.md)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span></p></div></div>"
+  },
+  "Chart: [plot.png](#rk-file-KEY-0):12, and the data [data.csv](#rk-file-KEY-1).": {
+    "active": "<div data-status=\"complete\"><div><p>Chart: <a href=\"#rk-file-KEY-0\" target=\"_blank\">plot.png</a>:12, and the data <a href=\"#rk-file-KEY-1\" target=\"_blank\">data.csv</a>.</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>Chart: <span>plot.png</span>:12, and the data <span>data.csv</span>.</p></div></div>"
+  },
+  "[d.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>d.md</span></p></div></div>"
+  },
+  "MEDIA:/tmp/plot.png (final).png": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png (final).png\" src=\"file:///tmp/plot.png (final).png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Image: plot.png (final).png</span></p></div></div>"
+  },
+  "[plot.png (final).png](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">plot.png (final).png</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>plot.png (final).png</span></p></div></div>"
+  },
+  "MEDIA:~/My Shots/my plot.png": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"my plot.png\" src=\"file://~/My Shots/my plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Image: my plot.png</span></p></div></div>"
+  },
+  "[my plot.png](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">my plot.png</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>my plot.png</span></p></div></div>"
+  },
+  "See MEDIA:/tmp/my plot.png (final).png and more": {
+    "active": "<div data-status=\"complete\"><div><p>See <span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"my plot.png\" src=\"file:///tmp/my plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> (final).png and more</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>Image: my plot.png</span> (final).png and more</p></div></div>"
+  },
+  "See [my plot.png](#rk-file-KEY-0) (final).png and more": {
+    "active": "<div data-status=\"complete\"><div><p>See <a href=\"#rk-file-KEY-0\" target=\"_blank\">my plot.png</a> (final).png and more</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>my plot.png</span> (final).png and more</p></div></div>"
+  },
+  "MEDIA:/tmp/plot.png trailing words": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"plot.png\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> trailing words</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Image: plot.png</span> trailing words</p></div></div>"
+  },
+  "[plot.png](#rk-file-KEY-0) trailing words": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">plot.png</a> trailing words</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>plot.png</span> trailing words</p></div></div>"
+  },
+  "MEDIA:\"/tmp/my plot.png\" and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"my plot.png\" src=\"file:///tmp/my plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Image: my plot.png</span> and /c/d.md</p></div></div>"
+  },
+  "See MEDIA:/tmp/my notes.xyz and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p>See </p><div><span><svg></svg></span><span title=\"/tmp/my notes.xyz and /c/d.md\">d.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>File: d.md</span></p></div></div>"
+  },
+  "See [d.md](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>See <a href=\"#rk-file-KEY-0\" target=\"_blank\">d.md</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>d.md</span></p></div></div>"
+  },
+  "[<b class=\"x\">Report</b>](/tmp/report.md)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span><b>Report</b></span></p></div></div>"
+  },
+  "![<i title=\"t\">Plot</i>](/tmp/plot.png) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"&lt;i title=&quot;t&quot;&gt;Plot&lt;/i&gt;\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>&lt;i title=\"t\"&gt;Plot&lt;/i&gt;</span> and /c/d.md</p></div></div>"
+  },
+  "[<b>Report</b>](/tmp/report.md) and [`<b class>`](/tmp/b.md)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and <div><span><svg></svg></span><span title=\"/tmp/b.md\">b.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span><b>Report</b></span> and <span><code>&lt;b class&gt;</code></span></p></div></div>"
+  },
+  "[<b>Report</b>](#rk-file-KEY-0) and [`<b class>`](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\"><b>Report</b></a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\"><code>&lt;b class&gt;</code></a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span><b>Report</b></span> and <span><code>&lt;b class&gt;</code></span></p></div></div>"
+  },
+  "![<p>Plot</p>](/tmp/plot.png)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"&lt;p&gt;Plot&lt;/p&gt;\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>&lt;p&gt;Plot&lt;/p&gt;</span></p></div></div>"
+  },
+  "[Plot](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Plot</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Plot</span></p></div></div>"
+  },
+  "[<p>Report</p>](/tmp/report.md) and ![a<hr>b](/tmp/plot.png)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p> and <span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"a&lt;hr&gt;b\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span></span></p><p><span>Report</span></p> and <span>a&lt;hr&gt;b</span><p></p></div></div>"
+  },
+  "[Report](#rk-file-KEY-0) and [a b](#rk-file-KEY-1)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Report</a> and <a href=\"#rk-file-KEY-1\" target=\"_blank\">a b</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>Report</span> and <span>a b</span></p></div></div>"
+  },
+  "[`<p>` and <details>more</details>](/tmp/a.md)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/a.md\">a.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p><details><div><span><svg></svg></span><span title=\"/tmp/a.md\">a.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div></details><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span><code>&lt;p&gt;</code> and </span></p><details><span>more</span></details><p></p></div></div>"
+  },
+  "[`<p>` and  more](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\"><code>&lt;p&gt;</code> and  more</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span><code>&lt;p&gt;</code> and  more</span></p></div></div>"
+  },
+  "![<hr>](/tmp/plot.png) and /c/d.md": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"&lt;hr&gt;\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and /c/d.md</p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>&lt;hr&gt;</span> and /c/d.md</p></div></div>"
+  },
+  "![A descriptive plot](/tmp/a.png)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"A descriptive plot\" src=\"file:///tmp/a.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>A descriptive plot</span></p></div></div>"
+  },
+  "[A descriptive plot](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">A descriptive plot</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>A descriptive plot</span></p></div></div>"
+  },
+  "[First](/tmp/report.md) and [Second](/tmp/report.md)": {
+    "active": "<div data-status=\"complete\"><div><p></p><div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div> and <div><span><svg></svg></span><span title=\"/tmp/report.md\">report.md</span><button aria-label=\"Download\" type=\"button\"><svg></svg>Download</button><button type=\"button\">Open preview</button></div><p></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>First</span> and <span>Second</span></p></div></div>"
+  },
+  "[First](#rk-file-KEY-0) and [Second](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">First</a> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">Second</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>First</span> and <span>Second</span></p></div></div>"
+  },
+  "See /tmp/plot.png.\n\n![Paint coverage over time](/tmp/plot.png)": {
+    "active": "<div data-status=\"complete\"><div><p>See /tmp/plot.png.</p><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"Paint coverage over time\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See /tmp/plot.png.</p><p><span>Paint coverage over time</span></p></div></div>"
+  },
+  "See [/tmp/plot.png](#rk-file-KEY-0).\n\n[Paint coverage over time](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p>See <a href=\"#rk-file-KEY-0\" target=\"_blank\">/tmp/plot.png</a>.</p><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">Paint coverage over time</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p>See <span>/tmp/plot.png</span>.</p><p><span>Paint coverage over time</span></p></div></div>"
+  },
+  "![](/tmp/plot.png) and ![Paint coverage over time](/tmp/plot.png)": {
+    "active": "<div data-status=\"complete\"><div><p><span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span> and <span data-slot=\"aui_markdown-image\"><span data-slot=\"aui_zoomable-image\"><button aria-label=\"Open image\" type=\"button\"><img alt=\"Paint coverage over time\" src=\"file:///tmp/plot.png\"></button><button aria-label=\"Download image\" type=\"button\"><svg></svg></button></span></span></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span></span> and <span>Paint coverage over time</span></p></div></div>"
+  },
+  "[plot.png](#rk-file-KEY-0) and [Paint coverage over time](#rk-file-KEY-0)": {
+    "active": "<div data-status=\"complete\"><div><p><a href=\"#rk-file-KEY-0\" target=\"_blank\">plot.png</a> and <a href=\"#rk-file-KEY-0\" target=\"_blank\">Paint coverage over time</a></p></div></div>",
+    "previewOnly": "<div data-status=\"complete\"><div><p><span>plot.png</span> and <span>Paint coverage over time</span></p></div></div>"
+  }
+}

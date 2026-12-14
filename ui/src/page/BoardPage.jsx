@@ -537,7 +537,7 @@ function BoardScreen({ data }) {
                   }}
                 />
               )}
-              <DelegateAction askFirst={askRerunId === openId} card={openCard} delegation={delegation} editor={editor} />
+              <DelegateAction agent={agent} askFirst={askRerunId === openId} card={openCard} delegation={delegation} editor={editor} scope={data.scope} />
               {!recurring.rerunning(openCard?.id) && <DelegateChoice card={openCard} editor={editor} recurring={recurring} />}
               <AgentActions card={openCard} delegation={delegation} editor={editor} />
               <ElsewhereActions card={openCard} delegation={delegation} editor={editor} recurring={recurring} />

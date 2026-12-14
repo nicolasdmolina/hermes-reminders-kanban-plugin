@@ -13,6 +13,7 @@ import { loadPlugin } from './helpers/load-plugin.js'
 const dom = new JSDOM('<body><div id="root"></div></body>')
 globalThis.window = dom.window
 globalThis.document = dom.window.document
+globalThis.MutationObserver = dom.window.MutationObserver
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 globalThis.getComputedStyle = dom.window.getComputedStyle
 globalThis.pickupHost = { navigate: () => {}, state: { profile: { get: () => 'default' } } }
