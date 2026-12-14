@@ -14,7 +14,12 @@ from reminders_kanban.execution import (
     same_run,
 )
 from reminders_kanban.execution.admission import board_status
-from reminders_kanban.execution.recovery import Recovery, result_run, retry_result
+from reminders_kanban.execution.recovery import (
+    Recovery,
+    refused_result,
+    result_run,
+    retry_result,
+)
 from reminders_kanban.execution.stop import AUTOMATIC
 from reminders_kanban.links import page_url
 from reminders_kanban.reminders import helper
@@ -596,6 +601,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
         observed = control.observe(row["task_id"])
         if observed["state"] != "result":
             row.pop("accept_refused", None)  # that result is gone: a new attempt replaced it
+        elif held := refused_result(row, observed):
+            row["accept_refused"] = held  # held for Retry from the start (a steered turn)
         if observed["state"] == "done" and row.get("accept_intent"):
             row["accepted"] = True
         if row["accepted"]:
@@ -622,6 +629,12 @@ self._body_notes(original) + "\nNever complete the source reminder."
             and fresh["calendarId"] in self._selected()
             and (fresh["completed"] or fresh["due"] != row["source"]["due"])
         )
+        # A check-off stands for the board from the tick that reads it, before anything below
+        # returns to wait for the chat, and is taken back once the reminder reads otherwise.
+        if checked_off:
+            control.checked_off(row["task_id"])
+        else:
+            control.unchecked(row["task_id"])
         if checked_off and observed["state"] == "result":
             if self._source_accept(db, row, control):
                 return row
@@ -934,7 +947,10 @@ self._body_notes(original) + "\nNever complete the source reminder."
         hold_id=None,
         decision=None,
         confirmed_cause=None,
+        conversation=None,
     ):
+        if conversation is not None and action != "stop":
+            raise ValueError("invalid_request")
         if action == "tick":
             return self.tick()
         if action == "resolve_series":
@@ -950,7 +966,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 if row is None or not row.get("task_id"):
                     return dict(status="not_found", outcome="not_found")
                 task_id = row["task_id"]
-            return self.stop(task_id)
+            return self.stop(task_id, conversation=conversation)
         with self.store.locked() as db:
             if action in {"ready", "every"}:
                 if not self._active(db):
@@ -1036,7 +1052,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 with self.admission.serialized() as conn:
                     row = self._observe(db, row, conn)
                     refused = row.get("accept_refused") or {}
-                    if run_id is not None and refused.get("run_id") == run_id:
+                    if (run_id is not None and refused.get("run_id") == run_id
+                            and not (row.get("recovery") or {}).get("result_update")):
                         # Accept refused this result for good: the same chat is asked for one
                         # that covers its newest message (recovery.retry_result).
                         if not retry_result(self, db, row, conn, run_id):

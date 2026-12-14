@@ -240,9 +240,13 @@ test('after Stop then Run again, an action reads the current run, not the stoppe
 
 const STALE = 'Hermes answered a newer message after this. Retry to update the result.'
 const REMOVED = 'The Hermes chat for this task was removed, so Hermes cannot show this result is still its answer. Retry to get a new result in a new chat.'
+// execution/__init__.py STEERED_RESULT: the person's own steered message is why.
+const STEERED = 'You steered a message in while Hermes was working, so its result may not cover it. Retry to get one that does.'
+// execution/__init__.py REDIRECTED_RESULT: the person's own Redirect from the box is why.
+const REDIRECTED = 'You redirected Hermes while it was working, so its result may not cover what you sent. Retry to get one that does.'
 
 test('an Accept refused for good shows the backend sentence, not the generic retry line', () => {
-  for (const reason of [STALE, REMOVED]) {
+  for (const reason of [STALE, REMOVED, STEERED, REDIRECTED]) {
     assert.equal(outcomes.acceptRefusal({ status: 'attention', reason }), reason)
     assert.equal(actionOutcome({ status: 'attention', reason }, 'accept', 'a').message, reason)
   }
@@ -255,6 +259,16 @@ test('a stop Hermes is still clearing is not reported as stopped', () => {
   const outcome = outcomes.stopOutcome({ status: 'ok', outcome: 'stopping' })
   assert.equal(outcome.result.status, 'ok')
   assert.doesNotMatch(outcome.message, /Stopped/)
+  assert.equal(outcome.verdict, 'stopping', "the board's word, which the popup's /stop reads")
+})
+
+test("a stop for a chat the task no longer has says so, and is no stop (the popup's /stop)", () => {
+  const outcome = outcomes.stopOutcome({ status: 'refused', reason: 'moved', outcome: 'moved' })
+  assert.equal(outcome.result.status, 'failed')
+  assert.equal(outcome.message, 'This task has a different chat now. Nothing was stopped.')
+  assert.equal(outcome.verdict, 'moved')
+  assert.equal(outcomes.stopOutcome({ status: 'ok', outcome: 'stopped' }).verdict, 'stopped')
+  assert.equal(outcomes.stopOutcome(null, { kind: 'unavailable_host' }).verdict, null)
 })
 
 test('leftQueue: a tick that started or dropped a queued task, and only that', () => {

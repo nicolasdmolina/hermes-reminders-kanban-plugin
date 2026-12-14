@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   acceptRefusedPill,
   currentRecovery,
+  currentRefusal,
   historyFor,
   nextCheckDue,
   recoveryButtons,
@@ -37,6 +38,13 @@ const row = (id, rec, extra = {}) => ({
   guard: { status: 'active' },
   recovery: rec,
   ...extra
+})
+
+test('a result update that lost its message explains how to resend it', () => {
+  const reason = 'Hermes could not recover the last message. Open the original Hermes chat and send it again.'
+  const view = recoveryView(recovery('ordinary', { action: 'reconcile', result_update: { admission_id: 'a' }, reason }))
+  assert.equal(view.line.text, reason)
+  assert.equal(view.control, null)
 })
 
 test('each action offers only its permitted control, occupied or not', () => {
@@ -196,6 +204,22 @@ test('an occurrence Retry reads its own route’s answer', async () => {
   assert.equal(occurrenceRetryOutcome({ status: 'ok', tasks: [] }).kind, 'started')
   assert.equal(occurrenceRetryOutcome({ status: 'attention', reason: 'x' }).kind, 'refused')
   assert.equal(occurrenceRetryOutcome(null).kind, 'problem')
+})
+
+test('the refusal of the result on screen comes from whichever read has it', () => {
+  const old = { run_id: 4, reason: 'old', kind: 'retry' }
+  const now = { run_id: 5, reason: 'now', kind: 'retry' }
+  // The board's row a read behind (no refusal, or the replaced result's): the feed's holds.
+  assert.equal(currentRefusal(5, null, now), now)
+  assert.equal(currentRefusal(5, old, now), now)
+  // The feed a read behind the row: the row's holds, and another run's holds nothing.
+  assert.equal(currentRefusal(5, now, old), now)
+  assert.equal(currentRefusal(5, old, undefined, old), null)
+  // A refusal with no run, or a result with none, counts unless a read names the run on screen.
+  assert.equal(currentRefusal(5, { reason: 'x' }, now), now)
+  assert.deepEqual(currentRefusal(5, { reason: 'x' }), { reason: 'x' })
+  assert.equal(currentRefusal(null, old), old)
+  assert.equal(currentRefusal(5), null)
 })
 
 test("a refused Accept's pill says what the card says, before and after the board rereads", () => {

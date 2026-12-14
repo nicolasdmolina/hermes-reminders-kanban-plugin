@@ -6,6 +6,7 @@
 export const CHAT_DELETED = 'This chat was deleted in Hermes.'
 export const CHAT_UNREACHABLE = "Couldn't open the chat. Hermes isn't answering."
 export const CHAT_NONE = "This task started before tasks had chats, so there's no chat to open."
+export const CHAT_MOVED = 'This task has a different chat now. Nothing opened.'
 
 // Desktop's own error when another open started first: not a failure of this one.
 const SUPERSEDED = /superseded/i
@@ -35,15 +36,32 @@ export function sessionOptions(connection, profile) {
  * page (only on a Desktop without openSession); { kind: 'notice', text } says why not and keeps the
  * popup open (a deleted chat, a task from before chats); null does nothing (a read for another task
  * than the one shown, or nothing to open).
+ * expect: the chat (conversation id) a command was handed off for: one that replaced it under the
+ * task never opens with that command.
  */
-export function openDecision(response, { taskId = null, url = null, shown = null, canOpenSession = true } = {}) {
+export function openDecision(response, { taskId = null, url = null, shown = null, canOpenSession = true, expect = null } = {}) {
   if (response?.status !== 'resolved') return { kind: 'notice', text: CHAT_UNREACHABLE }
   if (taskId != null && response.task_id !== taskId) return null
   const chat = response.chat
   if (!chat && response.missing) return { kind: 'notice', text: CHAT_DELETED }
+  if (expect && chat?.conversation !== expect) return { kind: 'notice', text: CHAT_MOVED }
   if (canOpenSession) return chat?.session ? { kind: 'chat', session: chat.session } : { kind: 'notice', text: CHAT_NONE }
   const page = pageUrl(url, shown)
   return page ? { kind: 'page', url: page } : null
+}
+
+/**
+ * Puts `draft` in the chat's own box in Hermes (host.composer, the SDK's draft surface) when that
+ * box is empty, never over words typed there. True: the box holds it now.
+ */
+export async function carryDraft(composer, session, draft) {
+  try {
+    const there = await composer.getDraft(session)
+    if (there?.trim()) return there.trim() === draft.trim()
+    return (await composer.setDraft(session, draft)) === true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -51,18 +69,21 @@ export function openDecision(response, { taskId = null, url = null, shown = null
  * host.openSession, or null on a Desktop without it. onNavigate(listener): calls listener when the
  * app leaves the board for the chat, returns an unsubscribe. Closes the popup (onClose) once the
  * app navigates or the open lands. Resolves to the notice to show in the popup, or null.
+ * draft: words to leave in the chat's box in Hermes once it opens (a command that runs there),
+ * through composer (host.composer); a box already holding words keeps them. expect: the chat the
+ * draft was typed for (openDecision).
  *
  * A rejection after the app already went to the chat is Desktop's own to show (its Retry screen),
  * so only one before it becomes a notice. A superseded open (another one started) says nothing.
  */
-export async function openTaskChat({ read, openSession, openExternal, onClose, onNavigate, taskId, url, shown, connection, profile, isSuperseded = () => false }) {
+export async function openTaskChat({ read, openSession, openExternal, onClose, onNavigate, taskId, url, shown, connection, profile, isSuperseded = () => false, draft = null, composer = null, expect = null }) {
   let response
   try {
     response = await read()
   } catch (error) {
     return isSuperseded(error) ? null : CHAT_UNREACHABLE
   }
-  const decision = openDecision(response, { taskId, url, shown, canOpenSession: typeof openSession === 'function' })
+  const decision = openDecision(response, { taskId, url, shown, canOpenSession: typeof openSession === 'function', expect })
   if (!decision) return null
   if (decision.kind === 'notice') return decision.text
   if (decision.kind === 'page') {
@@ -77,6 +98,7 @@ export async function openTaskChat({ read, openSession, openExternal, onClose, o
   })
   try {
     await openSession(decision.session, sessionOptions(connection, profile))
+    if (draft && composer) await carryDraft(composer, decision.session, draft)
     if (!navigated) {
       navigated = true
       onClose?.()

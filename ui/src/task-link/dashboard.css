@@ -21,6 +21,10 @@
   --ui-purple: var(--color-primary);
   --ui-stroke-tertiary: var(--color-border);
   --ui-row-hover-background: color-mix(in srgb, var(--midground) 6%, transparent);
+  --ui-bg-tertiary: color-mix(in srgb, var(--midground) 8%, transparent);
+  --ui-warm: var(--color-warning);
+  --ui-control-hover-background: color-mix(in srgb, var(--midground) 10%, transparent);
+  --ui-bg-tertiary: color-mix(in srgb, var(--midground) 8%, transparent);
   --dt-primary: var(--color-primary);
   --dt-destructive: var(--color-destructive);
   --dt-ring: var(--color-ring);
@@ -97,6 +101,13 @@
   padding: 0 0.625rem;
   font-size: 0.75rem;
 }
+/* The edit strip's Cancel and Save, at the size the regular chat draws them. */
+.rk-dash .rk-edit-banner .rk-edit-btn {
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 500;
+}
 .rk-dash .rk-btn:disabled {
   cursor: default;
   opacity: 0.5;
@@ -121,6 +132,31 @@
 /* 16px keeps iOS Safari from zooming into the reply field. */
 .rk-dash .rk-composer {
   --rk-field-font: 1rem;
+}
+/* The host's composer classes do not exist on this page: its backing layer and its round primary
+   button (PRIMARY_ICON_BTN), drawn from the same tokens. */
+.rk-dash .rk-composer-backing {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--composer-fill);
+  pointer-events: none;
+}
+.rk-dash .rk-send {
+  width: var(--rk-control);
+  height: var(--rk-control);
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 0;
+  background: var(--foreground);
+  color: var(--dt-background);
+}
+.rk-dash .rk-send:hover:not(:disabled) {
+  background: var(--rk-send-hover);
+}
+.rk-dash .rk-send:disabled {
+  background: var(--rk-send-disabled);
 }
 
 .rk-dash .rk-dash-dot {
@@ -167,6 +203,12 @@
 .rk-dash .rk-dash-icon {
   flex-shrink: 0;
 }
+.rk-dash .rk-dash-caret {
+  transition: transform 150ms;
+}
+.rk-dash .rk-dash-caret-open {
+  transform: rotate(90deg);
+}
 .rk-dash .rk-dash-icon[data-spinning='true'] {
   animation: rk-dash-spin 0.8s linear infinite;
 }
@@ -188,8 +230,13 @@
 .rk-dash .rk-dash-md ol {
   list-style: decimal;
 }
-.rk-dash .rk-dash-md li + li {
+.rk-dash .rk-dash-md li + li,
+.rk-dash .rk-dash-md li :where(ul, ol, p) {
   margin-top: 0.2rem;
+}
+/* A list under a list item: a hollow bullet tells its depth apart. */
+.rk-dash .rk-dash-md li ul {
+  list-style: circle;
 }
 .rk-dash .rk-dash-md :where(code, pre) {
   border-radius: 0.25rem;
@@ -206,6 +253,37 @@
   overflow-x: auto;
   padding: 0.5rem 0.625rem;
 }
+/* A table keeps its columns, framed the way Hermes chat frames one. Its cells break between words
+   only (task-link.css), so one wider than the page scrolls sideways in its own box and the page
+   stays put. */
+.rk-dash .rk-dash-md .rk-dash-table {
+  margin: 0.7rem 0 0;
+  overflow-x: auto;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 0.375rem;
+}
+/* The box draws the frame; the table draws only the lines between its cells. */
+.rk-dash .rk-dash-md table {
+  min-width: 100%;
+  border-collapse: collapse;
+  border-style: hidden;
+}
+.rk-dash .rk-dash-md :where(th, td) {
+  border: 1px solid var(--ui-stroke-tertiary);
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+  vertical-align: top;
+}
+.rk-dash .rk-dash-md th {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-weight: 600;
+}
+.rk-dash .rk-dash-md :where(th, td)[data-align='right'] {
+  text-align: right;
+}
+.rk-dash .rk-dash-md :where(th, td)[data-align='center'] {
+  text-align: center;
+}
 /* No hover on a phone: the time a line happened is always there. */
 .rk-dash .rk-activity-time {
   opacity: 1;
@@ -218,17 +296,50 @@
     padding: 0 1rem;
     font-size: 0.875rem;
   }
-  .rk-dash .rk-send {
-    width: 2.75rem;
-    height: 2.75rem;
-    margin-bottom: 0;
-  }
   /* The bar grows with its button, and the text sits on the button's centre line. */
   .rk-dash .rk-composer {
-    align-items: center;
+    --rk-control: 2.75rem;
+    --rk-send-inset: 0px;
     padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+  }
+  .rk-dash .rk-composer-row {
+    align-items: center;
   }
   .rk-dash .rk-tl-occurrence select {
     min-height: 2.75rem;
   }
+}
+
+/* The "+" menu (ticket 07): the dashboard has no host menu, so the stand-in (dashboard/sdk.js)
+   opens a plain card above its button. */
+.rk-dash .rk-dash-menu {
+  position: relative;
+  display: inline-flex;
+}
+.rk-dash .rk-dash-menu-content {
+  position: absolute;
+  bottom: calc(100% + 0.375rem);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.5rem;
+  background: var(--dt-card);
+  padding: 0.25rem;
+}
+.rk-dash .rk-dash-menu-item {
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  padding: 0.375rem 0.5rem;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rk-dash .rk-dash-menu-item:hover,
+.rk-dash .rk-dash-menu-item:focus-visible {
+  background: var(--ui-row-hover-background);
+  outline: none;
 }

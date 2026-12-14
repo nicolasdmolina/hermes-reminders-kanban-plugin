@@ -64,14 +64,23 @@ class Owner:
         self.accepts = 0
         self.typed = set()  # tasks whose running attempt follows a turn the person typed
         self.results = {}  # task -> the id of the run whose result is on the card
+        self.marks = []  # what each tick told the board of the reminder's check-off, in turn
 
     def following(self, task):
         return self.tasks[task] == "active" and task in self.typed
+
+    def checked_off(self, task):
+        self.marks.append(self.tasks[task] == "result" or self.following(task))
+        return self.marks[-1]
+
+    def unchecked(self, task):
+        self.marks.append(False)
 
     def create(self, key, title, body, **kwargs):
         if key not in self.keys:
             self.keys[key] = str(len(self.tasks))
             self.tasks[self.keys[key]] = "ready"
+        self.created = kwargs
         return self.keys[key]
 
     def observe(self, task):
@@ -209,6 +218,36 @@ def test_import_activation_ready_restart_and_accept(setup):
     assert restarted.preview()["tasks"][0]["status"] == "done"
 
 
+def test_the_board_never_finishes_an_accepted_result_whose_check_off_did_not_save(setup):
+    """Sol round 4 (T9, T16, T17). Hermes accepted the result, then the write that checks the
+    reminder off failed before it saved. The board's own complete still answers that Hermes has
+    it and writes nothing: a second write from here could land beside a first one still under
+    way, or on the wrong date of a repeating reminder. The card stays "Check what happened"
+    (its text says to check the reminder off in Reminders, ui/test/unsaved-check-off.test.js),
+    and that check-off is what finishes it."""
+    from uuid import uuid4
+
+    from reminders_kanban.api.human import Action, Human
+
+    service, source, owner, admission = setup
+    expected = ready(setup)
+    owner.tasks["0"] = "result"
+    service.apply("tick")
+    source.uncertain = True  # the native write fails before it saves
+    service.apply("accept", expected=expected)
+    source.uncertain = False
+    row = service.preview()["tasks"][0]
+    assert row["accepted"] and row["status"] == "needs_reconciliation"
+    assert source.writes == 1 and not source.rows[0]["completed"]
+    result = Human(service.home, call=source).apply(Action(
+        operation_id=str(uuid4()), action="complete", expected=copy.deepcopy(source.rows[0])))
+    assert (result["status"], result["reason"]) == ("conflict", "agent_owned")
+    assert source.writes == 1 and not source.rows[0]["completed"]
+    source.rows[0]["completed"] = True  # the person checks it off in Reminders
+    row = service.apply("tick")["tasks"][0]
+    assert row["status"] == "done" and source.writes == 1
+
+
 def test_failed_activation_does_not_enable(setup):
     service, source, owner, admission = setup
     source.denied = True
@@ -298,11 +337,34 @@ def test_a_check_off_while_a_typed_follow_up_runs_waits_then_accepts(setup, orde
     for _ in range(2):
         row = service.apply("tick")["tasks"][0]
         assert row["status"] == "active" and not row["accepted"], row
+        # C27: the board is told on the tick that reads it, before the tick returns to wait.
+        assert owner.marks[-1] is True
     assert sent == [] and owner.accepts == 0
     owner.tasks["0"], owner.busy = "result", False  # the follow-up's result landed
     row = service.apply("tick")["tasks"][0]
     assert row["status"] == "done" and row["accepted"]
     assert sent == [] and owner.accepts == 1 and source.writes == 0
+
+
+def test_a_check_off_is_told_to_the_board_before_the_accept_and_taken_back_when_unchecked(
+        setup):
+    """C27: the check-off stands from the tick that reads it, whatever the accept then does,
+    and a reminder read unchecked again takes it back."""
+    service, source, owner, admission = setup
+    ready(setup)
+    owner.tasks["0"] = "result"
+    service.apply("tick")
+    assert owner.marks and not any(owner.marks)  # not checked off: nothing stands
+    sent = chat_busy_until_told(owner)
+    owner.busy, seen = True, []
+    accept = owner.accept
+    owner.accept = lambda task, **how: (seen.append(list(owner.marks)), accept(task, **how))[1]
+    source.rows[0]["completed"] = True  # Nicky, in Reminders
+    assert service.apply("tick")["tasks"][0]["status"] == "result"  # the accept waits
+    assert seen and seen[-1][-1] is True and sent == []
+    source.rows[0]["completed"] = False  # unchecked again
+    service.apply("tick")
+    assert owner.marks[-1] is False
 
 
 def test_accept_refuses_a_result_newer_than_the_one_on_screen(setup):
@@ -526,6 +588,75 @@ def test_stop_route_scopes_id_and_disables_cache(setup):
     response = client.post("/delegation/0/stop")
     assert response.headers["cache-control"] == "no-store"
     assert response.json()["outcome"] == "stopped"
+
+
+def chat_of(admission, task_chat):
+    """The board's task with a chat (``task_chat``: task id to conversation id)."""
+    admission.kb = SimpleNamespace(get_task=lambda _, task: SimpleNamespace(
+        id=task, session_id=f"s-{task_chat[task]}", conversation_id=task_chat[task]))
+
+
+def test_a_stop_for_the_chat_a_popup_showed_does_nothing_once_the_task_has_another(setup):
+    """The popup's /stop names the chat it showed. Under the lock that records the stop, a task
+    bound to another chat since refuses ``moved``: nothing pressed, nothing recorded, also for a
+    stop asked again after a lost answer. Stop without a chat (the board's own) is unchanged."""
+    service, source, owner, admission = setup
+    ready(setup)
+    chats = {"0": "c-new"}
+    chat_of(admission, chats)
+    owner.stop = lambda *_, **__: pytest.fail("nothing is stopped for another chat")
+    assert service.stop("0", conversation="c-old") == dict(
+        status="refused", reason="moved", outcome="moved")
+    [row] = service.preview()["tasks"]
+    assert not row.get("stop_intent") and row["status"] != "stopped"
+
+    original = Owner.stop.__get__(owner)
+
+    def lost(task, **_):
+        original(task)
+        raise TimeoutError("lost receipt")
+
+    owner.stop = lost
+    assert service.stop("0", conversation="c-new")["outcome"] == "needs_reconciliation"
+    press = service.preview()["tasks"][0]["stop_press"]
+    chats["0"] = "c-newer"  # replaced between the lost answer and the retry
+    owner.stop = lambda *_, **__: pytest.fail("a retry for another chat presses nothing")
+    assert service.stop("0", conversation="c-new")["outcome"] == "moved"
+    assert service.preview()["tasks"][0]["stop_press"] == press
+    owner.stop = original
+    assert service.stop("0")["outcome"] == "stopped"  # the board's own Stop names no chat
+
+
+def test_a_stop_for_the_chat_on_screen_stops_as_the_board_does(setup):
+    service, source, owner, admission = setup
+    ready(setup)
+    chat_of(admission, {"0": "c1"})
+    assert service.stop("0", conversation="c1")["outcome"] == "stopped"
+    assert service.stop("0", conversation="c1")["outcome"] == "already_stopped"
+    assert admission.starts == 1 and source.writes == 0
+
+
+def test_the_stop_route_takes_the_chat_a_popup_showed(setup):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from reminders_kanban.api.delegation import router
+    from reminders_kanban.api.delegation import service as dependency
+
+    service, source, owner, admission = setup
+    ready(setup)
+    chat_of(admission, {"0": "c-new"})
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[dependency] = lambda: service
+    client = TestClient(app)
+    assert client.post("/delegation/0/stop", json={"conversation": "c-old"}).json()[
+        "outcome"] == "moved"
+    for body in ({"conversation": 3}, {"conversation": "c-new", "session_id": "s"}):
+        assert client.post("/delegation/0/stop", json=body).status_code == 422
+    assert not service.preview()["tasks"][0].get("stop_intent")
+    assert client.post("/delegation/0/stop", json={"conversation": "c-new"}).json()[
+        "outcome"] == "stopped"
 
 
 def test_terminal_stop_does_not_reread_source(setup):
@@ -932,6 +1063,35 @@ def test_a_pause_shows_working_until_verified(setup, monkeypatch):
     view = service.preview()["tasks"][0]
     assert view["state"] == "paused" and view["stop_progress"] is None
     assert expected["id"] == "a"
+
+
+def test_a_result_held_after_a_steer_offers_retry_before_accept_is_pressed(setup):
+    """Decided 2026-12-08 with ticket 02: the result's run carries the steer, so the row reads
+    with Retry in Accept's place from the first read, and the recovery route's Retry asks the
+    chat again. Nobody pressed Accept. An unmarked result still offers Accept."""
+    from reminders_kanban.api.recovery import retry
+    from reminders_kanban.execution import STEERED_RESULT
+
+    service, source, owner, admission = setup
+    ready(setup)
+    owner.tasks["0"] = "result"
+    runs = [dict(id=4, outcome="review_requested", ended_at=1, metadata={"steered": True})]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs)
+    held = dict(run_id=4, reason=STEERED_RESULT, kind="retry")
+    row = service.preview()["tasks"][0]
+    assert row["state"] == "result" and row["required_action"] == "retry"
+    assert row["accept_refused"] == held
+    assert service.apply("tick")["tasks"][0]["accept_refused"] == held
+    assert owner.accepts == source.writes == 0
+    reopened = []
+    owner.retry_result = lambda task: reopened.append(task) or True
+    assert retry(service, "a", 3)["status"] == "attention"  # another run: not this result's
+    assert retry(service, "a", 4)["status"] == "ok"
+    assert reopened == ["0"] and admission.starts == 2
+    runs.append(dict(id=5, outcome="review_requested", ended_at=2, metadata={}))
+    owner.tasks["0"] = "result"
+    row = service.preview()["tasks"][0]
+    assert row["accept_refused"] is None and row["required_action"] == "review"
 
 
 @pytest.mark.parametrize("why", ["stale", "removed"])

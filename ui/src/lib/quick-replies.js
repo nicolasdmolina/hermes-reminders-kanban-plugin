@@ -18,6 +18,7 @@ export function offeredChoices(entry) {
 /**
  * The picker on screen.
  * choices: offeredChoices(). typing: "Type your own" was chosen. draft: the reply box's saved text.
+ * attached: the reply box holds files, so it stays open with them.
  * replay: the text of a submission for this question whose answer never arrived (it can only be
  * sent again exactly, under the same key). picked: the choice last picked for this question.
  * sending: a send is in flight. sent: the pick went through. failed: the last send failed.
@@ -25,7 +26,7 @@ export function offeredChoices(entry) {
  * Returns null for a question without choices; otherwise each row (number, text, picked, enabled,
  * retry) and the "Type your own" row (number, open: the reply box shows in its place, enabled).
  */
-export function quickPicker({ choices, typing = false, draft = '', replay = null, picked = null, sending = false, sent = false, failed = false, ready = true }) {
+export function quickPicker({ choices, typing = false, draft = '', attached = false, replay = null, picked = null, sending = false, sent = false, failed = false, ready = true }) {
   if (!choices) return null
   const chosen = replay ?? picked
   const typedReplay = replay != null && !choices.includes(replay)
@@ -41,7 +42,7 @@ export function quickPicker({ choices, typing = false, draft = '', replay = null
       retry: mine && still && (replay != null || failed)
     }
   })
-  const open = typing || Boolean(String(draft ?? '').trim()) || typedReplay
+  const open = typing || Boolean(String(draft ?? '').trim()) || attached || typedReplay
   return { rows, own: { number: choices.length + 1, open, enabled: still && (replay == null || typedReplay) } }
 }
 

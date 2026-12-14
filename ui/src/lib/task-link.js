@@ -1,3 +1,4 @@
+import { classifyError } from './state.js'
 import { ACCESS } from './access.js'
 import { acceptRefusal } from './delegation-outcomes.js'
 // The stable task link and its resolver response, as data the task view renders.
@@ -213,18 +214,30 @@ export function onlyClaimChanged(before, after) {
   return before.notes !== after.notes && plain(before) === plain(after)
 }
 
-/** Backend path of the resolver for this destination (relative to the plugin API root). */
-export function resolverPath(dest, occurrence = dest.occurrence) {
+// Every chat action targets the same task and repeat. Encode each path segment once,
+// before adding the query. Explicit null clears the repeat stored in the link.
+function taskPath(dest, occurrence = dest.occurrence, ...parts) {
   const query = new URLSearchParams({ profile: dest.profile })
   if (occurrence) query.set('occurrence', occurrence)
-  return `/task-links/${encodeURIComponent(dest.owner)}/${encodeURIComponent(dest.link)}?${query}`
+  const path = [dest.owner, dest.link, ...parts].map(encodeURIComponent).join('/')
+  return `/task-links/${path}?${query}`
 }
 
-/** Backend path of the task's chat preview (reminders_kanban/api/task-chat-contract.md). */
-export function chatPath(dest, occurrence = dest.occurrence) {
-  const [path, query] = resolverPath(dest, occurrence).split('?')
-  return `${path}/chat?${query}`
-}
+export const resolverPath = (dest, occurrence) => taskPath(dest, occurrence)
+export const chatPath = (dest, occurrence, ...parts) => taskPath(dest, occurrence, 'chat', ...parts)
+export const messagesPath = (dest, occurrence) => chatPath(dest, occurrence, 'messages')
+export const messagePath = (dest, occurrence, id) => chatPath(dest, occurrence, 'messages', id)
+export const chatModelPath = (dest, occurrence) => chatPath(dest, occurrence, 'model')
+export const blockedPath = (dest, occurrence) => chatPath(dest, occurrence, 'blocked')
+export const mentionsPath = (dest, occurrence, word) => `${chatPath(dest, occurrence, 'mentions')}&${new URLSearchParams({ word })}`
+export const chatCommandsPath = (dest, occurrence, chat) =>
+  chatPath(dest, occurrence, 'commands') + (chat ? `&chat=${encodeURIComponent(chat)}` : '')
+
+/** Backend path of Hermes' transcription of a dictated recording, in the task's profile (chat-voice-contract.md). */
+export const transcribePath = dest => `/chat/transcribe?${new URLSearchParams({ profile: dest.profile })}`
+
+/** Backend path of whether Hermes can transcribe in the task's profile, so the mic shows (chat-voice-contract.md). */
+export const voicePath = dest => `/chat/voice?${new URLSearchParams({ profile: dest.profile })}`
 
 /** Page URL (path + query) for the same destination, e.g. after choosing an occurrence. */
 export function pagePath(dest, occurrence = dest.occurrence) {
@@ -282,15 +295,14 @@ export const LINK_PROBLEMS = {
   }
 }
 
-/** Maps a failed request (host "<status>: <body>" error or a fetch failure) to a problem kind. */
-export function classifyLinkError(error) {
-  if (error?.name === 'SupersededError') return 'superseded'
-  const message = String(error?.message ?? error ?? '')
-  const status = Number(error?.statusCode) || Number(/^(\d{3}):/.exec(message)?.[1]) || null
-  if (status === 401 || status === 403) return 'sign_in'
-  if (status === 404 || /got HTML|endpoint is likely missing/i.test(message)) return 'backend_missing'
-  return 'unavailable'
+// A 4xx rejects the request. A dropped connection or 5xx can hide a successful write.
+export function linkFailure(error) {
+  const { kind, status } = classifyError(error)
+  const reason = { auth: 'sign_in', backend_missing: 'backend_missing', superseded: 'superseded' }[kind] ?? 'unavailable'
+  return { reason, rejected: status >= 400 && status < 500 }
 }
+
+export const classifyLinkError = error => linkFailure(error).reason
 
 const newestFirst = (a, b) => (b.started_at ?? b.created_at ?? 0) - (a.started_at ?? a.created_at ?? 0) || (b.id ?? 0) - (a.id ?? 0)
 const OWN_AUTHOR = 'reminders-kanban:'
@@ -325,6 +337,10 @@ export function taskView(response) {
     typed: run.metadata?.typed?.text ?? null,
     // Messages you had typed into the chat, still waiting, that this run's stop cancelled.
     cancelled: run.metadata?.stop_cancelled ?? 0,
+    // Waiting messages Hermes started before this run's stop could take them back (it ended them).
+    started: run.metadata?.stop_started ?? 0,
+    // Which ones, with the person's words ({ admission, text }).
+    startedSaid: run.metadata?.stop_started_said ?? [],
     // Where this attempt's stop is (task-links-contract.md): null, stopping, verified or unverified.
     stopProgress: run.stop_progress ?? null,
     // The board prompt this attempt sent, so its chat turn finds it (turn-fold.js stops).
@@ -337,7 +353,9 @@ export function taskView(response) {
     recovery: String(comment.author ?? '').startsWith(RECOVERY_AUTHOR),
     fromYou: (String(comment.author ?? '').startsWith(OWN_AUTHOR) && !String(comment.author ?? '').startsWith(RECOVERY_AUTHOR)) || comment.author === 'user',
     // A worker's own notes (kanban_comment) carry its profile as author: they are Hermes speaking.
-    fromHermes: Boolean(response.binding?.profile) && comment.author === response.binding.profile
+    fromHermes: Boolean(response.binding?.profile) && comment.author === response.binding.profile,
+    // The files and pictures a reply went with ({ kind, name }), by name only: never their bytes.
+    ...(comment.attachments?.length ? { attachments: comment.attachments } : {})
   }))
   const current =
     state === 'question' && response.question
@@ -389,6 +407,22 @@ export const resultTexts = view => (view?.kind === 'resolved' ? [...view.attempt
 /** What a stop says about messages you had typed in the chat that were still waiting. */
 export const cancelledLabel = count => (count === 1 ? 'Your queued message was cancelled too' : `Your ${count} queued messages were cancelled too`)
 
+/** A message's words on one line: its first line, cut with "…" past `max` characters. */
+export function oneLine(text, max = 60) {
+  const first = String(text ?? '').split('\n').map(line => line.replace(/\s+/g, ' ').trim()).find(Boolean) ?? ''
+  return first.length <= max ? first : `${first.slice(0, max - 1).trimEnd()}…`
+}
+
+/**
+ * What a stop says about a waiting message Hermes started before the stop could take it back.
+ * `said` (the verdict's `stop_started_said`) names each one in the person's own words.
+ */
+export function startedLabel(count, said = []) {
+  const names = said.map(message => oneLine(message?.text)).filter(Boolean).map(words => `“${words}”`)
+  if (count === 1) return `Your queued message ${names.length === 1 ? `${names[0]} ` : ''}started before the stop reached it`
+  return `Your ${count} queued messages started before the stop reached them${names.length ? `: ${names.join(', ')}` : ''}`
+}
+
 /** Core chat's elapsed format (components/chat/activity-timer.ts formatElapsed): "12s", "2:10". */
 export function formatElapsed(seconds) {
   const whole = Math.max(0, Math.floor(seconds))
@@ -430,7 +464,8 @@ export function threadOf(view) {
     const seconds = duration(attempt)
     if (SPOKEN[attempt.outcome] && attempt.summary) {
       items.push({ type: 'activity', label: workedLabel(seconds), glyph: null, meta: null, at: attempt.startedAt ?? end })
-      items.push({ type: 'hermes', kind: SPOKEN[attempt.outcome], text: attempt.summary, at: end })
+      // `request` names the board prompt this run sent: its chat turn (lib/chat-files.js recordFiles).
+      items.push({ type: 'hermes', kind: SPOKEN[attempt.outcome], text: attempt.summary, at: end, ...(attempt.request ? { request: attempt.request } : {}) })
     } else if (SPOKEN[attempt.outcome]) {
       items.push({ type: 'activity', label: workedLabel(seconds), glyph: null, meta: null, at: attempt.startedAt ?? end })
     } else if (ENDED[attempt.outcome]) {
@@ -446,13 +481,15 @@ export function threadOf(view) {
     }
     // Hermes acknowledged withdrawing these, even when it gave up on the rest of the stop.
     if (attempt.cancelled > 0) items.push({ type: 'activity', label: cancelledLabel(attempt.cancelled), glyph: null, meta: null, at: end, board: 'cancelled' })
+    // Never called cancelled: Hermes ran it, and the stop ended its turn.
+    if (attempt.started > 0) items.push({ type: 'activity', label: startedLabel(attempt.started, attempt.startedSaid), glyph: null, meta: null, at: end, board: 'started' })
   }
   // view.comments is newest first; a thread reads oldest first, and ids break same-second ties.
   const comments = [...view.comments].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.id ?? 0) - (b.id ?? 0))
   for (const comment of comments) {
     if (comment.recovery) items.push({ type: 'activity', label: 'Checked what the last attempt did', glyph: 'search', meta: null, at: comment.at })
     else if (comment.fromHermes) items.push({ type: 'hermes', kind: 'note', text: comment.body, at: comment.at })
-    else items.push({ type: comment.fromYou ? 'you' : 'comment', text: comment.body, at: comment.at })
+    else items.push({ type: comment.fromYou ? 'you' : 'comment', text: comment.body, at: comment.at, ...(comment.attachments ? { attachments: comment.attachments } : {}) })
   }
   // Stable by time: a run's activity line stays before its message when they share a second.
   const ordered = items.map((item, index) => ({ item, index })).sort((a, b) => (a.item.at ?? 0) - (b.item.at ?? 0) || a.index - b.index).map(entry => entry.item)
@@ -522,33 +559,43 @@ export function hostBehind(view, hostState) {
   return BEFORE_FAILURE.has(hostState) ? hostState : null
 }
 
-const copiesOf = (thread, text) => thread.filter(item => item.type === 'you' && item.text.trim() === text).length
+// A reply is the same one when its words and the names of what went with it, in order, match.
+const namesOf = files => (files ?? []).map(item => item.name).join('\n')
+const copiesOf = (thread, text, files = []) => thread.filter(item => item.type === 'you' && String(item.text ?? '').trim() === text && namesOf(item.attachments) === namesOf(files)).length
+const descriptors = files => (files ?? []).map(({ kind, name }) => ({ kind, name }))
 
-/** What you send, plus how many of your messages already said the same thing (for pendingReply). */
-export function sentReply(text, thread) {
+/**
+ * What you send, plus how many of your messages already said the same thing (for pendingReply).
+ * files: what went with it ({ kind, name }), so a reply of files alone is still something sent.
+ */
+export function sentReply(text, thread, files = []) {
   const trimmed = text.trim()
-  return { text: trimmed, seen: copiesOf(thread, trimmed) }
+  const going = descriptors(files)
+  return { text: trimmed, ...(going.length ? { files: going } : {}), seen: copiesOf(thread, trimmed, going) }
 }
 
 /**
- * What you just sent (from sentReply), still waiting to appear in the task: the text to show as a
- * pending message, or null once the thread holds a new copy of it (or nothing was sent). Counting
- * copies keeps a repeated answer ("Yes" twice) pending until its own comment arrives.
+ * What you just sent (from sentReply), still waiting to appear in the task: { text, attachments }
+ * to show as a pending message, or null once the thread holds a new copy of it (or nothing was
+ * sent). Counting copies keeps a repeated answer ("Yes" twice) pending until its own comment arrives.
  */
 export function pendingReply(sent, thread) {
-  if (!sent?.text) return null
-  return copiesOf(thread, sent.text) > (sent.seen ?? 0) ? null : sent.text
+  if (!sent?.text && !sent?.files?.length) return null
+  return copiesOf(thread, sent.text, sent.files) > (sent.seen ?? 0) ? null : { text: sent.text, attachments: sent.files ?? [] }
 }
 
 /**
  * A submission kept for retry (its answer never arrived) once the task has moved on to another
  * question: its key can't be replayed, so it is dropped. `clear`: the thread already holds that
  * reply (Hermes settled it), so the box doesn't offer it again as a draft for the new question.
- * `submission.seen`: how many of your messages already said the same when it was sent.
+ * `submission.seen`: how many of your messages already said the same when it was sent. files: what
+ * the box holds besides its text. Only words can be matched in the thread: a file's name says
+ * nothing of its bytes, so a reply with files (or a draft that has them) is never cleared this way.
  */
-export function settledSubmission(submission, token, text, thread) {
+export function settledSubmission(submission, token, text, thread, files = []) {
   if (!submission?.key || !token || submission.token === token) return null
-  return { clear: String(text ?? '').trim() === submission.text && copiesOf(thread, submission.text) > (submission.seen ?? 0) }
+  const words = !submission.files?.length && !files?.length && String(text ?? '').trim() === submission.text
+  return { clear: words && copiesOf(thread, submission.text) > (submission.seen ?? 0) }
 }
 
 // Links in plain message text, for the browser page (it has no markdown renderer): Markdown
@@ -636,27 +683,54 @@ export const FOLLOW_PX = 80
  *   bottom (a thread that fits just shows from the top); a finished task (nothing waiting on you)
  *   opens at the top instead;
  * - after you send: always the bottom;
- * - a new message: follow it only while you're within FOLLOW_PX of the bottom, else keep your
- *   place and offer "Jump to latest" ('behind');
+ * - a newer message (threadLatest): follow it while you follow the thread (followPlan), else keep
+ *   your place and offer "Jump to latest" ('behind');
  * - anything else: keep.
  */
-export function scrollPlan({ opened, saved, sent, grew, atBottom, finished }) {
+export function scrollPlan({ opened, saved, sent, newer, following, finished }) {
   if (!opened) return saved != null ? 'restore' : finished ? 'top' : 'bottom'
   if (sent) return 'bottom'
-  if (grew) return atBottom ? 'bottom' : 'behind'
+  if (newer) return following ? 'bottom' : 'behind'
   return 'keep'
 }
 
+/**
+ * The thread's newest message as a string to compare: its row count (with `extra` lines under it,
+ * a reply waiting to show or Accept's line) and its last row. A run that settles swaps Working for
+ * its answer at the same count, so the count alone misses it; the live line moving to its next step
+ * is not a new message. Rows without ids (the task's own record) go by type, kind and time.
+ */
+export function threadLatest(rows, extra = 0) {
+  const last = rows.findLast(row => row.kind !== 'live')
+  return `${rows.length + extra}:${last ? (last.id ?? `${last.type}:${last.kind}:${last.at}`) : ''}`
+}
+
+/**
+ * Following the thread, like the regular Hermes chat: after your own scroll (the scroll range
+ * unchanged since the last look), you follow within FOLLOW_PX of the bottom and not further up.
+ * When the range changed (an answer grew or settled, a picture loaded, the box or footer grew,
+ * the window resized), a follower stays pinned to the bottom and a reader stays where they are,
+ * until the bottom comes to them. range: scrollHeight - clientHeight now; last: at the last look;
+ * gap: how far below the view the bottom is.
+ */
+export function followPlan({ following, range, last, gap, scrolled }) {
+  const near = gap <= FOLLOW_PX
+  if (range === last) return { following: scrolled ? near : following, pin: false }
+  return { following: following || near, pin: following }
+}
+
 /** What Send submits: an unanswered submission for this same attention token is replayed exactly
- *  (key and text), whatever the box now holds; otherwise a fresh key with the current text. */
-export function nextSubmission(pending, token, text, mint) {
+ *  (key, text and files), whatever the box now holds; otherwise a fresh key with the current text
+ *  and the box's files ({ id, kind, name, size, type }: their bytes stay in lib/attachment-bytes.js). */
+export function nextSubmission(pending, token, text, mint, files = []) {
   if (pending?.key && pending.token === token) return pending
-  return { key: mint(), token, text: text.trim() }
+  const going = (files ?? []).map(({ id, kind, name, size, type }) => ({ id, kind, name, size, type }))
+  return { key: mint(), token, text: text.trim(), ...(going.length ? { files: going } : {}) }
 }
 
 /**
  * Outcome of POST /attention/submissions or /delegation/actions accept.
- * keepDraft: the text stays for another try. reread: fetch the task again.
+ * keepDraft: the box's words and files stay, since they did not go. reread: fetch the task again.
  * sameKey: a retry must reuse the submission key (never mint a new one).
  */
 export function submissionOutcome(response, action, taskId) {
@@ -678,7 +752,8 @@ export function submissionOutcome(response, action, taskId) {
     return { kind: 'pending', keepDraft: true, reread: true, sameKey: true, message: 'Sent. Hermes is checking it before the task continues.' }
   }
   if (status === 'conflict' && reason === 'attention_already_submitted') {
-    return { kind: 'already', keepDraft: false, reread: true, message: 'This was already answered.' }
+    // Another send answered it first: this one never went, so its words wait for the person.
+    return { kind: 'already', keepDraft: true, reread: true, message: 'This was already answered.' }
   }
   if (status === 'conflict') {
     return { kind: 'changed', keepDraft: true, reread: true, message: action === 'accept' ? 'The task changed. Check it, then accept again.' : 'The task changed. Your draft is kept.' }
@@ -731,14 +806,19 @@ export function threadArrival(before, items) {
 /**
  * The screen-reader line for an open thread, from its last look `was` to `now`, each
  * { scope, count, items, ready }: ready is the board's own result being up for review (Accept
- * offered). Returns the line, '' to clear it (another task or occurrence), or null to keep it.
+ * offered), or null while that is unknown (the feed hasn't answered for the result on screen).
+ * Returns the line, '' to clear it (another task or occurrence), or null to keep it.
  * "Result ready" follows the board: it is heard when the board's result becomes reviewable,
- * whether or not the chat has shown the handback yet.
+ * whether or not the chat has shown the handback yet, and taken back when it no longer is.
  */
 export function arrivalLine(was, now) {
   if (now.scope == null || was.scope !== now.scope) return ''
-  if (now.ready && !was.ready) return 'Result ready'
-  if (now.count > was.count) return threadArrival(was.count, now.items) ?? ''
+  if (now.ready === true && was.ready === false) return 'Result ready'
+  if (now.count > was.count) {
+    const line = threadArrival(was.count, now.items)
+    return line === 'Result ready' && now.ready !== true ? '' : line ?? ''
+  }
+  if (was.ready === true && now.ready !== true) return ''
   return null
 }
 

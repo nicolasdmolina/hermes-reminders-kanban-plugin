@@ -3,10 +3,12 @@ import { test } from 'node:test'
 
 import {
   attentionFor,
+  blockedPath, chatCommandsPath, chatModelPath, chatPath, mentionsPath,
   occurrenceHolds,
   replyAttention,
   classifyLinkError,
   draftKey,
+  followPlan,
   inputMode,
   LINK_PROBLEMS,
   nextSubmission,
@@ -16,6 +18,7 @@ import {
   scrollKey,
   scrollPlan,
   sentReply,
+  threadLatest,
   notesWithoutLink,
   pagePath,
   parseTaskLink,
@@ -26,6 +29,7 @@ import {
   taskView,
   threadOf,
   cancelledLabel,
+  startedLabel,
   resultTexts
 } from '../src/lib/task-link.js'
 
@@ -182,6 +186,11 @@ test('an unanswered submission is replayed unchanged even after the draft is edi
   assert.deepEqual(nextSubmission(pending, 't:1', 'Green, actually', () => 'fresh'), pending)
   assert.deepEqual(nextSubmission(pending, 't:2', ' Green ', () => 'fresh'), { key: 'fresh', token: 't:2', text: 'Green' })
   assert.deepEqual(nextSubmission(null, 't:1', 'Blue', () => 'fresh'), { key: 'fresh', token: 't:1', text: 'Blue' })
+  // The box's files go with a new submission, as descriptors only; a replay keeps its own.
+  const plan = { id: 'f1', kind: 'file', name: 'plan.md', size: 3, type: 'text/markdown', missing: true }
+  const made = nextSubmission(null, 't:1', '', () => 'fresh', [plan])
+  assert.deepEqual(made, { key: 'fresh', token: 't:1', text: '', files: [{ id: 'f1', kind: 'file', name: 'plan.md', size: 3, type: 'text/markdown' }] })
+  assert.equal(nextSubmission(made, 't:1', 'Other', () => 'again', []), made)
 })
 
 test('submission outcomes keep the draft and key whenever the reply may not have landed', () => {
@@ -195,6 +204,7 @@ test('submission outcomes keep the draft and key whenever the reply may not have
   assert.equal(submissionOutcome(accepted, 'accept', 't_other').kind, 'failed')
   assert.equal(submissionOutcome({ status: 'conflict', reason: 'attention_changed' }, 'reply').keepDraft, true)
   assert.equal(submissionOutcome({ status: 'conflict', reason: 'attention_already_submitted' }, 'reply').kind, 'already')
+  assert.equal(submissionOutcome({ status: 'conflict', reason: 'attention_already_submitted' }, 'reply').keepDraft, true, 'the words that lost never went')
   const busy = submissionOutcome({ status: 'attention', reason: 'worker_still_alive' }, 'reply')
   assert.equal(busy.sameKey, true)
   assert.equal(busy.keepDraft, true)
@@ -271,6 +281,30 @@ test('a message typed in the chat reads as yours, and a stop says it cancelled t
   assert.deepEqual(resultTexts(view), ['Painted it.', 'Not yet, give it an hour.'])
 })
 
+test('a stop says when Hermes started a waiting message before the stop reached it', () => {
+  const attempts = [
+    { id: 1, outcome: 'reclaimed', summary: null, stop_progress: 'verified', metadata: { stop_cancelled: 1, stop_started: 1 }, started_at: 20, ended_at: 25 }
+  ]
+  const lines = threadOf(taskView(resolved({ state: 'stopped', actions: [], question: null, result: null, comments: [], attempts })))
+    .filter(item => item.type === 'activity')
+    .map(item => [item.label, item.board ?? null])
+  assert.deepEqual(lines, [['Stopped', null], ['Your queued message was cancelled too', 'cancelled'], ['Your queued message started before the stop reached it', 'started']])
+  assert.equal(startedLabel(2), 'Your 2 queued messages started before the stop reached them')
+})
+
+test('a stop names the waiting message Hermes ran, in its own words cut to a line (Sol round 4, T1)', () => {
+  const long = `Use the red paint from the shed, the one on the top shelf behind the ladder.\nThen do the gate.`
+  const lines = said => threadOf(taskView(resolved({ state: 'needs_reconciliation', actions: [], question: null, result: null, comments: [], attempts: [
+    { id: 1, outcome: 'reclaimed', summary: null, stop_progress: 'unverified', metadata: { stop_started: said.length, stop_started_said: said }, started_at: 20, ended_at: 25 }
+  ] }))).filter(item => item.board === 'started').map(item => item.label)
+  assert.deepEqual(lines([{ admission: 'b', text: 'Use red' }]), ['Your queued message “Use red” started before the stop reached it'])
+  assert.deepEqual(lines([{ admission: 'b', text: 'Use red' }, { admission: 'c', text: long }]), [
+    'Your 2 queued messages started before the stop reached them: “Use red”, “Use the red paint from the shed, the one on the top shelf b…”'
+  ])
+  // Words the verdict does not have are never guessed.
+  assert.equal(startedLabel(1, [{ admission: 'b', text: null }]), 'Your queued message started before the stop reached it')
+})
+
 test('a stop Hermes gave up on still says what it withdrew; one still clearing says nothing yet', () => {
   const attempts = progress => [
     { id: 1, outcome: 'review_requested', summary: 'Painted it.', started_at: 1, ended_at: 2 },
@@ -329,14 +363,44 @@ test('a sent reply shows as pending until the task holds your copy of it', () =>
   assert.equal(pendingReply(null, thread), null)
   assert.equal(pendingReply(sentReply('  ', thread), thread), null)
   const larger = sentReply('Make the title larger.', thread)
-  assert.equal(pendingReply(larger, thread), 'Make the title larger.')
+  assert.deepEqual(pendingReply(larger, thread), { text: 'Make the title larger.', attachments: [] })
   assert.equal(pendingReply(larger, [...thread, { type: 'you', text: 'Make the title larger. ' }]), null)
   // Hermes saying the same words is not your copy.
-  assert.equal(pendingReply(sentReply('Blue or green?', thread), thread), 'Blue or green?')
+  assert.deepEqual(pendingReply(sentReply('Blue or green?', thread), thread), { text: 'Blue or green?', attachments: [] })
   // A repeated answer stays pending until its own new comment arrives.
   const again = sentReply('Blue, with a white title.', thread)
-  assert.equal(pendingReply(again, thread), 'Blue, with a white title.')
+  assert.deepEqual(pendingReply(again, thread), { text: 'Blue, with a white title.', attachments: [] })
   assert.equal(pendingReply(again, [...thread, { type: 'you', text: 'Blue, with a white title.' }]), null)
+})
+
+test('a reply sent with files is pending until a copy with the same files arrives', () => {
+  const plan = { id: 'f1', kind: 'file', name: 'plan.md', size: 3, type: 'text/markdown' }
+  const shot = { id: 'f2', kind: 'image', name: 'shot.png', size: 9, type: 'image/png' }
+  const thread = [{ type: 'hermes', text: 'Which shade?' }, { type: 'you', text: 'This one' }]
+  // Files alone are something sent; the pending message carries their names, never their bytes.
+  const alone = sentReply('  ', thread, [plan, shot])
+  assert.deepEqual(alone, { text: '', files: [{ kind: 'file', name: 'plan.md' }, { kind: 'image', name: 'shot.png' }], seen: 0 })
+  assert.deepEqual(pendingReply(alone, thread), { text: '', attachments: alone.files })
+  assert.equal(pendingReply(alone, [...thread, { type: 'you', text: '', attachments: alone.files }]), null)
+  // The same words without the files are not this reply's copy.
+  const said = sentReply('This one', thread, [plan])
+  assert.equal(said.seen, 0)
+  assert.deepEqual(pendingReply(said, [...thread, { type: 'you', text: 'This one' }]), { text: 'This one', attachments: [{ kind: 'file', name: 'plan.md' }] })
+  assert.equal(pendingReply(said, [...thread, { type: 'you', text: 'This one', attachments: [{ kind: 'file', name: 'plan.md' }] }]), null)
+})
+
+test('a reply comment keeps the names of what went with it', () => {
+  const view = taskView(
+    resolved({
+      comments: [
+        { id: 1, author: 'reminders-kanban:a', body: '', created_at: 50, attachments: [{ kind: 'image', name: 'shot.png' }] },
+        { id: 2, author: 'reminders-kanban:b', body: 'Plain', created_at: 51 }
+      ],
+      attempts: []
+    })
+  )
+  const yours = threadOf(view).filter(item => item.type === 'you')
+  assert.deepEqual(yours.map(item => [item.text, item.attachments ?? null]), [['', [{ kind: 'image', name: 'shot.png' }]], ['Plain', null]])
 })
 
 test('the browser keeps links in message text clickable', () => {
@@ -372,13 +436,48 @@ test('the thread scroll follows the council spec', () => {
   // A finished task (nothing waiting on you) opens at the top.
   assert.equal(scrollPlan({ opened: false, saved: null, finished: true }), 'top')
   // After you send: always the bottom, even while reading further up.
-  assert.equal(scrollPlan({ opened: true, sent: true, grew: true, atBottom: false }), 'bottom')
+  assert.equal(scrollPlan({ opened: true, sent: true, newer: true, following: false }), 'bottom')
   // A new message: follow only near the bottom, else offer Jump to latest.
-  assert.equal(scrollPlan({ opened: true, grew: true, atBottom: true }), 'bottom')
-  assert.equal(scrollPlan({ opened: true, grew: true, atBottom: false }), 'behind')
+  assert.equal(scrollPlan({ opened: true, newer: true, following: true }), 'bottom')
+  assert.equal(scrollPlan({ opened: true, newer: true, following: false }), 'behind')
   // A poll with nothing new leaves the view alone.
-  assert.equal(scrollPlan({ opened: true, grew: false, atBottom: false }), 'keep')
+  assert.equal(scrollPlan({ opened: true, newer: false, following: false }), 'keep')
   assert.equal(scrollKey({ owner: 'o', link: 'l' }, null), 'rk-task-scroll:o:l:current')
+})
+
+test('the newest message is told apart by what it is, not by the row count (#12)', () => {
+  // A run that settles swaps its Working and live rows for "Worked for" and the answer: the same
+  // count, a newer message.
+  const running = [{ kind: 'user', id: 'm2' }, { kind: 'working', id: 'working:m2' }, { kind: 'live', id: 'live:t2' }]
+  const settled = [{ kind: 'user', id: 'm2' }, { kind: 'fold', id: 'fold:m2' }, { kind: 'handback', id: 'h2' }]
+  assert.notEqual(threadLatest(settled), threadLatest(running))
+  // The live line moving to its next step is not a new message.
+  assert.equal(threadLatest([running[0], running[1], { kind: 'live', id: 'live:t3' }]), threadLatest(running))
+  // A reply waiting to show, or Accept's line, is.
+  assert.notEqual(threadLatest(settled, 1), threadLatest(settled))
+  // The task's own record has no ids: its newest message still tells a result from a working line.
+  const record = [{ type: 'you', text: 'Paint it', at: 1 }]
+  assert.notEqual(
+    threadLatest([...record, { type: 'hermes', kind: 'result', text: 'Painted', at: 9 }]),
+    threadLatest([...record, { type: 'hermes', kind: 'note', text: 'Working on it', at: 5 }])
+  )
+})
+
+test('the view follows like the regular chat: size changes keep a follower at the bottom (#12)', () => {
+  // Your own scroll (the scroll range unchanged): near the bottom follows, further up holds.
+  assert.deepEqual(followPlan({ following: true, range: 900, last: 900, gap: 300, scrolled: true }), { following: false, pin: false })
+  assert.deepEqual(followPlan({ following: false, range: 900, last: 900, gap: 40, scrolled: true }), { following: true, pin: false })
+  // A size change (a taller answer, a picture loading, a growing box or footer, the window)
+  // keeps a follower at the bottom and leaves a reader where they are.
+  assert.deepEqual(followPlan({ following: true, range: 1400, last: 900, gap: 500, scrolled: false }), { following: true, pin: true })
+  assert.deepEqual(followPlan({ following: false, range: 1400, last: 900, gap: 1300, scrolled: false }), { following: false, pin: false })
+  // The browser moving the view as the range changes is the size change, not you scrolling away.
+  assert.deepEqual(followPlan({ following: true, range: 700, last: 900, gap: 300, scrolled: true }), { following: true, pin: true })
+  // The bottom coming to a reader (the thread got shorter) follows from there.
+  assert.deepEqual(followPlan({ following: false, range: 300, last: 900, gap: 20, scrolled: true }), { following: true, pin: false })
+  // Nothing changed: nothing moves.
+  assert.deepEqual(followPlan({ following: true, range: 900, last: 900, gap: 0, scrolled: false }), { following: true, pin: false })
+  assert.deepEqual(followPlan({ following: false, range: 900, last: 900, gap: 600, scrolled: false }), { following: false, pin: false })
 })
 
 test('activity lines follow core chat: one line per finished run, the live run separate', async () => {
@@ -567,6 +666,15 @@ test('a reply Hermes settled by itself is not offered again for the next questio
   // Never reached the task, or the text was edited since: the draft stays.
   assert.deepEqual(settledSubmission(kept, 'new', 'Use the blue one', []), { clear: false })
   assert.deepEqual(settledSubmission(kept, 'new', 'Use the green one', thread), { clear: false })
+  // A name says nothing of a file's bytes: a reply with files is never taken as settled by a
+  // copy, even one with the same words and names, and its draft stays. Words alone still are.
+  const files = [{ kind: 'file', name: 'plan.md' }]
+  const withFiles = { ...kept, files }
+  assert.deepEqual(settledSubmission(withFiles, 'new', 'Use the blue one', thread, files), { clear: false })
+  assert.deepEqual(settledSubmission(withFiles, 'new', 'Use the blue one', [{ type: 'you', text: 'Use the blue one', attachments: files }], files), { clear: false })
+  assert.deepEqual(settledSubmission(withFiles, 'new', 'Use the blue one', [{ type: 'you', text: 'Use the blue one', attachments: files }], []), { clear: false })
+  assert.deepEqual(settledSubmission(kept, 'new', 'Use the blue one', thread, files), { clear: false })
+  assert.deepEqual(settledSubmission(kept, 'new', 'Use the blue one', [{ type: 'you', text: 'Use the blue one', attachments: files }]), { clear: false })
 })
 
 test('an earlier identical reply does not count as the lost one having landed', () => {
@@ -636,6 +744,13 @@ test('Result ready is heard when the board has the result for review, not when t
   // Opening a task already up for review, or another occurrence, says nothing.
   assert.equal(arrivalLine({ scope: null, count: 0, ready: false }, { scope: 's', count: 2, items: [you, note], ready: true }), '')
   assert.equal(arrivalLine({ scope: 's', count: 2, ready: false }, { scope: 't', count: 2, items: [you, note], ready: true }), '')
+  // Unknown (null) until the feed answered for the result: nothing is said for it, and a result
+  // already up for review when the thread opened stays quiet once it is known.
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: false }, { scope: 's', count: 2, items: [you, note], ready: null }), null)
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: null }, { scope: 's', count: 2, items: [you, note], ready: true }), null)
+  // A "Result ready" the screen no longer offers (refused, or unknown again) is taken back.
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: true }, { scope: 's', count: 2, items: [you, note], ready: false }), '')
+  assert.equal(arrivalLine({ scope: 's', count: 2, ready: true }, { scope: 's', count: 2, items: [you, note], ready: null }), '')
 })
 
 test("a chat answer for another task than the one shown is ignored", async () => {
@@ -650,4 +765,23 @@ test("a chat answer for another task than the one shown is ignored", async () =>
 test('an attempt carries the board prompt it sent', () => {
   const view = taskView({ status: 'resolved', state: 'active', attempts: [{ id: 1, status: 'running', metadata: { submit: { request: 'r1' } }, stop_progress: 'verified' }], comments: [], actions: [] })
   assert.equal(view.attempts[0].request, 'r1')
+})
+
+test('fallback task history cannot announce a pending or held result as ready', async () => {
+  const { arrivalLine } = await import('../src/lib/task-link.js')
+  for (const ready of [null, false]) {
+    assert.equal(arrivalLine({ scope: 's', count: 0, ready: false }, { scope: 's', count: 1, items: [{ type: 'hermes', kind: 'result' }], ready }), '')
+  }
+})
+
+test('all chat actions stay on the selected repeat and keep user input out of the address keys', () => {
+  const dest = { owner: 'o', link: 'l', profile: 'my Mac', occurrence: 'old' }
+  const base = '/task-links/o/l/chat'
+  const query = '?profile=my+Mac&occurrence=new%2F1'
+  assert.equal(chatModelPath(dest, 'new/1'), base + '/model' + query)
+  assert.equal(blockedPath(dest, 'new/1'), base + '/blocked' + query)
+  assert.equal(mentionsPath(dest, 'new/1', 'a&profile=b'), base + '/mentions' + query + '&word=a%26profile%3Db')
+  assert.equal(chatCommandsPath(dest, 'new/1', 'x&chat=y'), base + '/commands' + query + '&chat=x%26chat%3Dy')
+  assert.equal(chatPath(dest, null), base + '?profile=my+Mac')
+  assert.equal(chatPath(dest), base + '?profile=my+Mac&occurrence=old')
 })

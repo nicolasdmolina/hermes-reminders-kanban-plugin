@@ -11,7 +11,11 @@ FIXED_FILES = (
     "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/codicons.txt",
     ".gitignore", "pyproject.toml", "uv.lock",
     "plugin.yaml", "__init__.py", "dashboard/plugin_api.py", "dashboard/manifest.json",
-    "tests/fixtures/chat-rows-04.json", "ui/test/fixtures/model-availability.json", "scripts/test-lists/run.py",
+    "scripts/test-lists/run.py", "tests/fixtures/chat-rows-04.json", "tests/fixtures/hermes-media-tags.txt",
+    "ui/test/fixtures/model-availability.json", "ui/test/fixtures/chat-file-spans.json",
+    "ui/test/fixtures/host-markdown.json", "ui/test/fixtures/link-states.json",
+    "ui/test/fixtures/host-markdown-1.json",
+    "ui/test/host/render-host.mjs", "ui/test/host/record.mjs",
     "docs/media/marketplace-banner.png", "ui/package.json", "ui/package-lock.json", "ui/build.mjs",
     "scripts/package-plugin", "scripts/prepare-public-release",
     "docs/installation.md", "docs/development.md", "docs/media/demo.mp4", ".github/workflows/ci.yml",
@@ -23,7 +27,11 @@ SOURCE_TREES = (
     ("ui/test", {".js", ".jsx"}),
     ("tests", {".py"}),
 )
-EXCLUDED_TESTS = {"fake_llm.py"}  # only the opt-in live proof uses it
+# These run only with the private proof harness.
+EXCLUDED_TESTS = {
+    "tests/fake_llm.py", "tests/test_scripted_model_files.py",
+    "ui/test/own-fixture.test.js", "ui/test/proof-folder.test.js", "ui/test/staged-build.test.js",
+}
 
 
 def source_files(root=ROOT):
@@ -32,11 +40,9 @@ def source_files(root=ROOT):
         for path in (root / directory).rglob("*"):
             if path.suffix not in suffixes or "__pycache__" in path.parts:
                 continue
-            if directory == "tests" and (
-                path.name.endswith("_live.py") or path.name in EXCLUDED_TESTS
-            ):
-                continue
-            files.add(path.relative_to(root))
+            relative = path.relative_to(root)
+            if relative.as_posix() not in EXCLUDED_TESTS and not path.name.endswith("_live.py"):
+                files.add(relative)
     for name in ("board.png", "setup.png"):
         image = Path("docs/media") / name
         if (root / image).is_file():

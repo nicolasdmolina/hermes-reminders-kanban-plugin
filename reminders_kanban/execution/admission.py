@@ -7,7 +7,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from reminders_kanban.execution import TaskControl, UnsupportedControl, board
-from reminders_kanban.execution.runner import REPLY, Backend, IssuerReply, PickupPrompt, Runner
+from reminders_kanban.execution.runner import (
+    REPLY,
+    Backend,
+    IssuerReply,
+    PickupPrompt,
+    ResultUpdate,
+    Runner,
+)
 
 DEFAULT_MAXIMUM = 3
 
@@ -270,8 +277,10 @@ class Admission:
                     continue
                 reply = permission if isinstance(permission, IssuerReply) else None
                 pickup = permission if isinstance(permission, PickupPrompt) else None
+                update = permission if isinstance(permission, ResultUpdate) else None
                 board.unblock_task(conn, task_id)
-                run_id = self.runner.start(conn, task_id, self.profile, reply=reply, pickup=pickup)
+                run_id = self.runner.start(conn, task_id, self.profile, reply=reply, pickup=pickup,
+                                           result_update=update)
                 if run_id is None:
                     self._park(conn, task_id)
                     self._mark(conn, task_id, 0)

@@ -93,6 +93,46 @@ def test_a_typed_turn_without_a_handback_refreshes_the_result_from_its_reply(wor
     assert world.control.accept(task)
 
 
+def test_a_typed_turns_plain_reply_is_held_for_retry_when_a_message_was_steered_into_it(world):
+    """The person asks from the popup, queues another message and steers it into that turn, which
+    answers in plain words and hands nothing back. It used to fail with "Hermes finished without
+    handing back a result." and no Retry. It is a steered result like any other: the reply is
+    held with the steer sentence, Accept refuses it, and Retry asks for one that covers it."""
+    task, chat_id = result_in_chat(world)
+    world.chats.type(chat_id, "Is the paint dry yet?")
+    running(world, chat_id, typed=True)
+    follow(world)
+    world.chats.steer_in_desktop(world.chats.type(chat_id, "Use red"))
+    world.chats.answer(chat_id, "Not yet. Give it another hour.")
+    settle(world, task)
+    run = board.list_runs(world.conn, task)[-1]
+    assert run.metadata["handback"]["reply"] is True
+    test_execution.held_after_a_steer(world, task, run.id, "Not yet. Give it another hour.")
+    follow(world)  # looking again changes nothing
+    assert board.list_runs(world.conn, task)[-1].id == run.id
+    assert world.control.retry_result(task)
+    test_execution.retried_after_a_steer(world, task, chat_id)
+
+
+def test_a_queued_message_that_ran_and_took_a_steer_holds_its_plain_reply_too(world):
+    """The same while the task works: the board's turn hands back with the person's message
+    waiting, that message runs as its own turn, a later one is steered into it, and it answers
+    without a handback. Its reply is the newest answer, held for Retry."""
+    task = world.control.create("op", "title", "Paint it", assignee="default")
+    run_id, chat_id = start(world, task)
+    world.chats.type(chat_id, "Is it dry?")
+    assert "not final" in hand(world, tools.FINISH, chat_id, "Blue")["message"]
+    world.chats.finish(chat_id)
+    running(world, chat_id, typed=True)
+    world.chats.steer_in_desktop(world.chats.type(chat_id, "Use red"))
+    world.chats.answer(chat_id, "Yes, it's dry.")
+    world.chats.finish(chat_id)
+    wait_for(lambda: state(world, task)[0] == "result")
+    test_execution.held_after_a_steer(world, task, run_id, "Yes, it's dry.")
+    assert world.control.retry_result(task)
+    test_execution.retried_after_a_steer(world, task, chat_id)
+
+
 def test_a_turn_without_a_reply_or_handback_fails_and_says_so(world):
     task, chat_id = result_in_chat(world)
     world.chats.type(chat_id, "Is the paint dry yet?")
@@ -201,7 +241,7 @@ def test_hermes_waking_the_chat_on_its_own_is_not_a_reply(world):
 
 def test_a_message_withdrawn_before_it_ran_is_not_followed(world):
     task, chat_id = result_in_chat(world)
-    world.chats.withdraw(world.chats.type(chat_id, "Make it red"))
+    world.chats.take_back(world.chats.type(chat_id, "Make it red"))
     follow(world)
     assert state(world, task) == ("result", "Blue")
     assert world.control.accept(task)

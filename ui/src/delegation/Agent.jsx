@@ -1,21 +1,36 @@
 // Agent work on a card and in its task dialog: the state line in the tile's meta row, the
 // dialog's Delegate action (the keyboard path for dragging into Ready for Agent), and the
 // dialog's agent actions (Resume after changed instructions; stopping goes through Reminders).
-import { Button, Codicon, Tip, useValue } from '@hermes/plugin-sdk'
+import { Button, Codicon, reasoningEffortLabel, Tip, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 
 import { openRemindersApp } from '../api/client.js'
-import { PICKUP_HELD_WHY } from '../lib/agent-settings.js'
+import { PICKUP_HELD_WHY, taskModelLabel } from '../lib/agent-settings.js'
 import { problemText, rerunToConfirm } from '../lib/delegation-outcomes.js'
 import { confirmArmed, elsewhereDialog, theirTaskLink } from '../lib/elsewhere.js'
 import { moveVerdict } from '../lib/moves.js'
 import { isRecurring, SCOPES } from '../lib/occurrences.js'
 import { HELD, heldReason, SOURCE_WAIT } from '../lib/reconciliation.js'
+import { StopControl } from '../task-link/StopControl.jsx'
 import { openElsewhere } from './openElsewhere.js'
+import { TaskModel } from './TaskModel.jsx'
 import { $selectedElsewhere, openSelected } from './usePickupOwner.js'
 import './styles.js'
 
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+
+/** The model a task was given for itself, after its state or, once done, its completed date.
+ *  Nothing for a task on this Mac's model. */
+export function AgentModel({ agent }) {
+  const model = taskModelLabel(agent?.row?.launch, reasoningEffortLabel)
+  if (!model) return null
+  return (
+    <span className="rk-agent-model">
+      <span className="rk-sr">on </span>
+      {model}
+    </span>
+  )
+}
 
 /** "● Working", "● Waiting for a free slot", "● Answer Hermes" in the tile's meta row. */
 export function AgentStatus({ agent }) {
@@ -26,6 +41,7 @@ export function AgentStatus({ agent }) {
       <span aria-hidden className="rk-agent-dot" data-tone={agent.tone} />
       {agent.label}
       {next && <span className="rk-agent-next">Next check {next}</span>}
+      <AgentModel agent={agent} />
     </span>
   )
 }
@@ -34,9 +50,12 @@ export function AgentStatus({ agent }) {
  *  Ready for Agent). Disabled with the reason when the move isn't allowed. A reminder whose title
  *  already carries the Ready label sits in Ready for Agent without a task when it arrived after
  *  activation; Delegate is its one way in, so it sends the same `ready` action directly. */
-/** askFirst: opened by dragging a stopped task Hermes had started to Ready: start on the Run again ask. */
-export function DelegateAction({ askFirst = false, card, delegation, editor }) {
+/** askFirst: opened by dragging a stopped task Hermes had started to Ready: start on the Run again ask.
+ *  agent, scope: this Mac's agent settings, for the chip that picks this one task's model. */
+export function DelegateAction({ agent = null, askFirst = false, card, delegation, editor, scope = null }) {
   const elsewhere = useValue($selectedElsewhere)
+  // The model picked for this task, kept with the card it was picked for.
+  const [picked, setPicked] = useState(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState(null)
   // A stopped task Hermes was partway through: the run it would repeat, while asking.
@@ -85,10 +104,13 @@ export function DelegateAction({ askFirst = false, card, delegation, editor }) {
     inFlight.current = false
     setSending(false)
   }
+  // A card pickup holds already has its chat, so its model is settled. The pick is what Delegate
+  // sends (`launch` in delegation-contract.md); null leaves this Mac's New tasks model.
+  const launch = !held && picked?.id === card.id ? picked.pick : null
   const send = async () => {
     // One submission at a time: no second Run again, and no Cancel once it is on its way.
     if (sending || inFlight.current) return
-    if (!marked) return void editor.move(card, 'Ready for Agent')
+    if (!marked) return void editor.move(card, 'Ready for Agent', { launch })
     setProblem(null)
     // Hermes had started: say what running again means, inline, before anything is sent.
     const runId = card.agent?.status === 'stopped' ? rerunToConfirm(card.agent.row) : null
@@ -104,7 +126,7 @@ export function DelegateAction({ askFirst = false, card, delegation, editor }) {
         return setProblem(confirmed.message)
       }
     }
-    const outcome = await delegation.act('ready', card)
+    const outcome = await delegation.act('ready', card, { launch })
     finish()
     if (outcome.superseded) return
     if (outcome.result?.status === 'ok') editor.announce?.('Delegated. Hermes picks it up when a slot is free.')
@@ -123,6 +145,8 @@ export function DelegateAction({ askFirst = false, card, delegation, editor }) {
       <span>{busy ? 'Delegating…' : 'Delegate'}</span>
     </Button>
   )
+  // Shown whenever Delegate can be pressed, so a pick is never sent unseen (a retry after a refusal).
+  const model = !held && !verdict?.refused && agent && scope ? <TaskModel agent={agent} disabled={busy} onPick={next => setPicked({ id: card.id, pick: next })} pick={launch} scope={scope} /> : null
   return (
     <div className="rk-agent-actions">
       {refused ? (
@@ -130,10 +154,14 @@ export function DelegateAction({ askFirst = false, card, delegation, editor }) {
           <span className="rk-agent-why" id={`rk-delegate-why-${card.id}`} role={problem ? 'status' : undefined}>
             {refused}
           </span>
+          {model}
           {button}
         </>
       ) : (
-        <Tip label="Send to Hermes · same as dragging to Ready for Agent">{button}</Tip>
+        <>
+          {model}
+          <Tip label="Send to Hermes · same as dragging to Ready for Agent">{button}</Tip>
+        </>
       )}
     </div>
   )
@@ -356,18 +384,21 @@ export function AgentActions({ card, delegation, editor }) {
   const held = agent.action === 'held' ? HELD[heldReason(agent.row)] : agent.action === 'source_wait' ? SOURCE_WAIT : null
   if ((agent.column === 'Ready for Agent' || agent.column === 'In progress' || agent.status === 'failed' || (agent.recovery && agent.recovery.action !== 'wait') || held || waiting || unsure || unlinked) && agent.row?.task_id) {
     // Stop ends Hermes' work at once and leaves the reminder open, like core chat's Stop (no
-    // confirm step). Checking the reminder off in Reminders still stops it too.
-    const stop = async () => {
+    // confirm step). Checking the reminder off in Reminders still stops it too. It resolves to
+    // the board's word for what happened (stopOutcome's verdict), which the popup's /stop reads;
+    // that one names the chat it was typed in (StopControl.jsx).
+    const stop = async ({ conversation = null } = {}) => {
       setBusy(true)
       setProblem(null)
-      const outcome = await delegation.act('stop', card)
+      const outcome = await delegation.act('stop', card, conversation ? { conversation } : {})
       setBusy(false)
-      if (outcome.superseded) return
+      if (outcome.superseded) return null
       if (outcome.result?.status !== 'ok') setProblem(outcome.message ?? outcome.shown?.message)
       else {
         editor?.announce?.(outcome.shown?.message ?? 'Stopped. The reminder stays open.')
         void editor?.refreshBoard?.()
       }
+      return outcome.verdict ?? null
     }
     return (
       <div className="rk-agent-actions">
@@ -383,12 +414,7 @@ export function AgentActions({ card, delegation, editor }) {
             Open Reminders
           </Button>
         )}
-        <Tip label="Stop Hermes · the reminder stays open">
-          <Button disabled={busy} onClick={() => void stop()} size="xs" variant="secondary">
-            <span aria-hidden className="rk-stop-glyph" />
-            <span>{busy ? 'Stopping…' : 'Stop'}</span>
-          </Button>
-        </Tip>
+        <StopControl busy={busy} onStop={stop} />
       </div>
     )
   }

@@ -202,7 +202,7 @@ export const latestTurnId = entries => turnsOf(entries).at(-1)?.id ?? null
 export function chatThread(entries, { resultReady = false } = {}) {
   const thread = []
   for (const entry of entries ?? []) {
-    if (entry.kind === 'user' && entry.text != null) thread.push({ type: 'you', text: entry.text, at: entry.at })
+    if (entry.kind === 'user' && entry.text != null) thread.push({ type: 'you', text: entry.text, at: entry.at, ...(entry.attachments ? { attachments: entry.attachments } : {}) })
     else if (entry.kind === 'handback') thread.push({ type: 'hermes', kind: entry.ask ? 'question' : resultReady ? 'result' : 'note', text: entry.text, at: entry.at })
     else if (entry.kind === 'assistant') thread.push({ type: 'hermes', kind: 'note', text: entry.text, at: entry.at })
   }

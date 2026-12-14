@@ -54,7 +54,35 @@ export function effectiveLevel(saved, levels) {
   return below.length ? below[below.length - 1] : candidates[0]
 }
 
+/** Every model Hermes lists, named as the model menu names its rows: { provider (the row's slug), model }. */
+/** The model ids the catalog lists for a provider (its slug or an alias), as the host's
+ *  catalogProviderMatches finds that provider's row. */
+export function providerModels(catalog, provider) {
+  const row = (catalog?.providers ?? []).find(row => matches(row, provider))
+  return Array.isArray(row?.models) ? row.models : []
+}
+
+export function catalogModels(catalog) {
+  return (catalog?.providers ?? []).flatMap(row => (Array.isArray(row?.models) ? row.models : []).map(model => ({ provider: String(row?.slug ?? ''), model })))
+}
+
+/** The level a task on this model starts with when this Mac's Reasoning is `saved` and the task
+ *  names none: the saved level as the model takes it. efforts: the model's route levels; null when
+ *  Hermes cannot say (the level then goes as saved); undefined while unanswered (nothing is shown,
+ *  never a guess). null = no level to show. */
+export function startLevel(saved, efforts, capabilities) {
+  if (!saved || efforts === undefined || capabilities?.reasoning === false) return null
+  return efforts === null ? saved : effectiveLevel(saved, reasoningLevels(efforts, capabilities))
+}
+
 export const modelName = model => String(model?.model ?? '').split('/').pop()
+
+/** A task's own model as the chip and the card show it: its name, then its reasoning level when
+ *  the task names one. null when the task has no model of its own. */
+export function taskModelLabel(pick, effortLabel = level => level) {
+  if (!pick?.model) return null
+  return pick.reasoning ? `${modelName(pick)} · ${effortLabel(pick.reasoning)}` : modelName(pick)
+}
 
 /** Lists automatic starts come from, among the board's (ids). null saved = Same as board. */
 export function pickedLists(saved, boardIds) {

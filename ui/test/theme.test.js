@@ -112,6 +112,13 @@ test("the task dialog's quiet host buttons take the plugin's bounded ink (ticket
   }
 })
 
+test("a link in a Hermes message takes the plugin's bounded link ink (#243)", () => {
+  // The host draws a message's Markdown, and its link ink is not checked against the task dialog:
+  // 1.35:1 in Cyberpunk light, 2.5 to 3.28:1 in Slate, Mono, Ember and Midnight light.
+  const css = strip(readFileSync(join(SRC, 'task-link', 'task-link.css'), 'utf8'))
+  assert.match(css, /\.rk-msg-prose \.aui-md a \{\s*color: var\(--rk-agent-text\);/)
+})
+
 test('every host control the plugin draws paints a readable ink, disabled ones too (#231)', () => {
   // The host's inks are not checked against the surface under them, and it fades a disabled control
   // to half opacity: 1.24 to 4.23:1 before this. theme/controls.css keeps the host's own ink and

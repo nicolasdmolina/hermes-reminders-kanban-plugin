@@ -463,6 +463,10 @@ test('a result Accept refused for good asks for a retry on the card; a newer res
   assert.deepEqual(state.acceptRefused, refused)
   // The live read wins: it says the refused result was replaced by a newer one.
   assert.equal(agentState(row, null, { state: 'result', accept_refused: null }).label, 'Review result')
+  // The dialog reads the same effective row (Sol S2): the tick's refusal of the earlier result
+  // never holds the newer one there either (ticket 09, a Retry Hermes answered at once).
+  assert.equal(agentState(row, null, { state: 'result', accept_refused: null }).recoveryRow.accept_refused, null)
+  assert.deepEqual(agentState(row, null, { state: 'result' }).recoveryRow.accept_refused, refused)
 })
 
 test('a stop still being cleared stays Working in In progress', () => {

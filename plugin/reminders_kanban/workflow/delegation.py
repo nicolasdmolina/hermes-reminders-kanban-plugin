@@ -25,14 +25,21 @@ from reminders_kanban.claims import (
     without,
 )
 from reminders_kanban.execution import (
+    EMPTY_RESULT,
     AcceptRefused,
     ResultChanged,
     TaskControl,
     UnsupportedControl,
+    board,
     same_run,
 )
 from reminders_kanban.execution.admission import DEFER, board_status
-from reminders_kanban.execution.recovery import Recovery, failure, result_run
+from reminders_kanban.execution.recovery import (
+    Recovery,
+    failure,
+    refused_result,
+    result_run,
+)
 from reminders_kanban.execution.runner import PickupPrompt
 from reminders_kanban.execution.stop import AUTOMATIC, USER
 from reminders_kanban.links import Links, link_url, page_url
@@ -758,7 +765,7 @@ class Delegation:
         if (not current_failure or not recovery
                 or recovery.get("run_id") != current_failure[0]["id"]):
             recovery = None
-        if state == "failed":
+        if state in {"failed", "result"}:
             # As the owner's next tick will save it: the state and what it needs in one read.
             recovery = Recovery(control).current(row, observed)
         if state in {"failed", "ready"} and recovery:
@@ -775,19 +782,28 @@ class Delegation:
             state, waiting, recovery = ("active" if stop == "stopping"
                                         else "needs_reconciliation"), False, None
             required = None if state == "active" else "reconcile"
-        refused = row.get("accept_refused")
-        if state == "result" and refused and refused.get("run_id") == result_run(observed):
+        # Refused for good (by Accept, or held since its turn took a steered message): Retry.
+        refused = refused_result(row, observed) if state == "result" else None
+        if state == "result" and recovery and recovery.get("result_update"):
+            # The saved reply was an empty turn: Retry resends the person's message instead.
+            if recovery["action"] == "retry":
+                refused = dict(run_id=recovery["run_id"], reason=EMPTY_RESULT, kind="retry")
+                if refused["run_id"] != result_run(observed):
+                    refused = None
+            else:
+                state, required, refused = "failed", "reconcile", None
+        if refused:
             required = "retry"
-        else:
-            refused = None
         # ``stop_progress``: a row whose own status says paused (a changed recurring reminder)
         # shows Paused only once this is None (verified).
-        return dict(state=state, recovery=recovery, waiting=waiting, required_action=required,
+        view = dict(state=state, recovery=recovery, waiting=waiting, required_action=required,
                     waiting_since=waiting_since(state, required, observed, row),
-                    accept_refused=refused, stop_progress=stop,
-                    wait_reason=wait_reason,
+                    accept_refused=refused, stop_progress=stop, wait_reason=wait_reason,
                     stopped_at=row.get("stopped_at"),
                     work_before_stop=observed if row["status"] == "stopped" else None)
+        if state == "failed" and observed["state"] == "result":
+            view["status"] = "failed"
+        return view
 
     def _task_views(self, db):
         tasks = self._rows(db)
@@ -955,10 +971,13 @@ class Delegation:
 
     @fresh_source()
     def _prepare(self, db, source, resources=(), *, deliberate=False, takeover=False,
-                 automatic=False):
+                 automatic=False, launch=None):
         """takeover: the person chose Take over here, so another install's claim is replaced.
         Without it a reminder another install has is passed over by pickup (returns None, no
-        error); a deliberate Delegate raises Elsewhere, so the person is told whose it is."""
+        error); a deliberate Delegate raises Elsewhere, so the person is told whose it is.
+        launch: the model picked for this one task. It is kept on the row a Delegate creates,
+        so a replayed preparation creates the task with the same choice; a row that already
+        has its task keeps what it started with."""
         prior = db.execute("SELECT state FROM delegated WHERE source=?", (source["id"],)).fetchone()
         row = json.loads(prior[0]) if prior else None
         try:
@@ -1039,6 +1058,7 @@ class Delegation:
                     accepted=False,
                     takeover=takeover,
                     prior_effects=row.get("rerun_reconciliation", {}).get("evidence"),
+                    **({"launch": launch} if launch else {}),
                 )
                 self._save(db, row)
         else:
@@ -1071,6 +1091,7 @@ class Delegation:
                 accepted=False,
                 takeover=takeover,
                 handoff_import=automatic,
+                **({"launch": launch} if launch else {}),
             )
             self._save(db, row)
         if row["status"] not in {"preparing", "preparation_attention"}:
@@ -1089,6 +1110,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     else ""
                 ),
                 assignee=self.profile,
+                **({"launch": row["launch"]} if row.get("launch") else {}),
             )
             self.admission.hold(conn, task)
             row["task_id"] = task
@@ -1361,9 +1383,12 @@ self._body_notes(original) + "\nNever complete the source reminder."
         return row
 
     @fresh_source()
-    def stop(self, task_id):
+    def stop(self, task_id, conversation=None):
         # Stop itself never reads or writes Reminders. The reminder is the person's again: the
         # next tick takes this install's claim line off it (release_claims).
+        # conversation: the chat a task popup's /stop was typed in. A task bound to another chat
+        # since refuses ``moved`` under the lock that records the stop, before anything is
+        # recorded or pressed, a stop asked again included. The board's own Stop names none.
         with self.store.locked() as db:
             self._active(db)  # Validate the owning board even when pickup is disabled.
             row = next((r for r in self._rows(db) if r.get("task_id") == task_id), None)
@@ -1371,6 +1396,9 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 return dict(status="not_found", outcome="not_found")
             limit_source(row.get("source", row["expected"]))
             with self.admission.serialized() as conn:
+                if conversation is not None and conversation != board.chat_of(
+                        self.admission.kb.get_task(conn, task_id)):
+                    return dict(status="refused", reason="moved", outcome="moved")
                 if row.get("stop_intent"):
                     completed = row.get("stop_receipt", {}).get("worker_stop_verified")
                     if not completed:
@@ -1420,6 +1448,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
         observed = control.observe(row["task_id"])
         if observed["state"] != "result":
             row.pop("accept_refused", None)  # that result is gone: a new attempt replaced it
+        elif held := refused_result(row, observed):
+            row["accept_refused"] = held  # held for Retry from the start (a steered turn)
         # Recover a crash after Hermes accepted but before our receipt committed.
         if observed["state"] == "done" and row.get("accept_intent"):
             row["accepted"] = True
@@ -1446,6 +1476,14 @@ self._body_notes(original) + "\nNever complete the source reminder."
             fresh = read_identity(self, row.get("source", row["expected"]))
         except helper.HelperError:
             fresh = None
+        if fresh:
+            # A check-off stands for the board from the tick that reads it, before anything
+            # below returns to wait for the chat, and is taken back once it reads unchecked.
+            # A reminder that cannot be read changes nothing.
+            if fresh["completed"] and self._completion_matches(row, fresh):
+                control.checked_off(row["task_id"])
+            else:
+                control.unchecked(row["task_id"])
         if (
             fresh
             and fresh["completed"]
@@ -1621,11 +1659,20 @@ self._body_notes(original) + "\nNever complete the source reminder."
                         released = False
                         if (state and state["authorized"]
                                 and row.get("guard", {}).get("status") == "active"):
-                            recovery = Recovery(self.control_factory(conn, self.admission.kb))
-                            if (recovery.control.observe(row["task_id"])["state"]
-                                    in {"failed", "ready"} and recovery.permit(row)):
-                                self._save(db, row)
-                                released = recovery.control.resume(row["task_id"])
+                            control = self.control_factory(conn, self.admission.kb)
+                            target = state.get("result_update")
+                            if (
+                                target and not row.get("stop_intent")
+                                and control.follow_queued_result_update(row["task_id"], target)
+                            ):
+                                self._observe(db, row, conn)
+                            elif control.observe(row["task_id"])["state"] in {
+                                "failed", "ready", "result"
+                            }:
+                                recovery = Recovery(control)
+                                if recovery.permit(row):
+                                    self._save(db, row)
+                                    released = recovery.resume(row)
                     if released:
                         self.admission.ready(row["task_id"], resources=row["resources"])
 
@@ -1646,11 +1693,14 @@ self._body_notes(original) + "\nNever complete the source reminder."
                 row = self._observe(db, row, conn)
             finally:
                 self._dispatching = False
+            recovery = Recovery(self.control_factory(conn, self.admission.kb))
             allowed = (row.get("guard", {}).get("status") == "active"
                        # Two Macs: a new claim waits for the other Mac's write to arrive first.
                        and not self._settling(row)
-                       and Recovery(self.control_factory(conn, self.admission.kb)).permit(row))
+                       and recovery.permit(row))
             self._save(db, row)
+            if allowed and recovery.result_update:
+                return recovery.result_update if permission is True else False
             if allowed and row.get("handoff_import") and permission is True:
                 return PickupPrompt(self._submitting_pickup(db, row))
             return permission if allowed else False
@@ -1668,7 +1718,8 @@ self._body_notes(original) + "\nNever complete the source reminder."
 
     @fresh_source()
     def _apply(self, action, *, expected=None, resources=(), maximum=None,
-               instruction_version=None, task_id=None, run_id=None, ownership=None):
+               instruction_version=None, task_id=None, run_id=None, ownership=None,
+               launch=None):
         if action == "tick":
             return self.tick()
         if action == "confirm_rerun":
@@ -1722,7 +1773,7 @@ self._body_notes(original) + "\nNever complete the source reminder."
                     return self.pickup_refusal(db) or dict(status="inactive")
                 try:
                     self._prepare(db, expected, resources, deliberate=True,
-                                  takeover=action == "take_over")
+                                  takeover=action == "take_over", launch=launch)
                 except Elsewhere as other:
                     # Another Mac's Hermes has it: say whose, start nothing.
                     return dict(self._action_result(db), status="conflict", reason="other_mac",

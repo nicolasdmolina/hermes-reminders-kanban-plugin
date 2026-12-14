@@ -94,6 +94,40 @@ def test_reasoning_levels_come_from_hermes_route_clamp(tmp_path, monkeypatch):
     assert agent_settings.clamp("max", "openai-codex", "gpt") == "high"
 
 
+def test_one_request_answers_the_levels_of_every_model_asked(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    def supported(provider, model, api_mode=None, base_url=None):
+        if model == "broken":
+            raise RuntimeError("no such route")
+        return ("low", "high") if provider == "lab" else ("none", "max")
+
+    routes = []
+    monkeypatch.setattr(agent_settings, "_route_options",
+                        lambda home, provider: routes.append(provider) or {})
+    monkeypatch.setitem(sys.modules, "agent", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "agent.reasoning_effort", SimpleNamespace(
+        route_supported_efforts=supported))
+    asked = [{"provider": "lab", "model": "a"}, {"provider": "lab", "model": "broken"},
+             {"provider": "other", "model": "b"}, {"provider": "lab", "model": "c"}]
+    answer = client(tmp_path).post("/agent-settings/efforts", json={"models": asked}).json()
+    assert answer == {"status": "ok", "efforts": [
+        ["low", "high"], None, ["none", "max"], ["low", "high"]]}
+    assert routes == ["lab", "other"]
+
+
+@pytest.mark.parametrize("asked", [
+    {}, {"models": "lab/a"}, {"models": ["lab/a"]}, {"models": [{"provider": "lab"}]},
+    {"models": [{"provider": 1, "model": "a"}]},
+])
+def test_a_malformed_ask_for_many_levels_is_refused(tmp_path, asked):
+    answer = client(tmp_path).post("/agent-settings/efforts", json=asked).json()
+    assert answer == {"status": "attention", "reason": "invalid_request"}
+    unset = client(None).post("/agent-settings/efforts", json=asked).json()
+    assert unset["status"] == "setup_required"
+
+
 @pytest.mark.parametrize("case", SHARED["cases"], ids=lambda c: json.dumps(c["model"]))
 def test_one_availability_rule_shared_with_the_ui(case):
     assert agent_settings.available(SHARED["catalog"], case["model"]) is case["available"]
@@ -130,6 +164,32 @@ def test_effort_lookup_and_new_chat_use_the_same_profile_route(tmp_path, monkeyp
     assert agent_settings.clamp("ultra", "openai-codex", "gpt-6-astra", home=tmp_path) == "ultra"
     assert agent_settings.clamp("ultra", "openai-codex", "gpt-6-astra",
                                 home=tmp_path / "other") == "max"
+
+
+@pytest.mark.parametrize("written, level", [
+    ("high", "high"), (" Ultra ", "ultra"), ("none", "none"), (False, "none"), ("false", "none"),
+    ("disabled", "none"), ("", None), (None, None), ("turbo", None), (3, None)])
+def test_hermes_own_level_is_its_config_read_the_way_desktop_reads_it(tmp_path, monkeypatch,
+                                                                      written, level):
+    import sys
+    from types import SimpleNamespace
+
+    homes = []
+    monkeypatch.setitem(sys.modules, "hermes_constants", SimpleNamespace(
+        set_hermes_home_override=lambda home: homes.append(home) or "token",
+        reset_hermes_home_override=lambda token: homes.append(token)))
+    monkeypatch.setitem(sys.modules, "hermes_cli", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", SimpleNamespace(
+        load_config_readonly=lambda: {"agent": {"reasoning_effort": written}}))
+    assert agent_settings.default_level(tmp_path) == level
+    assert homes == [tmp_path, "token"]  # read from this profile, and the override undone
+
+
+def test_without_hermes_there_is_no_own_level(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", None)  # import fails
+    assert agent_settings.default_level(tmp_path) is None
 
 
 CATALOG = SHARED["catalog"]
@@ -275,6 +335,92 @@ def test_a_settings_problem_never_stops_a_task_starting(world, monkeypatch):
     _, chat_id = start(world, task)
     running(world, chat_id)
     assert world.chats.launches == [(None, None)]
+
+
+def test_a_model_picked_for_one_task_replaces_this_macs_when_its_chat_is_created(world):
+    agent_settings.save(world.home, {"model": {"model": "claude-opus-5-5", "provider": "anthropic"},
+                                     "reasoning": "high"})
+    task = world.control.create("op", "title", "Paint it", assignee="default", launch=SONNET)
+    _, chat_id = start(world, task)
+    running(world, chat_id)
+    # This Mac's reasoning still applies: the task named a model only.
+    assert world.chats.launches == [(None, {**SONNET, "reasoning": "high"})]
+    assert world.control.create("op", "title", "Paint it", assignee="default") == task
+
+
+@pytest.mark.parametrize("picked, sent", [("low", {"reasoning": "low"}), (None, {})])
+def test_a_tasks_own_reasoning_replaces_this_macs(world, picked, sent):
+    agent_settings.save(world.home, {"reasoning": "high"})
+    task = world.control.create("op", "title", "Paint it", assignee="default",
+                                launch={**SONNET, "reasoning": picked})
+    _, chat_id = start(world, task)
+    running(world, chat_id)
+    assert world.chats.launches == [(None, {**SONNET, **sent})]
+
+
+def test_a_tasks_model_still_starts_it_when_this_macs_settings_fail(world, monkeypatch):
+    monkeypatch.setattr(agent_settings, "launch", lambda home, task=None: 1 / 0)
+    task = world.control.create("op", "title", "Paint it", assignee="default", launch=SONNET)
+    _, chat_id = start(world, task)
+    running(world, chat_id)
+    assert world.chats.launches == [(None, SONNET)]
+
+
+def test_a_store_made_before_tasks_had_their_own_model_still_opens(tmp_path):
+    path = board.path_for(tmp_path)
+    with board.connect_closing(path) as conn:
+        conn.execute("ALTER TABLE tasks DROP COLUMN launch")
+    with board.connect_closing(path) as conn:
+        task = board.create_task(conn, title="Paint", body="Blue", assignee="default",
+                                 idempotency_key="k", launch=SONNET)
+        assert json.loads(board.get_task(conn, task).launch) == SONNET
+
+
+def delegation_client(service):
+    from reminders_kanban.api import delegation
+
+    app = FastAPI()
+    app.include_router(delegation.router)
+    app.dependency_overrides[delegation.service] = lambda: service
+    return TestClient(app)
+
+
+def test_delegate_carries_the_model_picked_for_that_task(setup):
+    service, source, owner, _ = setup
+    service.apply("activate")
+    body = dict(action="ready", expected=copy.deepcopy(source.rows[0]),
+                launch={"model": " claude-sonnet-5-5 ", "provider": "anthropic"})
+    answer = delegation_client(service).post("/delegation/actions", json=body).json()
+    assert answer["status"] == "ok", answer
+    assert answer["tasks"][0]["launch"] == SONNET and owner.created["launch"] == SONNET
+    assert service.preview()["tasks"][0]["launch"] == SONNET
+
+
+def test_delegate_without_a_pick_records_none(setup):
+    service, source, owner, _ = setup
+    service.apply("activate")
+    service.apply("ready", expected=copy.deepcopy(source.rows[0]))
+    assert "launch" not in service.preview()["tasks"][0] and "launch" not in owner.created
+
+
+@pytest.mark.parametrize("body, reason", [
+    (dict(action="ready", launch={"provider": "anthropic"}), "launch must be"),
+    (dict(action="ready", launch="claude-sonnet-5-5"), "launch must be"),
+    (dict(action="ready", launch={"model": "claude-sonnet-5-5"}), "launch must be"),
+    (dict(action="ready", launch={**SONNET, "provider": " "}), "launch must be"),
+    (dict(action="ready", launch={**SONNET, "reasoning": "huge"}), "reasoning must be"),
+    (dict(action="ready", launch={**SONNET, "speed": "fast"}), "launch must be"),
+    (dict(action="tick", launch=SONNET), "invalid_request"),
+    (dict(action="take_over", launch=SONNET), "invalid_request"),
+])
+def test_a_model_delegate_cannot_use_is_refused_and_nothing_starts(setup, body, reason):
+    service, source, owner, _ = setup
+    service.apply("activate")
+    if body["action"] != "tick":
+        body = dict(body, expected=copy.deepcopy(source.rows[0]))
+    answer = delegation_client(service).post("/delegation/actions", json=body).json()
+    assert answer["status"] == "attention" and answer["reason"].startswith(reason), answer
+    assert not owner.tasks
 
 
 READY = "[Agent · Ready] Task"

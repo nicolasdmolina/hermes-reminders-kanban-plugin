@@ -1,0 +1,20 @@
+{
+  "about": "Every task state a link read can answer, cut to what decides the popup's box (state, actions). tests/test_link_states.py builds each one in a real store and holds Links.resolve to `link`; ui/test/link-states.test.js holds the popup to `box`. The Message Hermes box follows `say`, which only a task working in its chat is offered. `not_started`: the task is with Hermes and its attempt has no chat bound yet (it waits for a start or a slot, or Hermes is creating the chat); it has no box and takes no message (typing before Hermes starts is issue #254). `send` is what a message sent in that state is answered with: `queued` (in Hermes' own queue), or the refusal.",
+  "states": [
+    {"name": "ready, not parked", "not_started": true, "box": null, "send": "closed", "link": {"state": "ready", "actions": ["stop"]}},
+    {"name": "waiting for a start", "not_started": true, "box": null, "send": "closed", "link": {"state": "paused", "actions": ["comment", "resume"]}},
+    {"name": "answered, waiting for a slot", "not_started": true, "box": null, "send": "closed", "link": {"state": "ready", "actions": ["stop"]}},
+    {"name": "chat being created", "not_started": true, "box": null, "send": "closed", "link": {"state": "active", "actions": ["pause", "stop"]}},
+    {"name": "working in its chat", "box": "working", "send": "queued", "link": {"state": "active", "actions": ["pause", "stop", "say"]}},
+    {"name": "first prompt not confirmed", "box": "working", "send": "not_yet", "link": {"state": "active", "actions": ["pause", "stop", "say"]}},
+    {"name": "stop still clearing", "box": null, "send": "closed", "why": "On its way out: the stop takes back what waits, so no message is taken.", "link": {"state": "active", "actions": ["pause", "stop"]}},
+    {"name": "asked a question", "box": "question", "send": "queued", "link": {"state": "question", "actions": ["comment", "resume"]}},
+    {"name": "handed back a result", "box": "result", "send": "queued", "link": {"state": "result", "actions": ["accept", "request_changes"]}},
+    {"name": "failed", "box": null, "send": "queued", "link": {"state": "failed", "actions": ["comment", "resume"]}},
+    {"name": "could not start", "box": null, "send": "closed", "link": {"state": "failed", "actions": ["comment", "resume"]}},
+    {"name": "paused", "box": null, "send": "closed", "link": {"state": "paused", "actions": ["comment", "resume"]}},
+    {"name": "stopped", "box": null, "send": "closed", "link": {"state": "stopped", "actions": []}},
+    {"name": "stop gave up", "box": null, "send": "closed", "link": {"state": "needs_reconciliation", "actions": []}},
+    {"name": "done", "box": null, "send": "closed", "link": {"state": "done", "actions": []}}
+  ]
+}

@@ -297,7 +297,7 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
 
   /** verdict: a move already chosen elsewhere (ticket 21's occurrence menu), instead of the drop rules.
    *  undo: false for a move that offers no undo of its own (an undo, a new reminder's first step). */
-  const move = async (card, to, { ghost = null, focus = false, verdict: chosen = null, undo: undoable = true } = {}) => {
+  const move = async (card, to, { ghost = null, focus = false, verdict: chosen = null, undo: undoable = true, launch = null } = {}) => {
     const verdict = chosen ?? verdictFor(card, to)
     if (!verdict) return
     if (verdict.kind === 'choose') {
@@ -325,7 +325,7 @@ export function useEditor({ scope, cards, updatedAt, agent = null }) {
     announce(`Moving ${titleOf(card)} to ${to}…`)
     if (verdict.kind === 'delegation') {
       // Delegation actions are safe to repeat, so they never take the unknown-save path.
-      const answer = await agent.act(verdict.action, card)
+      const answer = await agent.act(verdict.action, card, { launch })
       if (answer.superseded) return settle(card, to, { result: { status: 'superseded' }, shown: { tone: 'warn', short: 'Switched Hermes', message: 'Switched Hermes before it finished.' } }, body)
       return settle(card, to, answer, body)
     }

@@ -1,6 +1,6 @@
 // A repeating reminder in the task dialog (tickets 21 and 23): the Delegate menu that asks which
 // occurrences go to Hermes, and the footer for the occurrence Hermes has.
-import { Button, Codicon, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, host, Tip } from '@hermes/plugin-sdk'
+import { Button, Codicon, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, host } from '@hermes/plugin-sdk'
 import { useContext, useEffect, useRef, useState } from 'react'
 
 import { openRemindersApp } from '../api/client.js'
@@ -9,6 +9,7 @@ import { dueInfo } from '../lib/cards.js'
 import { acceptUnsure, advanceQuestion, isRecurring, notDue, occurrenceStoppable, rerunMode, retryRequest, SCOPES, seriesHeldText, sourcePaused, unconfirmedStop } from '../lib/occurrences.js'
 import { recoveryButtons } from '../lib/recovery.js'
 import { BILLING_ROUTE, REPAIR_ROUTE } from '../recovery/Recovery.jsx'
+import { StopControl } from '../task-link/StopControl.jsx'
 import { AskForChangesContext, TaskViewContext } from './taskView.js'
 import './styles.js'
 
@@ -363,14 +364,16 @@ function AdvanceQuestion({ card, editor, onMoved, recurring }) {
 function OccurrenceStop({ after = null, card, children = null, editor, primary = false, recurring }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState(null)
-  const stop = async () => {
+  // As a one-off task's Stop (delegation/Agent.jsx): the board's word for what happened.
+  const stop = async ({ conversation = null } = {}) => {
     setBusy(true)
     setProblem(null)
-    const outcome = await recurring.act('stop', card)
+    const outcome = await recurring.act('stop', card, conversation ? { conversation } : {})
     setBusy(false)
-    if (outcome.superseded) return
+    if (outcome.superseded) return null
     if (outcome.result?.status !== 'ok') setProblem(outcome.message ?? outcome.shown?.message)
     else editor?.announce?.(outcome.shown?.message ?? 'Stopped. The reminder stays open.')
+    return outcome.verdict ?? null
   }
   return (
     <div className="rk-agent-actions">
@@ -380,12 +383,7 @@ function OccurrenceStop({ after = null, card, children = null, editor, primary =
         </span>
       )}
       {children}
-      <Tip label="Stop Hermes · the reminder stays open">
-        <Button disabled={busy} onClick={() => void stop()} size="xs" variant={primary ? 'default' : 'secondary'}>
-          <span aria-hidden className="rk-stop-glyph" />
-          <span>{busy ? 'Stopping…' : 'Stop'}</span>
-        </Button>
-      </Tip>
+      <StopControl busy={busy} onStop={stop} primary={primary} />
       {after}
     </div>
   )

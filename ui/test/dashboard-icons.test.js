@@ -18,3 +18,11 @@ test('every icon the task panel asks for is drawn on the browser page', () => {
   assert.deepEqual(missing, [])
   for (const [from, to] of Object.entries(aliases)) assert.ok(drawn.has(to), `${from} aliases a missing icon ${to}`)
 })
+
+test("the box's mic and every kind in its `@` list are drawn on the browser page (ticket 10)", async () => {
+  const { KIND_ICONS } = await import('../src/lib/mentions.js')
+  const box = read('task-link/Dictation.jsx') + read('task-link/Mentions.jsx')
+  const asked = new Set([...box.matchAll(/name="([a-z-]+)"/g)].map(m => m[1]))
+  for (const name of ['mic', 'loading', ...Object.values(KIND_ICONS)]) asked.add(name)
+  assert.deepEqual([...asked].filter(name => !drawn.has(name) && !drawn.has(aliases[name])), [])
+})

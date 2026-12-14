@@ -2,7 +2,7 @@ import copy
 from datetime import UTC, datetime
 
 import pytest
-from test_delegation import Admission, Owner, Source
+from test_delegation import Admission, Owner, Source, chat_of
 
 from reminders_kanban.claims import same_but_claims
 from reminders_kanban.reminders.helper import HelperError
@@ -317,11 +317,32 @@ def test_a_check_off_while_a_typed_follow_up_runs_waits_then_accepts(setup, orde
     for _ in range(2):
         row = service.apply("tick")["tasks"][0]
         assert row["status"] == "active" and not row["accepted"], row
+        # C27: the board is told on the tick that reads it, before the tick returns to wait.
+        assert owner.marks[-1] is True
     assert sent == [] and owner.accepts == 0
     owner.tasks[task], owner.busy = "result", False  # the follow-up's result landed
     row = service.apply("tick")["tasks"][0]
     assert row["status"] == "done" and row["accepted"]
     assert sent == [] and owner.accepts == 1 and source.writes == 1
+
+
+def test_a_checked_off_occurrence_is_told_to_the_board_before_its_accept(setup):
+    """C27: the check-off stands from the tick that reads it, whatever the accept then does."""
+    from test_delegation import chat_busy_until_told
+
+    service, source, owner, admission = setup
+    first = ready(setup)
+    task = first["task_id"]
+    owner.tasks[task] = "result"
+    service.apply("tick")
+    assert owner.marks and not any(owner.marks)  # not checked off: nothing stands
+    sent = chat_busy_until_told(owner)
+    owner.busy, seen = True, []
+    accept = owner.accept
+    owner.accept = lambda task, **how: (seen.append(list(owner.marks)), accept(task, **how))[1]
+    source("complete-occurrence", expected=copy.deepcopy(source.rows[0]))  # Nicky
+    assert service.apply("tick")["tasks"][0]["status"] == "result"  # the accept waits
+    assert seen and seen[-1][-1] is True and sent == []
 
 
 def test_accept_refuses_an_occurrence_result_newer_than_the_one_on_screen(setup):
@@ -413,6 +434,30 @@ def test_stop_occurrence_http_restart_and_no_advancement(setup, phase):
     assert final["status"] == "stopped"
     assert final["stopped_at"] == stamp
     assert source.rows == before and source.writes == owner.accepts == 0
+
+
+def test_an_occurrences_stop_for_the_chat_a_popup_showed_does_nothing_once_it_has_another(
+        setup):
+    """As a one-off task's (test_delegation): the popup's /stop names the chat it showed, and an
+    occurrence bound to another chat since refuses ``moved`` before any stop is recorded."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from reminders_kanban.api import occurrence
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    chat_of(admission, {row["task_id"]: "c-new"})
+    app = FastAPI()
+    app.include_router(occurrence.router)
+    app.dependency_overrides[occurrence.service] = lambda: service
+    client = TestClient(app)
+    body = dict(action="stop", occurrence_id=row["key"])
+    assert client.post("/occurrences/actions", json={**body, "conversation": "c-old"}).json()[
+        "outcome"] == "moved"
+    assert not service.preview()["tasks"][0].get("stop_intent")
+    assert client.post("/occurrences/actions", json={**body, "conversation": "c-new"}).json()[
+        "outcome"] == "stopped"
 
 
 def test_stop_reconciles_uncertain_exit_and_durable_intent(setup):
@@ -869,6 +914,35 @@ def test_a_refused_accept_on_an_occurrence_offers_retry(setup):
     assert view.get("accept_refused") is None and view["state"] != "result"
 
 
+def test_an_occurrence_result_held_after_a_steer_offers_retry_before_accept_is_pressed(setup):
+    """Decided 2026-12-08 with ticket 02: the result's run carries the steer, so the occurrence
+    reads with Retry in Accept's place from the first read, and its own Retry asks the chat
+    again. Nobody pressed Accept."""
+    from reminders_kanban.execution import STEERED_RESULT
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    task = row["task_id"]
+    owner.tasks[task] = "result"
+    runs = [dict(id=4, outcome="review_requested", ended_at=1, metadata={"steered": True})]
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=runs)
+    held = dict(run_id=4, reason=STEERED_RESULT, kind="retry")
+    view = service.preview()["tasks"][0]
+    assert view["state"] == "result" and view["required_action"] == "retry"
+    assert view["accept_refused"] == held
+    assert service.apply("tick")["tasks"][0]["accept_refused"] == held
+    assert owner.accepts == source.writes == 0
+
+    def retry_result(task):
+        owner.tasks[task] = "ready"
+        return True
+
+    owner.retry_result = retry_result
+    service.apply("retry", occurrence_id=row["key"], run_id=4)
+    assert admission.starts == 2
+    assert service.preview()["tasks"][0].get("accept_refused") is None
+
+
 def test_a_recurring_stop_that_gave_up_needs_you_and_stop_again_retries(setup):
     from test_delegation import Stopping
 
@@ -932,3 +1006,40 @@ def test_an_occurrence_held_for_a_check_waits_from_when_it_was_held(setup):
     assert before <= datetime.fromisoformat(view["waiting_since"]) <= datetime.now(UTC)
     service.apply("tick")
     assert service.preview()["tasks"][0]["waiting_since"] == view["waiting_since"]
+
+
+@pytest.mark.parametrize("why", ["refused", "held"])
+def test_yes_its_done_finishes_a_result_accept_refused_or_held(setup, why):
+    """Sol round 3, T13. The person saying it is done is final (ADR 004), whether by a check-off
+    in Apple Reminders or by answering "Yes, it's done" when the board asks. Here the date moved
+    on while a result Accept would not take waited: the answer finishes the task as it stands
+    and writes nothing to Reminders. Same on main for every refused result; a steered turn's
+    held result is one more of them."""
+    from reminders_kanban.execution import STALE_RESULT, AcceptRefused
+
+    service, source, owner, admission = setup
+    row = ready(setup)
+    owner.tasks[row["task_id"]] = "result"
+    run = dict(id=4, outcome="review_requested", ended_at=1)
+    if why == "held":
+        run["metadata"] = {"steered": True}
+    owner.observe = lambda task: dict(state=owner.tasks[task], runs=[run])
+    if why == "refused":
+        def refuse(task, **_):
+            raise AcceptRefused(STALE_RESULT, kind="stale")
+
+        owner.accept = refuse
+        with pytest.raises(AcceptRefused):
+            service.apply("accept", occurrence_id=row["key"])
+    else:
+        service.apply("tick")
+    waiting = service.preview()["tasks"][0]
+    assert waiting["accept_refused"] and waiting["required_action"] == "retry"
+    source.rows[0]["due"] = source.successor_due  # the date moved; nothing was completed
+    asked = service.apply("tick")["tasks"][0]
+    assert asked["owner_question"] == "checked_off_or_moved"
+    out = service.resolve_advance(
+        asked["key"], copy.deepcopy(source.rows[0]), asked["source_accept_intent"], "checked_off")
+    assert out["status"] == "ok"
+    assert out["task"]["accepted"] is True and out["task"]["status"] == "done"
+    assert not source.rows[0]["completed"] and source.writes == 0

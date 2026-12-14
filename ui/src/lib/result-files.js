@@ -89,6 +89,9 @@ export function resultFileRows(attention, { here = false, resultRun = null, miss
   })
 }
 
+/** What Open says when the Mac could not launch the file. */
+export const OPEN_FAILED = "Couldn't open it. It may have been moved or deleted."
+
 /** The route a file's Preview reads: by task, run and index, never by path. */
 export const previewPath = (taskId, runId, index) => `/result-files/${encodeURIComponent(taskId)}/${encodeURIComponent(runId)}/${encodeURIComponent(index)}`
 

@@ -95,7 +95,8 @@
   flex-direction: column;
   gap: 0.25rem;
 }
-.rk-msg:focus {
+.rk-msg:focus,
+.rk-thread:focus {
   outline: none;
 }
 /* A small muted "Hermes · time" / "You · time" above each turn, aligned with its message. */
@@ -120,6 +121,16 @@
 .rk-msg-prose .aui-md,
 .rk-msg-prose .aui-md :where(p, li) {
   color: inherit;
+}
+/* A link takes the plugin's link ink. The host's own is not checked against this surface: 1.35:1
+   in Cyberpunk light, under 3.3:1 in four more light looks. */
+.rk-msg-prose .aui-md a {
+  color: var(--rk-agent-text);
+}
+/* A table's cells break between words only, so a table wider than the message scrolls sideways in
+   its own box. The prose rule above would split its words to squeeze it in. */
+.rk-msg-prose :where(th, td) {
+  overflow-wrap: normal;
 }
 /* A partial result (#173): the words of a run that ended before finishing, boxed apart from an
    answer. The head and the prose share the content slot's indent, so the text stays in line. */
@@ -223,8 +234,8 @@
   color: var(--rk-text-secondary);
 }
 
-/* Composer: core's chat bar (rounded-2xl surface, stroke-secondary border, card fill, 2.375rem
-   row, 1.625rem round send button with arrow-up). */
+/* Composer: core's chat bar (rounded-2xl surface, stroke-secondary border, the host's composer
+   fill, its round primary button with arrow-up or the stop square). */
 .rk-composer-wrap {
   display: flex;
   flex-direction: column;
@@ -262,6 +273,224 @@
 }
 .rk-composer-note[data-tone='danger'] {
   color: var(--rk-danger-text);
+}
+/* Message Hermes (task chat parity): what waits sits on the composer's surface right above it,
+   oldest first, a few rows before it scrolls. The board's footer sits above both: its Stop is the
+   box's round button (StopControl.jsx), so only what else it says shows (why a Stop failed). */
+.rk-say-beside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.rk-say-beside .rk-agent-actions:empty,
+.rk-say-beside:not(:has(> :not(.rk-agent-actions:empty))) {
+  display: none;
+}
+.rk-say-dock {
+  display: flex;
+  flex-direction: column;
+}
+/* What waits, as the regular chat composer shows its queue (the host's status stack: its card,
+   header and row grid, apps/desktop/src/components/chat/status-stack.css). The card sits on the
+   box, inset from its sides, open at the bottom, on the composer's own fill. */
+.rk-queue {
+  --rk-queue-x: 0.75rem;
+  --rk-queue-icon: 0.8rem;
+  --rk-queue-gap: 0.375rem;
+  display: flex;
+  max-height: min(40vh, 14rem);
+  flex-direction: column;
+  overflow: hidden;
+  margin: 0 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-bottom: 0;
+  border-radius: var(--radius-2xl, 0.3rem) var(--radius-2xl, 0.3rem) 0 0;
+  background: var(--rk-composer-fill);
+}
+.rk-queue-trigger {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--rk-queue-gap);
+  border: 0;
+  background: transparent;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  text-align: left;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+}
+.rk-queue-trigger:hover {
+  color: var(--rk-text-primary);
+}
+.rk-queue-trigger:focus-visible,
+.rk-queue-btn:focus-visible,
+.rk-queue-retry:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-queue-caret {
+  flex-shrink: 0;
+}
+.rk-queue-glyph {
+  display: flex;
+  width: var(--rk-queue-icon);
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--rk-text-tertiary);
+}
+.rk-queue-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-queue-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rk-queue-row {
+  display: grid;
+  grid-template-columns: var(--rk-queue-x) var(--rk-queue-icon) minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--rk-queue-gap);
+  padding: 0.25rem 0.625rem 0.25rem 0.75rem;
+}
+.rk-queue-row:last-child {
+  padding-bottom: 0.375rem;
+}
+.rk-queue-row:hover {
+  background: var(--ui-row-hover-background);
+}
+/* The row open in the box: the host's inset ring in the composer's ring color. */
+.rk-queue-row[data-editing='true'] {
+  background: var(--ui-row-hover-background);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dt-composer-ring, var(--foreground)) 40%, transparent);
+}
+.rk-queue-dismiss {
+  display: flex;
+  height: 1rem;
+  justify-content: center;
+}
+.rk-queue-content {
+  min-width: 0;
+}
+.rk-queue-text {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 0.73rem;
+  line-height: 1rem;
+  overflow-wrap: break-word;
+  color: var(--rk-text-primary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.rk-queue-text[data-expanded='true'] {
+  display: block;
+  max-height: 10rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  white-space: pre-wrap;
+}
+.rk-queue-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.375rem;
+  margin-top: 0.125rem;
+  font-size: 0.64rem;
+  line-height: 0.875rem;
+  color: var(--rk-text-secondary);
+}
+.rk-queue-sub [data-tone='danger'] {
+  color: var(--rk-danger-text);
+}
+/* The host mixes its ring color into the muted ink here; the bounded primary ink keeps it legible
+   on every theme. */
+.rk-queue-editing {
+  color: var(--rk-text-primary);
+}
+/* A row's Edit and Steer show while the pointer is on the row or the keyboard is in it; a row
+   that needs the person (Retry) or is open in the box keeps them. */
+.rk-queue-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.125rem;
+  opacity: 0;
+}
+.rk-queue-row:hover .rk-queue-actions,
+.rk-queue-row:focus-within .rk-queue-actions,
+.rk-queue-actions[data-shown='true'] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .rk-queue-actions {
+    opacity: 1;
+  }
+}
+.rk-queue-btn {
+  display: inline-grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  place-items: center;
+  margin-top: -0.125rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+}
+.rk-queue-dismiss .rk-queue-btn {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+.rk-queue-btn:hover:not(:disabled) {
+  background: var(--ui-control-hover-background);
+  color: var(--rk-text-primary);
+}
+.rk-queue-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.rk-queue-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.rk-queue-btn[aria-expanded='true'] .rk-queue-chevron {
+  transform: rotate(180deg);
+}
+.rk-queue-retry {
+  height: 1.25rem;
+  margin-top: -0.125rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0 0.375rem;
+  font: inherit;
+  font-size: 0.66rem;
+  color: var(--rk-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.rk-queue-retry:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 /* Result files (ticket 172): the files a result handed back, just above Accept. The list scrolls
    past a few rows and an open preview past a third of the window, so the composer stays in view. */
@@ -360,31 +589,107 @@
   margin: 0 auto;
   object-fit: contain;
 }
+.rk-file-pdf {
+  display: block;
+  width: 100%;
+  height: min(30vh, 16rem);
+  border: 0;
+}
 .rk-file-wait {
   margin: 0;
   font-size: 0.75rem;
   color: var(--rk-text-secondary);
 }
-/* The send button keeps the same gap to the top, bottom and right edge of the box. With one line
-   of text it sits on that line's centre; a taller line (a bigger Chat Text Size) pushes it in by
-   --rk-send-inset on the bottom and right alike. Longer text grows the box upward and the button
-   stays on the last line. */
+/* A file a chat message names (task-chat-parity ticket 03): its preview opens under the message,
+   as wide as the thread, in the result files' box. */
+.rk-msg-file {
+  align-self: stretch;
+  margin-top: 0.375rem;
+}
+/* The regular chat composer's surface (ticket 05), from the host's own measures: its radius, its
+   pad (--composer-surface-pad-*), its row gap, its field heights and its fill, painted by the
+   host's backing layer (composerInputBacking reads --composer-fill). The border is the host's too:
+   the secondary stroke at rest and the composer ring while the caret is in the field, never the
+   blue focus ring (#237). The host draws both from a rule on its own element, so they are
+   repeated here.
+   The round button keeps the same gap to the top, bottom and right edge of the box (#238). With
+   one line of text it sits on that line's centre; a taller line (a bigger Chat Text Size) pushes
+   it in by --rk-send-inset on the bottom and right alike. Longer text grows the box upward and
+   the button stays on the last line. */
 .rk-composer {
   --rk-field-font: var(--conversation-text-font-size);
-  --rk-send-inset: max(0px, calc((var(--rk-field-font) * 1.375 + 0.5rem - 1.625rem) / 2));
+  --rk-pad-y: var(--composer-surface-pad-y, 0.3125rem);
+  --rk-control: var(--composer-control-primary-size, 1.625rem);
+  --rk-send-inset: max(0px, calc((var(--rk-field-font) * 1.5 + 0.5rem - var(--rk-control)) / 2));
+  --composer-fill: var(--rk-composer-fill);
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: var(--composer-row-gap, 0.25rem);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-2xl, 0.3rem);
+  padding: var(--rk-pad-y) calc(var(--rk-pad-y) + var(--rk-send-inset)) var(--rk-pad-y) calc(var(--composer-surface-pad-x, 0.5rem) + 0.125rem);
+}
+.rk-composer:has(.rk-composer-field:focus-visible) {
+  border-color: var(--dt-composer-ring, var(--foreground));
+}
+/* A waiting message open in the box: the host's edit strip (QueuedEditBanner) over the field,
+   with its Cancel and Save at the host's size. */
+.rk-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--dt-composer-ring, var(--foreground)) 32%, transparent);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--ui-row-hover-background);
+  padding: 0.25rem 0.5rem;
+}
+.rk-edit-label {
+  min-width: 0;
+  font-size: 0.7rem;
+  line-height: 1rem;
+  color: var(--rk-text-secondary);
+}
+.rk-edit-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+.rk-edit-banner .rk-edit-btn {
+  height: 1.5rem;
+  min-height: 0;
+  border-radius: 0.375rem;
+  padding: 0 0.5rem;
+  font-size: 0.68rem;
+}
+.rk-edit-banner .rk-edit-btn[data-act='cancel-edit'] {
+  color: var(--rk-text-primary);
+}
+/* Words on their way to Hermes are not typed over. */
+.rk-composer-field:read-only {
+  color: var(--rk-text-secondary);
+}
+.rk-composer-row {
   display: flex;
   align-items: flex-end;
-  gap: 0.25rem;
-  border: 1px solid var(--ui-stroke-secondary);
-  border-radius: 0.3rem;
-  background: var(--rk-composer-fill);
-  padding: 0.375rem calc(0.375rem + var(--rk-send-inset)) 0.375rem 0.625rem;
+  gap: var(--composer-control-gap, 0.25rem);
+}
+.rk-composer-controls {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: var(--composer-control-gap, 0.25rem);
+  margin-bottom: var(--rk-send-inset);
 }
 .rk-composer-field {
   min-width: 0;
   flex: 1;
-  min-height: 1.625rem;
-  max-height: 9.375rem;
+  min-height: var(--composer-input-min-height, 1.625rem);
+  max-height: var(--composer-input-max-height, 9.375rem);
   field-sizing: content;
   resize: none;
   border: 0;
@@ -392,7 +697,7 @@
   padding: 0.25rem 0.25rem 0.25rem 0;
   font: inherit;
   font-size: var(--rk-field-font);
-  line-height: 1.375;
+  line-height: 1.5;
   color: var(--rk-text-primary);
   outline: none;
 }
@@ -401,32 +706,647 @@
 .rk-composer-field::placeholder {
   color: var(--rk-text-tertiary);
 }
+/* The round button is the host's (PRIMARY_ICON_BTN): its size, fill, hover and the faded fill
+   while there is nothing to send. Only what that class leaves to the host's Button is set here.
+   The browser page has no host classes: dashboard.css paints the same button there. */
 .rk-send {
   display: inline-grid;
-  width: 1.625rem;
-  height: 1.625rem;
   flex-shrink: 0;
   place-items: center;
-  margin-bottom: var(--rk-send-inset);
   border: 0;
-  border-radius: 999px;
-  padding: 0;
-  background: var(--foreground);
-  color: var(--dt-background);
   cursor: pointer;
 }
-.rk-send:hover:not(:disabled) {
-  background: var(--rk-send-hover);
-}
-/* Core's send button (PRIMARY_ICON_BTN): faded while there is nothing to send. Core's voice button
-   takes that slot in an empty composer; this composer has no voice, so it shows the send state. */
 .rk-send:disabled {
   cursor: default;
-  background: var(--rk-send-disabled);
 }
 .rk-send:focus-visible {
   outline: 2px solid var(--rk-focus);
   outline-offset: 2px;
+}
+/* The regular chat's model and effort pills (ticket 06), first in the box's controls: the host's
+   composer pills (ModelPill, ReasoningPill) at its sizes, in the bounded inks. The model pill
+   gives way first: its name truncates, and under the compact width it is the chevron alone. */
+.rk-chat-pills {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: var(--composer-control-gap, 0.25rem);
+}
+.rk-chat-pill {
+  display: inline-flex;
+  height: var(--composer-control-size, 1.5rem);
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1rem;
+  color: var(--rk-text-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rk-chat-pill[data-pill='effort'] {
+  flex-shrink: 0;
+}
+.rk-chat-pill[data-compact] {
+  width: var(--composer-control-size, 1.5rem);
+  flex-shrink: 0;
+  justify-content: center;
+  padding: 0;
+}
+.rk-chat-pill:hover:not(:disabled),
+.rk-chat-pill[data-state='open'] {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-chat-pill:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+.rk-chat-pill:focus-visible,
+.rk-steer:focus-visible,
+.rk-queue-send:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rk-pill-caret {
+  width: 0.625rem;
+  height: 0.625rem;
+  flex-shrink: 0;
+  opacity: 0.5;
+}
+.rk-pill-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+.rk-pill-wait {
+  flex-shrink: 0;
+  opacity: 0.5;
+}
+/* The effort menu: the host's options rows (ModelOptionsContent) at its width. A row keeps the
+   host's own ink; the marked level shows its check. */
+.rk-effort-menu {
+  width: 13rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0;
+}
+.rk-effort-label {
+  padding: 0.25rem 0.625rem 0.125rem;
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rk-text-secondary);
+}
+.rk-effort-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+}
+.rk-effort-switch {
+  margin-left: auto;
+}
+/* The host's Refresh models row (dropdownMenuRow). */
+.rk-model-menu .rk-model-refresh {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+}
+/* The model menu's rows the host draws in its faint ink (--ui-text-tertiary): its search hint and
+   its footer (Refresh models, then Add custom model and Edit models), made readable as any Hermes
+   control on a plugin surface is (theme/controls.css); Everforest light drew them at 2.21:1. A
+   highlighted row takes the host's highlight there, and Add custom model keeps the host's full ink
+   while a name is typed for it. */
+:where(.rk-model-menu)
+  :where(.rk-model-refresh, .rk-model-refresh ~ [data-slot='dropdown-menu-item']:not([class~='text-foreground']), [data-slot='dropdown-menu-search'] input) {
+  --rk-host-ink: var(--ui-text-tertiary);
+}
+:where(.rk-model-menu) :where(.rk-model-refresh, .rk-model-refresh ~ [data-slot='dropdown-menu-item']:not([class~='text-foreground'])),
+:where(.rk-model-menu) :where([data-slot='dropdown-menu-search'] input)::placeholder {
+  color: var(--rk-readable);
+}
+.rk-effort-rule {
+  margin: 0.25rem 0;
+  background: var(--ui-stroke-tertiary, var(--ui-stroke-secondary));
+}
+.rk-effort-check {
+  display: inline-grid;
+  margin-left: auto;
+  padding-left: 0.5rem;
+  place-items: center;
+  color: transparent;
+}
+.rk-effort-check[data-on] {
+  color: currentColor;
+}
+/* Steer and Queue, left of the round button while Hermes works and the box has words: the
+   host's ghost icon buttons at the control size. Queue shows while the round button redirects. */
+.rk-steer,
+.rk-queue-send {
+  display: inline-grid;
+  width: var(--composer-control-size, 1.5rem);
+  height: var(--composer-control-size, 1.5rem);
+  flex-shrink: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-steer:hover:not(:disabled),
+.rk-queue-send:hover:not(:disabled) {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-steer:disabled,
+.rk-queue-send:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+/* Files and pictures in Message Hermes (ticket 07), from the regular chat's own measures
+   (context-menu.tsx, attachments.tsx, chat-drop-overlay.tsx): the "+" ghost button left of the
+   field, on the first line as the host keeps it; the Attach menu at the host's width; a pill per
+   file over the field, its Remove on hover or keyboard focus; and the sheet a drag of files shows
+   over the box. A pill whose bytes are gone takes the danger border. */
+.rk-say,
+.rk-reply {
+  position: relative;
+}
+.rk-composer[data-leading] {
+  padding-left: var(--rk-pad-y);
+}
+.rk-composer-leading {
+  display: flex;
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: max(0px, calc((var(--rk-field-font) * 1.5 + 0.5rem - var(--composer-control-size, 1.5rem)) / 2));
+}
+.rk-attach-btn {
+  display: inline-grid;
+  width: var(--composer-control-size, 1.5rem);
+  height: var(--composer-control-size, 1.5rem);
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-attach-btn:hover:not(:disabled),
+.rk-attach-btn[data-state='open'] {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-attach-btn:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+.rk-attach-btn:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 1px;
+}
+.rk-attach-input {
+  display: none;
+}
+.rk-attach-menu {
+  width: 15rem;
+  max-width: calc(100vw - 1rem);
+}
+.rk-attach-label {
+  padding: 0.125rem 0.5rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-secondary);
+}
+.rk-attach-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+.rk-attach-item-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+.rk-attachments-wrap {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.rk-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0.25rem 0.25rem 0;
+  list-style: none;
+}
+.rk-attachment {
+  position: relative;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.rk-attachment-pill {
+  display: flex;
+  max-width: 14rem;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 1rem;
+  background: var(--rk-fill-soft);
+  padding: 0.25rem 0.5rem 0.25rem 0.25rem;
+  color: var(--rk-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.rk-attachment-pill:hover,
+.rk-attachment-pill[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--rk-accent-mark) 45%, var(--ui-stroke-secondary));
+}
+.rk-attachment-pill:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 1px;
+}
+.rk-attachment[data-missing] .rk-attachment-pill {
+  border-color: color-mix(in srgb, var(--rk-danger-text) 55%, transparent);
+}
+.rk-attachment[data-missing] .rk-attachment-tile {
+  color: var(--rk-danger-text);
+}
+.rk-attachment-tile {
+  display: inline-grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 0.5rem;
+  background: var(--rk-fill-soft);
+  color: var(--rk-text-secondary);
+}
+.rk-attachment-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rk-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-attachment-remove {
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
+  place-items: center;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 999px;
+  background: var(--ui-surface-background, var(--dt-card));
+  padding: 0;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.rk-attachment:hover .rk-attachment-remove,
+.rk-attachment-remove:focus-visible,
+.rk-attachment:focus-within .rk-attachment-remove {
+  opacity: 1;
+}
+.rk-attachment-remove:hover {
+  color: var(--rk-text-primary);
+}
+.rk-attachment-remove:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 1px;
+}
+@media (hover: none), (pointer: coarse) {
+  .rk-attachment {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+  }
+  .rk-attachment-pill {
+    min-width: 0;
+  }
+  .rk-attachment-remove {
+    position: static;
+    flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    opacity: 1;
+  }
+}
+/* What went with a message, in the queue and the chat: a quiet chip per file. */
+.rk-attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rk-msg-you .rk-attachment-chips {
+  justify-content: flex-end;
+  max-width: 75%;
+}
+/* A kept reply's files over the field (ticket 11): fixed, so chips where the pills would be. */
+.rk-composer > .rk-attachment-chips {
+  margin: 0;
+  padding: 0.25rem 0.25rem 0;
+}
+.rk-attachment-chip {
+  display: inline-flex;
+  max-width: 12rem;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 999px;
+  padding: 0.0625rem 0.5rem 0.0625rem 0.375rem;
+  color: var(--rk-text-secondary);
+}
+.rk-attachment-chip .rk-attachment-name {
+  font-size: 0.68rem;
+}
+.rk-drop-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border: 1px dashed color-mix(in srgb, var(--dt-composer-ring, var(--foreground)) 55%, transparent);
+  border-radius: var(--radius-2xl, 0.75rem);
+  background: color-mix(in srgb, var(--dt-card) 82%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.rk-drop-sheet[data-over] {
+  opacity: 1;
+}
+.rk-drop-label {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .rk-drop-sheet,
+  .rk-attachment-remove {
+    transition: none;
+  }
+}
+
+/* The host's Queue icon at its small size (iconSize.sm, 14px). */
+.rk-queue-send svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+/* The host's stop glyph: a filled rounded square in the button's own ink. */
+.rk-stop-square {
+  display: block;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 0.1875rem;
+  background: currentColor;
+}
+/* Dictation (ticket 10), as the regular chat's voice controls: the mic is the host's ghost icon
+   button at the control size, held in the primary tint while it records (ACTIVE_ICON_BTN); its
+   stop glyph is .rk-stop-square's. */
+.rk-mic {
+  display: inline-grid;
+  width: var(--composer-control-size, 1.5rem);
+  height: var(--composer-control-size, 1.5rem);
+  flex-shrink: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-mic:hover:not(:disabled) {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-mic[data-active] {
+  background: color-mix(in srgb, var(--dt-primary) 14%, transparent);
+  color: var(--rk-text-primary);
+}
+.rk-mic:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+.rk-mic:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+/* The strip over the field while the mic is on (the host's VoiceActivity): a dot, what is
+   happening, the time and five bars that follow the voice. */
+.rk-voice {
+  display: flex;
+  height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-xl, 0.75rem);
+  background: var(--ui-row-hover-background);
+  padding: 0 0.625rem 0 0.375rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--rk-text-secondary);
+}
+.rk-voice-mark {
+  display: inline-grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--dt-primary) 14%, transparent);
+  color: var(--rk-text-primary);
+}
+.rk-voice-words {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.rk-voice-title {
+  overflow: hidden;
+  font-weight: 500;
+  color: var(--rk-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-voice-time {
+  flex-shrink: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--rk-text-tertiary);
+}
+.rk-voice-bars {
+  display: flex;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.1875rem;
+}
+.rk-voice-bar {
+  width: 0.1875rem;
+  border-radius: 9999px;
+  background: var(--rk-text-secondary);
+}
+/* The `@` list (ticket 10), as the regular chat's completion drawer: a card just over the box, inset
+   from its left, with a row per reference (its kind's icon, its name and where it is). */
+.rk-mentions {
+  position: absolute;
+  bottom: 100%;
+  left: 0.5rem;
+  z-index: 5;
+  width: 20rem;
+  max-width: calc(100% - 1rem);
+  max-height: min(22rem, calc(100vh - 8rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 0.25rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-2xl, 1rem);
+  background: color-mix(in srgb, var(--dt-card) 96%, transparent);
+  box-shadow: var(--shadow-nous, none);
+  padding: 0.25rem;
+  font-size: var(--conversation-tool-font-size, 0.75rem);
+  color: var(--rk-text-primary);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.rk-mentions-group {
+  padding: 0.125rem 0.5rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-secondary);
+}
+.rk-mentions-wait,
+.rk-mentions-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  color: var(--rk-text-secondary);
+}
+.rk-mentions-empty {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+}
+.rk-mentions-empty code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--rk-text-primary);
+}
+.rk-mention {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: default;
+}
+.rk-mention:hover,
+.rk-mention[data-highlighted] {
+  --rk-host-fill: var(--ui-bg-tertiary);
+  background: var(--rk-host-fill);
+}
+/* An earlier word's rows while the word's own are on their way: none can be taken. */
+.rk-mentions[aria-busy='true'] .rk-mention {
+  cursor: progress;
+}
+.rk-mention-icon {
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--ref-color, var(--rk-text-secondary));
+}
+.rk-mention-name {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-mention-meta {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rk-text-tertiary);
+}
+/* A tooltip that names its key, as the host's do: the name, the key beside it, and a second line
+   where the control costs something. */
+.rk-key-tip {
+  display: inline-flex;
+  max-width: 16rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+}
+.rk-key-tip-sub {
+  flex-basis: 100%;
 }
 /* Quick replies (#171): a question's choices as numbered rows on the composer's own surface, like
    the question pickers in T3 Code and Claude Code. "Type your own" swaps in the composer. */
@@ -709,6 +1629,19 @@
 .rk-shine {
   color: var(--rk-text-tertiary);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .rk-voice-bar {
+    transition: height 80ms linear;
+  }
+  .rk-voice-bars:not([data-active]) .rk-voice-bar {
+    animation: rk-voice-wait 1.2s ease-in-out infinite alternate;
+  }
+}
+@keyframes rk-voice-wait {
+  to {
+    opacity: 0.4;
+  }
+}
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .rk-shine {
     background-image:
@@ -735,4 +1668,171 @@
       calc(100% + 4.5rem) 0,
       0 0;
   }
+}
+/* The slash drawer (ticket 08): the regular chat composer's completion drawer
+   (completion-drawer.tsx, trigger-popover.tsx): a glassy card floating off the box's top edge,
+   inset from its left, over what waits above it. Group headers are small capitals; a row is an
+   icon in its kind's color, the name, and the description in the faint ink. */
+.rk-drawer {
+  position: absolute;
+  bottom: calc(100% + 0.25rem);
+  left: 0.5rem;
+  z-index: 50;
+  width: 20rem;
+  max-width: calc(100% - 1rem);
+  max-height: min(22rem, calc(100vh - 8rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-2xl, 1rem);
+  background: color-mix(in srgb, var(--dt-card) 72%, transparent);
+  -webkit-backdrop-filter: blur(0.75rem) saturate(1.12);
+  backdrop-filter: blur(0.75rem) saturate(1.12);
+  box-shadow: var(--shadow-nous);
+  padding: 0.25rem;
+  font-size: var(--conversation-tool-font-size, 0.8125rem);
+  color: var(--rk-text-primary);
+}
+.rk-drawer-group {
+  user-select: none;
+  padding: 0.5rem 0.5rem 0.125rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-tertiary);
+}
+.rk-drawer-group[data-first] {
+  padding-top: 0.125rem;
+}
+.rk-drawer-row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: var(--radius-md, 0.375rem);
+  padding: 0.25rem 0.5rem;
+  cursor: default;
+  user-select: none;
+  text-align: left;
+}
+.rk-drawer-row:hover,
+.rk-drawer-row[data-highlighted] {
+  --rk-host-fill: var(--ui-bg-tertiary);
+  background: var(--rk-host-fill);
+}
+.rk-drawer-icon {
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+  /* The host's reference colors: commands act (accent), skills change things (warm). */
+  color: color-mix(in srgb, var(--ui-accent) 82%, var(--rk-text-primary));
+}
+.rk-drawer-icon[data-ref='skill'] {
+  color: color-mix(in srgb, var(--ui-warm, var(--ui-accent)) 82%, var(--rk-text-primary));
+}
+.rk-drawer-name,
+.rk-drawer-about {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25rem;
+}
+.rk-drawer-name {
+  flex-shrink: 1;
+  font-weight: 500;
+  color: var(--rk-text-primary);
+}
+.rk-drawer-about {
+  flex: 1;
+  color: var(--rk-text-tertiary);
+}
+.rk-drawer-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  color: var(--rk-text-tertiary);
+}
+.rk-drawer-empty[data-stack] {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+}
+.rk-drawer-empty-title {
+  color: var(--rk-text-secondary);
+}
+.rk-drawer-mono {
+  font-family: var(--font-mono);
+  color: var(--rk-text-secondary);
+}
+/* What a slash command answered, right above the box until the next command or Close: the
+   regular chat prints it in its transcript in its mono face. */
+.rk-command {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0 0.5rem 0.375rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--rk-composer-fill);
+  padding: 0.25rem 0.25rem 0.375rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+.rk-command-head {
+  display: flex;
+  min-height: 1.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.rk-command-name {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--rk-text-primary);
+}
+.rk-command-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.rk-command-close {
+  display: inline-grid;
+  width: 1.375rem;
+  height: 1.375rem;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-command-close:hover {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-command-close:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-command-text {
+  max-height: min(30vh, 14rem);
+  overflow: auto;
+  margin: 0;
+  padding-right: 0.375rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--rk-text-secondary);
+}
+.rk-command[data-kind='hermes'] .rk-command-text {
+  font-family: inherit;
 }

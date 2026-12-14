@@ -16,8 +16,21 @@ One rule decides whether a handback answers the chat (``chat.standing``), by ide
 turn completed, nothing was steered into it, and no other prompt was claimed since. The tool
 settles with it at once when only its own turn is still running and the board's prompt is in
 Hermes' store; otherwise the run stays open until the chat is quiet, then settles with it or
-fails (stale, or unproven). Accept checks the same rule against the chat as it is then, and
+fails (stale or unproven). Accept checks the same rule against the chat as it is then, and
 also needs the handback's turn to have completed.
+
+A steer is the one exception (decided 2026-12-08, ADR 004). When the turn completed and the
+only thing wrong is a message steered into it (``standing`` says ``steered``), the attempt does
+not fail: the task holds the result with the run marked ``steered``. Accept refuses a marked
+run (``STEERED_RESULT``), the row offers Retry in its place (``recovery.refused_result``), and
+that Retry asks the chat for a result that covers every message (``STEERED_RETRY``). A steered
+turn that did not complete, or with a newer message after it, still fails (``STEERED``).
+
+A result settled at once can still be overtaken: its turn keeps running, and a message steered
+into it then is one the result may not cover. The board follows that message like any typed
+since (``typed_since``), so Accept leaves the card on the next look, before it is pressed: the
+attempt that follows the message holds the same result, marked the same way. Accept pressed
+first refuses and marks the result's run. Either way Retry asks for a result that covers it.
 
 Attempts started before chats ran as Hermes scheduled jobs. ``LegacyCron`` only drains those:
 it stops, settles and removes them, and never creates one.
@@ -43,11 +56,14 @@ from reminders_kanban.execution.chat import (
     NoReply,
     Turn,
     claimed,
+    fate,
+    late_steers,
     newest,
     pending,
     person,
     said,
     standing,
+    steered_into,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,9 +81,19 @@ ORPHAN_LIMIT = 2 * 3600
 ORPHAN_CHECK = 60
 STALE = ("Hermes answered a newer message after this, without a new result. Retry to update "
          "the result.")
-UNPROVEN = ("Hermes could not show that this result answers the newest message in this chat (a "
-            "message was steered into its turn, or the turn did not finish). Retry to get one "
-            "that does.")
+RESULT_MESSAGE_MISSING = ("Hermes could not recover the last message. Open the original Hermes "
+                          "chat and send it again.")
+UNPROVEN = ("Hermes could not show that this result answers the newest message in this chat "
+            "(its turn did not finish). Retry to get one that does.")
+# When the person's own steered message is why (``chat.steered_into``): Hermes cannot show the
+# agent read it before handing back. Accept's words for a result held for that reason
+# (``STEERED_RESULT``), and the error of a steered attempt that fails for more than the steer.
+STEERED = ("You steered a message in while Hermes was working, so its result may not cover it. "
+           "Retry to get one that does.")
+# The same, when the words went into that turn through the popup's Redirect (``typed.redirect``):
+# said as what the person did (``REDIRECTED_RESULT``).
+REDIRECTED = ("You redirected Hermes while it was working, so its result may not cover what you "
+              "sent. Retry to get one that does.")
 LOST_TURN = ("Hermes lost track of this message before it could confirm the result. "
              "Choose Open in Hermes and check what already happened. Use Discard on the lost "
              "message, then send only what still needs doing. Discard keeps your chat history.")
@@ -155,9 +181,10 @@ def ran_jobs(conn):
 
 def handback():
     return [
-        f"When you are done, call the {FINISH} tool once with the result in plain words. If you "
+        f"When you are done, call the {FINISH} tool once with the result. If you "
         f"cannot go on without an answer only the person can give, call the {ASK} tool with one "
         "clear question instead, and stop. Do not use the clarify tool for that.",
+        FORMAT,
         CHOICES,
         "These tools are not listed directly: call them through tool_call, for example "
         f'tool_call {{"calls": [{{"name": "{FINISH}", "arguments": {{"summary": "..."}}}}]}}.',
@@ -167,6 +194,10 @@ def handback():
     ]
 
 
+# The person reads the result where a chat reply would show, through the same Markdown renderer.
+FORMAT = ("Write the result the way you would answer in a chat: plain language, with Markdown "
+          "(lists, tables, headings, links, code) wherever it makes the answer easier to read. "
+          "It is shown formatted, like a chat reply.")
 # Quick replies (#155): the person picks one with a click, or still types their own answer.
 CHOICES = (f"Only when the question is a real choice between a few answers, also pass {ASK} "
            "choices: 2 to 6 different short answers (up to 80 characters each) the person can "
@@ -211,14 +242,32 @@ class IssuerReply:
 
 
 @dataclass(frozen=True)
+class ResultUpdate:
+    """A deliberate request for a fresh result in the task's original chat."""
+
+    session_id: str
+    admission_id: str
+    text: str
+    last_admission: str
+
+    def prompt(self):
+        return f"{UPDATE_RESULT}\n\nMessage from the person:\n{self.text}"
+
+
+@dataclass(frozen=True)
 class PickupPrompt:
     """The first automatic prompt may be sent only while this guard grants it."""
 
     submitting: AbstractContextManager[bool]
 
 
-class _PickupHeld(Exception):
-    """The task keeps its place and its empty chat for a later pass."""
+class _DispatchHeld(Exception):
+    """Keep the authorized prompt queued for a later pass."""
+
+
+class _UpdateSuperseded(Exception):
+    def __init__(self, prompt):
+        self.prompt = prompt
 
 
 @dataclass
@@ -236,8 +285,9 @@ class PendingChat:
         self.request = request
 
 
-def prompt(task, comments):
-    """The chat's first message: the whole task, with anything from before the chat existed."""
+def prompt(task, comments, files=None):
+    """The chat's first message: the whole task, with anything from before the chat existed.
+    ``files``: what went with each reply (``board.reply_files``), named on its line."""
     lines = [
         "A person handed you this task from their Apple Reminders. Do it now, on your own.",
         "",
@@ -252,9 +302,15 @@ def prompt(task, comments):
         # The newest message is the instruction for this attempt: put it last and say so,
         # or the agent redoes the original task and ignores what the person just asked.
         lines += ["", "Earlier in this task the person wrote:"]
-        lines += [f"- {c.body.strip()}" for c in said]
+        lines += ["- " + " ".join(part for part in (c.body.strip(), _sent_with(files, c))
+                                   if part) for c in said]
         lines += ["", LATEST]
     return "\n".join(lines + [""] + handback())
+
+
+def _sent_with(files, comment):
+    named = [f["name"] for f in (files or {}).get(comment.id, ())]
+    return f"(attached: {', '.join(named)})" if named else ""
 
 
 LATEST = ("The last line above is what the person wants now. Do exactly that. If it is a new "
@@ -262,23 +318,30 @@ LATEST = ("The last line above is what the person wants now. Do exactly that. If
           "repeating or tweaking your earlier work.")
 
 
-def follow_up(new, superseded=False):
+def follow_up(new, superseded=False, steered=False):
     """A later turn in the same chat: only what changed since the last turn. A reply or change
     request is the person's own words and nothing else, so it reads in the chat like a message
     typed there; the standing instructions are in the first message (``LATER``) and in every
     turn's context (``STANDING``). ``superseded``: the last attempt handed back a result that a
-    newer message in the chat outran (Retry)."""
+    newer message in the chat outran (Retry). ``steered``: a message was steered into the turn
+    that handed its result back (``STEERED``), held on the card or failed."""
     if new:
         return "\n\n".join(c.body.strip() for c in new)
-    return SUPERSEDED if superseded else RETRY
+    return STEERED_RETRY if steered else SUPERSEDED if superseded else RETRY
 
 
 # The board's own retry prompts: the only later prompts that are not the person's words, so the
 # chat preview never shows them as something the person said (``chat_preview.entries``).
 SUPERSEDED = ("Your last result came before a newer message in this chat was answered. Hand back "
               "a result that covers the newest message in this chat now.")
+UPDATE_RESULT = ("Review what happened in this chat and hand back an updated result for the "
+                 "message below. Do not perform writes or repeat completed work. Say what is "
+                 "complete and what still needs checking.")
 RETRY = ("Your last attempt at this task ended without handing anything back. Try the task "
          "again now.")
+STEERED_RETRY = ("A message was steered into your last turn, so the board could not tell whether "
+                 "your result covered it. Hand back a result that covers every message in this "
+                 "chat now.")
 
 
 def _submitted(conn, run_id, **fields):
@@ -316,11 +379,13 @@ def conclude(conn, chats, run_id, session_id):
 
 
 def unaccounted(conn, task_id):
-    """The task's board submits whose fate Hermes has not shown: no answer came, and they were
-    not refused. A stop must account for each before it counts."""
-    return [m["submit"] for m in ((r.metadata or {}) for r in board.list_runs(conn, task_id))
-            if (m.get("submit") or {}).get("request") and not m["submit"].get("admission")
-            and not m["submit"].get("refused")]
+    """The task's board submits and popup messages (``says``, ``typed.send``) whose fate Hermes
+    has not shown: no answer came, and they were not refused. A stop must account for each
+    before it counts."""
+    return [submit for m in ((r.metadata or {}) for r in board.list_runs(conn, task_id))
+            for submit in (m.get("submit"), *(m.get("says") or ()))
+            if (submit or {}).get("request") and not submit.get("admission")
+            and not submit.get("refused")]
 
 
 def may_have_prompted(run):
@@ -333,6 +398,18 @@ def board_requests(conn, task_id):
     """The request ids of every prompt the board sent in the task's chat."""
     return {m["submit"]["request"] for m in ((r.metadata or {}) for r in board.list_runs(
         conn, task_id)) if (m.get("submit") or {}).get("request")}
+
+
+def said_requests(conn, task_id):
+    """The request ids of every message the person sent from the task's popup (``says``)."""
+    return {said["request"] for m in ((r.metadata or {}) for r in board.list_runs(
+        conn, task_id)) for said in m.get("says") or () if said.get("request")}
+
+
+def removed(conn, task_id):
+    """The admission ids of the messages the person took back from the popup (``removed``)."""
+    return {admission for r in board.list_runs(conn, task_id)
+            for admission in (r.metadata or {}).get("removed") or ()}
 
 
 def covered(conn, task_id):
@@ -352,15 +429,42 @@ def covered(conn, task_id):
     return ids
 
 
+def superseding_message(prompts, handback, board_submits):
+    """The newer human turn that left a previously completed handback stale, if proven."""
+    if not handback or handback.get("kind") != FINISH or standing(prompts, handback) != "stale":
+        return None
+    last = newest(prompts)
+    if (last is None or last["status"] != "terminal"
+            or last.get("outcome") not in {"completed", "failed"}
+            or not person(last) or last.get("request_id") in board_submits):
+        return None
+    last_claim = [last["admission_id"], last["generation"]]
+    claim = handback["claim"]
+    if last_claim in (handback.get("seen") or ()) or not any(
+        p["admission_id"] == claim["admission"] and p["generation"] == claim["generation"]
+        and p["status"] == "terminal" and p.get("outcome") == "completed" for p in prompts
+    ):
+        return None
+    return last
+
+
+def result_update_pin(session_id, prompt):
+    return {"session_id": session_id, "admission_id": prompt["admission_id"]}
+
+
 def _seen(prompts):
     return [p["admission_id"] for p in prompts if claimed(p)]
 
 
-def typed_since(conn, task, prompts):
+def typed_since(conn, task, prompts, *, include_failed=False):
     """Messages a person sent in the task's chat since the task last settled: not the board's
     own prompts, not Hermes waking the chat (a background process's notice), and covered by no
-    run. Only those still to run or running, or whose turn completed: one withdrawn or
-    interrupted before the board saw it changes nothing.
+    run. Only those still to run or running, whose turn completed, or that a turn took and
+    completed after (``steered``: a result that turn handed back earlier may not cover it); one
+    withdrawn or interrupted before the board saw it changes nothing. One exception: a message
+    steered into the turn of the result on the card after that result showed, which that turn
+    took and then did not finish (``interrupted``). The result's own turn failed with the
+    person's message in it, so the attempt that follows the message fails (``_advance``).
 
     A store from before the board followed typed turns has runs that ended without ``seen``: the
     first look counts everything that already ended in the chat as covered, once, so an old
@@ -372,10 +476,28 @@ def typed_since(conn, task, prompts):
         _note(conn, latest.id, seen=[p["admission_id"] for p in prompts
                                      if p["status"] == "terminal"])
     known, requests = covered(conn, task.id), board_requests(conn, task.id)
+    shown = (latest.metadata or {}).get("handback") if (
+        task.status == "review" and latest is not None
+        and latest.outcome == "review_requested") else None
+    late = {p["admission_id"] for p in late_steers(prompts, shown)
+            if fate(p) == "interrupted"} if shown else set()
+    fates = ("completed", "steered", "failed") if include_failed else ("completed", "steered")
     return [p for p in prompts
             if person(p) and p.get("request_id") not in requests
             and p["admission_id"] not in known
-            and (pending(p) or (claimed(p) and p.get("outcome") == "completed"))]
+            and (pending(p) or (claimed(p) and fate(p) in fates)
+                 or p["admission_id"] in late)]
+
+
+def last_answerable_message(conn, task_id, prompts):
+    requests = board_requests(conn, task_id)
+    return newest([p for p in prompts if person(p) and p.get("request_id") not in requests
+                   and p["status"] == "terminal" and p.get("outcome") in {"completed", "failed"}])
+
+
+def replacement_message(conn, task, prompts, admission_id):
+    return next((p for p in typed_since(conn, task, prompts, include_failed=True)
+                 if p["admission_id"] != admission_id), None)
 
 
 def adopt(conn, chats, task, prompts=None):
@@ -417,13 +539,15 @@ class Runner:
         self.chats = chats or Chats(path.parent.parent)
         self.cron = cron or LegacyCron()
 
-    def start(self, conn, task_id, profile, *, reply=None, pickup=None):
+    def start(self, conn, task_id, profile, *, reply=None, pickup=None, result_update=None):
         task = board.get_task(conn, task_id)
         if task is None or task.status not in {"ready", "todo"}:
             return None
-        run_id = None if pickup else board.start_run(conn, task_id, profile)
-        if not pickup and run_id is None:
-            return None
+        run_id = None
+        if not (pickup or result_update):
+            run_id = board.start_run(conn, task_id, profile)
+            if run_id is None:
+                return None
         comments = board.list_comments(conn, task_id)
         said = replies(comments)
         sent = {}
@@ -433,18 +557,42 @@ class Runner:
             # Before anything is sent: the submit is on record, so any process can account for
             # it, with the newest reply it carries. Those count as sent once Hermes' store shows
             # the prompt (``_sent_through``); a refused or never-taken one leaves them unsent.
-            if reply and chat_id not in self.chats.keys(reply.session_id):
+            original = reply or result_update
+            if original and chat_id not in self.chats.keys(original.session_id):
                 raise ChatMissing("The original task chat is no longer available.")
             if pickup and not gate.enter_context(pickup.submitting):
-                raise _PickupHeld
+                raise _DispatchHeld
             with board.write_txn(conn):
                 if run_id is None:
                     run_id = board.start_run(conn, task_id, profile)
                     if run_id is None:
-                        raise _PickupHeld
-                sent.update(submit, through=reply.comment.id if reply else
-                            max((c.id for c in said), default=0))
-                _note(conn, run_id, submit=dict(sent))
+                        raise _DispatchHeld
+                through = reply.comment.id if reply else max((c.id for c in said), default=0)
+                sent.update(submit, through=0 if result_update else through)
+                if result_update:
+                    sent["result_update"] = result_update.admission_id
+                    _note(conn, run_id, result_update={
+                        "session_id": result_update.session_id,
+                        "admission_id": result_update.admission_id,
+                    }, submit=dict(sent))
+                else:
+                    _note(conn, run_id, submit=dict(sent))
+            if result_update:
+                # Hermes has no conditional prompt.submit. Check after local writes at the
+                # gateway call boundary, including turns that arrived during start_run.
+                try:
+                    if chat_id not in self.chats.keys(result_update.session_id):
+                        raise _DispatchHeld
+                    prompts = self.chats.prompts(result_update.session_id)
+                except ChatUnavailable as exc:
+                    raise _DispatchHeld from exc
+                replacement = replacement_message(conn, task, prompts, result_update.admission_id)
+                if replacement:
+                    raise _UpdateSuperseded(replacement)
+                last = newest(prompts)
+                if (any(pending(p) for p in prompts) or not last
+                        or last["admission_id"] != result_update.last_admission):
+                    raise _DispatchHeld
 
         def bind(chat_id, submit):
             # A new chat is the task's before its first prompt goes out, so the agent's first
@@ -459,37 +607,66 @@ class Runner:
             if refused:
                 raise ChatUnavailable(refused)
             request = uuid.uuid4().hex
-            if reply:
+            # The replies this turn carries: their files and pictures go with it.
+            carried = []
+            files = board.reply_files(conn, task_id)
+            if result_update:
+                if task.session_id != result_update.session_id:
+                    raise ChatMissing("The original task chat is no longer linked.")
+                text = result_update.prompt()
+                options = dict(session_id=result_update.session_id, ready=ready)
+            elif reply:
                 if task.session_id != reply.session_id:
                     raise ChatMissing("The original task chat is no longer linked.")
                 # Never fall back to a new chat or a retry prompt after the issuer gave up pickup.
                 text, options = reply.comment.body, dict(session_id=reply.session_id, ready=ready)
+                carried = [reply.comment]
             elif task.session_id and self.chats.exists(task.session_id):
                 earlier = [r for r in board.list_runs(conn, task_id) if r.id != run_id]
                 if pickup or not any(may_have_prompted(run) for run in earlier):
                     # A held first pickup bound this empty chat. An explicit Delegate can
                     # also release it, and must send the original task in that same chat.
-                    text = prompt(task, comments)
+                    text, carried = prompt(task, comments, files), said
                 else:
                     seen = self._sent_through(conn, task, run_id)
                     superseded = earlier[-1].outcome == "review_requested"
-                    text = follow_up([c for c in said if c.id > seen], superseded)
+                    steered = bool((earlier[-1].metadata or {}).get("steered"))
+                    carried = [c for c in said if c.id > seen]
+                    text = follow_up(carried, superseded, steered)
                 options = dict(session_id=task.session_id, ready=ready)
             else:
                 # No chat yet, or the person deleted it: a new one gets the whole task.
                 board.bind_chat(conn, task_id, None, None)
-                text = prompt(task, comments)
-                options = dict(title=task.title, ready=bind, launch=self._launch_settings())
+                text, carried = prompt(task, comments, files), said
+                options = dict(title=task.title, ready=bind, launch=self._launch_settings(task))
                 saved = conn.execute("SELECT request FROM rk_pending_chat WHERE task_id=?",
                                      (task_id,)).fetchone()
                 if pickup or saved:
                     options["creation"] = PendingChat(conn, task_id,
                                                       json.loads(saved[0]) if saved else None)
+            held = board.held_files(conn, [c.id for c in carried if c.id in files])
+            if any(item["data"] is None for item in held):
+                raise ChatUnavailable("A file sent with a reply is no longer held.")
+            if held:
+                options["attachments"] = held
             # ready() enters the guard after session/model setup. Keep it through the
             # gateway's submit response, including a lost response.
             with ExitStack() as gate:
-                turn = self.chats.begin(text, request=request, **options)
-        except _PickupHeld:
+                try:
+                    turn = self.chats.begin(text, request=request, **options)
+                except ChatUnavailable:
+                    if result_update and run_id is None:
+                        return None  # Attach failed before ready() could record or send a prompt.
+                    raise
+        except _UpdateSuperseded as exc:
+            return self.follow_result_update(conn, task, exc.prompt, unsent_run=run_id)
+        except _DispatchHeld:
+            if result_update and run_id is not None:
+                # This exception came from ready(), before Hermes could receive the submit.
+                with board.write_txn(conn):
+                    _note(conn, run_id, submit=dict(sent, refused=True))
+                    board.schedule_task(conn, task.id, expected_run_id=run_id)
+                    board.unblock_task(conn, task.id)
             return None
         except ChatUnavailable as exc:
             if run_id is None:
@@ -507,14 +684,36 @@ class Runner:
         self._launch(run_id, turn)
         return run_id
 
-    def _launch_settings(self):
-        try:
-            from reminders_kanban import agent_settings
+    def follow_newer_result_update(self, conn, task, prompts, admission_id):
+        """Follow a human turn in the existing chat without submitting a prompt."""
+        if replacement := replacement_message(conn, task, prompts, admission_id):
+            return self.follow_result_update(conn, task, replacement)
+        return None
 
-            return agent_settings.launch(self.path.parent.parent)
+    def follow_result_update(self, conn, task, prompt, *, unsent_run=None):
+        """Watch the person's newer turn in place of an update the board never sent."""
+        pin = result_update_pin(task.session_id, prompt)
+        typed = {"admission": pin["admission_id"], "text": said(prompt)[:4000]}
+        if unsent_run is None:
+            run_id = board.adopt_run(conn, task.id, typed, covered, result_update=pin)
+        else:
+            run_id = unsent_run
+            _note(conn, run_id, submit=None, typed=typed, result_update=pin)
+        if run_id:
+            self._launch(run_id, typed_turn(self.chats, task, board.get_run(conn, run_id)))
+        return run_id
+
+    def _launch_settings(self, task):
+        """This Mac's model and reasoning, with the model picked for this one task on top."""
+        from reminders_kanban import agent_settings
+
+        chosen = None
+        try:
+            chosen = agent_settings.task_launch(json.loads(task.launch)) if task.launch else None
+            return agent_settings.launch(self.path.parent.parent, chosen)
         except Exception:
             logger.warning("reminders-kanban: agent settings could not be read", exc_info=True)
-            return None
+            return chosen
 
     def _sent_through(self, conn, task, run_id):
         """The newest reply an earlier prompt carried that reached the agent: Hermes' store shows
@@ -578,14 +777,20 @@ class Runner:
                 p["status"] in LIVE or p.get("outcome") == STEERING for p in prompts):
             # The board's prompt may still land or is running, or another turn in the chat (one
             # the person typed) may still hand back. Only Hermes' store ends the wait.
+            if (run.metadata or {}).get("result_update") and status in ("unconfirmed", *LIVE):
+                return False  # Hermes may still accept or finish this same update.
             if not (orphan and waited >= ORPHAN_LIMIT):
                 return False
             return board.block_task(conn, run.id, kind="failed", reason=failed,
                                     error="Hermes stopped answering during this run.") or True
         handback = (run.metadata or {}).get("handback")
         verdict = standing(prompts, handback) if handback else None
-        if verdict == "current":
-            _note(conn, run.id, seen=_seen(prompts))
+        if verdict in ("current", "steered"):
+            # ``steered``: the turn completed and only a steered message stands between this
+            # result and the chat. The task holds it; the mark on the run makes Accept refuse it
+            # and the card offer Retry, which asks for a result that covers that message.
+            _note(conn, run.id, seen=_seen(prompts), **({"steered": True}
+                                                        if verdict == "steered" else {}))
             settle_handback(conn, run.id, handback)
             return True
         if verdict in (None, "stale"):
@@ -594,23 +799,78 @@ class Runner:
                     return True
             except ChatUnavailable:
                 return False  # Hermes cannot say now: look again later.
+        typed = ((run.metadata or {}).get("typed") or {}).get("admission")
+        shown = self._shown(conn, run) if typed else None
+        steered = False
         if watched == "unknown":
             error = LOST_TURN
+        elif typed and any(p["admission_id"] == typed and (
+                fate(p) == "steered" or (fate(p) == "interrupted" and p in late_steers(
+                    prompts, shown))) for p in prompts):
+            # The message this attempt follows went into a turn that had already shown its
+            # result. Only that, and the turn completed: this attempt holds the same result,
+            # marked as above.
+            if shown and standing(prompts, shown) == "steered":
+                _note(conn, run.id, handback=shown, steered=True, seen=_seen(prompts))
+                settle_handback(conn, run.id, shown)
+                return True
+            # Anything more (that turn did not finish, a newer message ran): it fails.
+            error, steered = STEERED, True
         elif handback:
             # A newer message ran after it with nothing newer back, or Hermes cannot show it
             # answers the chat (a lost turn, a steer into its turn, a turn that did not finish).
             error = STALE if verdict == "stale" else UNPROVEN
-        _note(conn, run.id, seen=_seen(prompts))
-        board.block_task(conn, run.id, kind="failed", reason=failed,
-                         error=error or "Hermes finished without handing back a result.")
+            if verdict != "stale" and steered_into(prompts, handback):
+                # Said in the person's terms, and kept on the run: its Retry asks for a result
+                # that covers the steered message.
+                error = REDIRECTED if handback.get("redirected") else STEERED
+                steered = True
+        with board.write_txn(conn):
+            current = board.get_run(conn, run.id)
+            if (current.metadata or {}).get("handback") != handback:
+                return False
+            fields = {"seen": _seen(prompts)}
+            if steered:
+                fields["steered"] = True
+            newer = None
+            if verdict == "stale" and watched != "unknown":
+                newer = superseding_message(prompts, handback, board_requests(conn, run.task_id))
+            elif watched != "unknown" and all(
+                (current.metadata or {}).get(key) for key in ("typed", "result_update")
+            ):
+                last = newest(prompts)
+                if last and not pending(last) and last == last_answerable_message(
+                    conn, run.task_id, prompts
+                ):
+                    newer = last
+            if verdict == "stale" and not (current.metadata or {}).get("result_update"):
+                fields["result_update"] = None
+            if newer:
+                task = board.get_task(conn, run.task_id)
+                fields["result_update"] = result_update_pin(task.session_id, newer)
+                if not said(newer).strip():
+                    error = RESULT_MESSAGE_MISSING
+            _note(conn, run.id, **fields)
+            board.block_task(conn, run.id, kind="failed", reason=failed,
+                             error=error or "Hermes finished without handing back a result.")
         return True
+
+    def _shown(self, conn, run):
+        """The handback the card showed when this followed attempt began: the attempt before
+        it, if that one ended with its result or question up. Else None."""
+        earlier = [r for r in board.list_runs(conn, run.task_id) if r.id < run.id]
+        last = earlier[-1] if earlier else None
+        if last is None or last.outcome not in ("review_requested", "blocked"):
+            return None
+        return (last.metadata or {}).get("handback")
 
     def _refresh(self, conn, run, prompts):
         """A turn the person typed that ran last and ended without a handback (a quick question,
         "is it dry yet?"): its reply, as Hermes stored it, is the attempt's result. Only on
         Hermes' positive word, by the same rule as any handback (``chat.standing``): the turn
-        completed, nothing was steered into it, no other prompt is waiting, and it is the newest
-        turn the chat ran. True once settled. Raises ``ChatUnavailable``."""
+        completed, no other prompt is waiting, and it is the newest turn the chat ran. A message
+        steered into that turn holds the reply for Retry, as it holds a handback (``_advance``).
+        True once settled. Raises ``ChatUnavailable``."""
         last = newest(prompts)
         if (last is None or last.get("outcome") != "completed" or not person(last)
                 or last.get("request_id") in board_requests(conn, run.task_id)):
@@ -618,14 +878,16 @@ class Runner:
         text = self.chats.reply(last["admission_id"])
         if not text:
             return False
-        reply = {"kind": FINISH, "text": text[:20000], "reply": True,
+        reply = {"kind": FINISH, "text": text[:20000], "reply": True, "reply_validated": True,
                  "claim": {"admission": last["admission_id"], "generation": last["generation"],
                            "session": last["target_session_id"]},
                  "seen": sorted([p["admission_id"], p["generation"]] for p in prompts
                                 if claimed(p))}
-        if standing(prompts, reply) != "current":
+        verdict = standing(prompts, reply)
+        if verdict not in ("current", "steered"):
             return False
-        _note(conn, run.id, handback=reply, seen=_seen(prompts))
+        _note(conn, run.id, handback=reply, seen=_seen(prompts),
+              **({"steered": True} if verdict == "steered" else {}))
         return settle_handback(conn, run.id, reply)
 
     def reconcile(self, conn):

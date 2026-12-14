@@ -3,7 +3,7 @@
   // src/task-link/dashboard/react.js
   var React = globalThis.__HERMES_PLUGIN_SDK__?.React;
   var react_default = React;
-  var { createContext, createElement, Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } = React ?? {};
+  var { cloneElement, createContext, createElement, Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } = React ?? {};
 
   // src/theme/list-color.js
   var PALETTE = [
@@ -97,8 +97,69 @@
     full: "Hermes can't read Reminders. Unlock the Mac running Hermes, or allow RK Reminders Helper in System Settings \u2192 Privacy & Security \u2192 Reminders."
   };
 
-  // src/lib/delegation-outcomes.js
+  // src/lib/state.js
+  var SupersededError = class extends Error {
+    constructor() {
+      super("Response belongs to a previous Hermes connection");
+      this.name = "SupersededError";
+    }
+  };
+  var REQUEST_TIMEOUT_MS = 9e4;
+  function classifyError(error) {
+    if (error instanceof SupersededError || error?.name === "SupersededError") return { kind: "superseded" };
+    const message = String(error?.message ?? error ?? "");
+    const status = Number(error?.statusCode) || Number(/^(\d{3}):/.exec(message)?.[1]) || null;
+    if (status === 401 || status === 403) return { kind: "auth", status };
+    if (status === 404 || /got HTML|endpoint is likely missing/i.test(message)) return { kind: "backend_missing", status };
+    if (status === 422) return { kind: "bad_request", status };
+    const timedOut = !status && message.includes(`Timed out connecting to Hermes backend after ${REQUEST_TIMEOUT_MS}ms`) && !/\b\d{3}: /.test(message);
+    return timedOut ? { kind: "unavailable_host", status, timedOut } : { kind: "unavailable_host", status };
+  }
   var PROBLEMS = {
+    unavailable_host: {
+      title: "Can't reach Hermes",
+      body: "The Mac running this Hermes profile is not answering. Your list choices are kept.",
+      action: "Try again"
+    },
+    auth: {
+      title: "Sign in to Hermes again",
+      body: "This connection needs you to sign in before it can read your board.",
+      action: "Try again"
+    },
+    backend_missing: {
+      title: "Reminders Kanban is off for this profile",
+      body: "Turn on the Reminders Kanban plugin for this Hermes profile, then restart Hermes.",
+      action: "Try again"
+    },
+    bad_request: {
+      title: "Hermes didn't accept that selection",
+      body: "Choose your lists again.",
+      action: "Choose lists"
+    },
+    access_denied: {
+      title: ACCESS.title,
+      body: ACCESS.body,
+      action: "Check again"
+    },
+    read_failure: {
+      title: "Couldn't read your reminders",
+      body: "Nothing was changed.",
+      action: "Try again"
+    },
+    list_unavailable: {
+      title: "A selected list is gone",
+      body: "It was deleted or is no longer shared with this Mac. Choose your lists again.",
+      action: "Choose lists"
+    },
+    persistence_failed: {
+      title: "Couldn't save your setup",
+      body: "Hermes couldn't write this board's settings, so your list choice wasn't saved.",
+      action: "Try again"
+    }
+  };
+
+  // src/lib/delegation-outcomes.js
+  var PROBLEMS2 = {
     inactive: "Turn on agent pickup first.",
     select_lists: "Choose a list for the board first.",
     owner_board_unavailable: "This Hermes isn't set up for agent work yet.",
@@ -113,7 +174,7 @@
     auth: "Sign in to Hermes again.",
     backend_missing: "Reminders Kanban is off for this profile."
   };
-  var FOR_GOOD = [/answered a newer message after this/, /cannot show this result answers the newest message/, /chat for this task was removed/];
+  var FOR_GOOD = [/answered a newer message after this/, /cannot show this result answers the newest message/, /steered a message in while Hermes was working/, /redirected Hermes while it was working/, /chat for this task was removed/];
   function acceptRefusal(answer) {
     const reason2 = String(answer?.reason ?? "");
     return answer?.status === "attention" && FOR_GOOD.some((pattern) => pattern.test(reason2)) ? reason2 : null;
@@ -173,15 +234,21 @@
       return null;
     }
   }
-  function resolverPath(dest, occurrence = dest.occurrence) {
+  function taskPath(dest, occurrence = dest.occurrence, ...parts) {
     const query = new URLSearchParams({ profile: dest.profile });
     if (occurrence) query.set("occurrence", occurrence);
-    return `/task-links/${encodeURIComponent(dest.owner)}/${encodeURIComponent(dest.link)}?${query}`;
+    const path = [dest.owner, dest.link, ...parts].map(encodeURIComponent).join("/");
+    return `/task-links/${path}?${query}`;
   }
-  function chatPath(dest, occurrence = dest.occurrence) {
-    const [path, query] = resolverPath(dest, occurrence).split("?");
-    return `${path}/chat?${query}`;
-  }
+  var resolverPath = (dest, occurrence) => taskPath(dest, occurrence);
+  var chatPath = (dest, occurrence, ...parts) => taskPath(dest, occurrence, "chat", ...parts);
+  var messagesPath = (dest, occurrence) => chatPath(dest, occurrence, "messages");
+  var messagePath = (dest, occurrence, id) => chatPath(dest, occurrence, "messages", id);
+  var blockedPath = (dest, occurrence) => chatPath(dest, occurrence, "blocked");
+  var mentionsPath = (dest, occurrence, word) => `${chatPath(dest, occurrence, "mentions")}&${new URLSearchParams({ word })}`;
+  var chatCommandsPath = (dest, occurrence, chat) => chatPath(dest, occurrence, "commands") + (chat ? `&chat=${encodeURIComponent(chat)}` : "");
+  var transcribePath = (dest) => `/chat/transcribe?${new URLSearchParams({ profile: dest.profile })}`;
+  var voicePath = (dest) => `/chat/voice?${new URLSearchParams({ profile: dest.profile })}`;
   function pagePath(dest, occurrence = dest.occurrence) {
     const query = new URLSearchParams({ owner: dest.owner, link: dest.link, profile: dest.profile });
     if (occurrence) query.set("occurrence", occurrence);
@@ -232,14 +299,12 @@
       action: "Try again"
     }
   };
-  function classifyLinkError(error) {
-    if (error?.name === "SupersededError") return "superseded";
-    const message = String(error?.message ?? error ?? "");
-    const status = Number(error?.statusCode) || Number(/^(\d{3}):/.exec(message)?.[1]) || null;
-    if (status === 401 || status === 403) return "sign_in";
-    if (status === 404 || /got HTML|endpoint is likely missing/i.test(message)) return "backend_missing";
-    return "unavailable";
+  function linkFailure(error) {
+    const { kind, status } = classifyError(error);
+    const reason2 = { auth: "sign_in", backend_missing: "backend_missing", superseded: "superseded" }[kind] ?? "unavailable";
+    return { reason: reason2, rejected: status >= 400 && status < 500 };
   }
+  var classifyLinkError = (error) => linkFailure(error).reason;
   var newestFirst = (a, b) => (b.started_at ?? b.created_at ?? 0) - (a.started_at ?? a.created_at ?? 0) || (b.id ?? 0) - (a.id ?? 0);
   var OWN_AUTHOR = "reminders-kanban:";
   var RECOVERY_AUTHOR = "reminders-kanban:recovery-";
@@ -265,6 +330,10 @@
       typed: run.metadata?.typed?.text ?? null,
       // Messages you had typed into the chat, still waiting, that this run's stop cancelled.
       cancelled: run.metadata?.stop_cancelled ?? 0,
+      // Waiting messages Hermes started before this run's stop could take them back (it ended them).
+      started: run.metadata?.stop_started ?? 0,
+      // Which ones, with the person's words ({ admission, text }).
+      startedSaid: run.metadata?.stop_started_said ?? [],
       // Where this attempt's stop is (task-links-contract.md): null, stopping, verified or unverified.
       stopProgress: run.stop_progress ?? null,
       // The board prompt this attempt sent, so its chat turn finds it (turn-fold.js stops).
@@ -277,7 +346,9 @@
       recovery: String(comment.author ?? "").startsWith(RECOVERY_AUTHOR),
       fromYou: String(comment.author ?? "").startsWith(OWN_AUTHOR) && !String(comment.author ?? "").startsWith(RECOVERY_AUTHOR) || comment.author === "user",
       // A worker's own notes (kanban_comment) carry its profile as author: they are Hermes speaking.
-      fromHermes: Boolean(response.binding?.profile) && comment.author === response.binding.profile
+      fromHermes: Boolean(response.binding?.profile) && comment.author === response.binding.profile,
+      // The files and pictures a reply went with ({ kind, name }), by name only: never their bytes.
+      ...comment.attachments?.length ? { attachments: comment.attachments } : {}
     }));
     const current = state === "question" && response.question ? { kind: "question", text: response.question } : state === "result" || state === "done" ? response.result ? { kind: "result", text: response.result } : null : null;
     const occurrences = (response.occurrence_ids ?? []).map((id) => ({
@@ -314,9 +385,18 @@
   };
   var resultTexts = (view) => view?.kind === "resolved" ? [...view.attempts].reverse().filter((attempt) => SPOKEN[attempt.outcome] === "result" && attempt.summary).map((attempt) => attempt.summary) : [];
   var cancelledLabel = (count) => count === 1 ? "Your queued message was cancelled too" : `Your ${count} queued messages were cancelled too`;
+  function oneLine(text, max = 60) {
+    const first = String(text ?? "").split("\n").map((line) => line.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+    return first.length <= max ? first : `${first.slice(0, max - 1).trimEnd()}\u2026`;
+  }
+  function startedLabel(count, said2 = []) {
+    const names = said2.map((message) => oneLine(message?.text)).filter(Boolean).map((words2) => `\u201C${words2}\u201D`);
+    if (count === 1) return `Your queued message ${names.length === 1 ? `${names[0]} ` : ""}started before the stop reached it`;
+    return `Your ${count} queued messages started before the stop reached them${names.length ? `: ${names.join(", ")}` : ""}`;
+  }
   function formatElapsed(seconds) {
-    const whole = Math.max(0, Math.floor(seconds));
-    return whole < 60 ? `${whole}s` : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+    const whole2 = Math.max(0, Math.floor(seconds));
+    return whole2 < 60 ? `${whole2}s` : `${Math.floor(whole2 / 60)}:${String(whole2 % 60).padStart(2, "0")}`;
   }
   function workedLabel(seconds) {
     if (seconds == null || !Number.isFinite(seconds)) return "Worked";
@@ -338,7 +418,7 @@
       const seconds = duration(attempt);
       if (SPOKEN[attempt.outcome] && attempt.summary) {
         items.push({ type: "activity", label: workedLabel(seconds), glyph: null, meta: null, at: attempt.startedAt ?? end });
-        items.push({ type: "hermes", kind: SPOKEN[attempt.outcome], text: attempt.summary, at: end });
+        items.push({ type: "hermes", kind: SPOKEN[attempt.outcome], text: attempt.summary, at: end, ...attempt.request ? { request: attempt.request } : {} });
       } else if (SPOKEN[attempt.outcome]) {
         items.push({ type: "activity", label: workedLabel(seconds), glyph: null, meta: null, at: attempt.startedAt ?? end });
       } else if (ENDED[attempt.outcome]) {
@@ -351,12 +431,13 @@
         }
       }
       if (attempt.cancelled > 0) items.push({ type: "activity", label: cancelledLabel(attempt.cancelled), glyph: null, meta: null, at: end, board: "cancelled" });
+      if (attempt.started > 0) items.push({ type: "activity", label: startedLabel(attempt.started, attempt.startedSaid), glyph: null, meta: null, at: end, board: "started" });
     }
     const comments = [...view.comments].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.id ?? 0) - (b.id ?? 0));
     for (const comment of comments) {
       if (comment.recovery) items.push({ type: "activity", label: "Checked what the last attempt did", glyph: "search", meta: null, at: comment.at });
       else if (comment.fromHermes) items.push({ type: "hermes", kind: "note", text: comment.body, at: comment.at });
-      else items.push({ type: comment.fromYou ? "you" : "comment", text: comment.body, at: comment.at });
+      else items.push({ type: comment.fromYou ? "you" : "comment", text: comment.body, at: comment.at, ...comment.attachments ? { attachments: comment.attachments } : {} });
     }
     const ordered = items.map((item, index) => ({ item, index })).sort((a, b) => (a.item.at ?? 0) - (b.item.at ?? 0) || a.index - b.index).map((entry) => entry.item);
     if (view.current) {
@@ -397,18 +478,22 @@
     if (view?.kind !== "resolved" || view.historical || view.state !== "failed") return null;
     return BEFORE_FAILURE.has(hostState) ? hostState : null;
   }
-  var copiesOf = (thread, text) => thread.filter((item) => item.type === "you" && item.text.trim() === text).length;
-  function sentReply(text, thread) {
+  var namesOf = (files) => (files ?? []).map((item) => item.name).join("\n");
+  var copiesOf = (thread, text, files = []) => thread.filter((item) => item.type === "you" && String(item.text ?? "").trim() === text && namesOf(item.attachments) === namesOf(files)).length;
+  var descriptors = (files) => (files ?? []).map(({ kind, name }) => ({ kind, name }));
+  function sentReply(text, thread, files = []) {
     const trimmed = text.trim();
-    return { text: trimmed, seen: copiesOf(thread, trimmed) };
+    const going = descriptors(files);
+    return { text: trimmed, ...going.length ? { files: going } : {}, seen: copiesOf(thread, trimmed, going) };
   }
   function pendingReply(sent, thread) {
-    if (!sent?.text) return null;
-    return copiesOf(thread, sent.text) > (sent.seen ?? 0) ? null : sent.text;
+    if (!sent?.text && !sent?.files?.length) return null;
+    return copiesOf(thread, sent.text, sent.files) > (sent.seen ?? 0) ? null : { text: sent.text, attachments: sent.files ?? [] };
   }
-  function settledSubmission(submission, token, text, thread) {
+  function settledSubmission(submission, token, text, thread, files = []) {
     if (!submission?.key || !token || submission.token === token) return null;
-    return { clear: String(text ?? "").trim() === submission.text && copiesOf(thread, submission.text) > (submission.seen ?? 0) };
+    const words2 = !submission.files?.length && !files?.length && String(text ?? "").trim() === submission.text;
+    return { clear: words2 && copiesOf(thread, submission.text) > (submission.seen ?? 0) };
   }
   var URL_CHAR = String.raw`[^\s<>()\x60]|\([^\s<>()\x60]*\)`;
   var LINKS = new RegExp(
@@ -455,15 +540,25 @@
     return ["rk-task-scroll", dest.owner, dest.link, occurrence ?? "current"].join(":");
   }
   var FOLLOW_PX = 80;
-  function scrollPlan({ opened, saved, sent, grew, atBottom, finished }) {
-    if (!opened) return saved != null ? "restore" : finished ? "top" : "bottom";
+  function scrollPlan({ opened: opened2, saved, sent, newer, following, finished: finished2 }) {
+    if (!opened2) return saved != null ? "restore" : finished2 ? "top" : "bottom";
     if (sent) return "bottom";
-    if (grew) return atBottom ? "bottom" : "behind";
+    if (newer) return following ? "bottom" : "behind";
     return "keep";
   }
-  function nextSubmission(pending, token, text, mint) {
+  function threadLatest(rows, extra = 0) {
+    const last = rows.findLast((row2) => row2.kind !== "live");
+    return `${rows.length + extra}:${last ? last.id ?? `${last.type}:${last.kind}:${last.at}` : ""}`;
+  }
+  function followPlan({ following, range, last, gap, scrolled }) {
+    const near = gap <= FOLLOW_PX;
+    if (range === last) return { following: scrolled ? near : following, pin: false };
+    return { following: following || near, pin: following };
+  }
+  function nextSubmission(pending, token, text, mint, files = []) {
     if (pending?.key && pending.token === token) return pending;
-    return { key: mint(), token, text: text.trim() };
+    const going = (files ?? []).map(({ id, kind, name, size, type }) => ({ id, kind, name, size, type }));
+    return { key: mint(), token, text: text.trim(), ...going.length ? { files: going } : {} };
   }
   function submissionOutcome(response, action, taskId) {
     const status = response?.status;
@@ -483,7 +578,7 @@
       return { kind: "pending", keepDraft: true, reread: true, sameKey: true, message: "Sent. Hermes is checking it before the task continues." };
     }
     if (status === "conflict" && reason2 === "attention_already_submitted") {
-      return { kind: "already", keepDraft: false, reread: true, message: "This was already answered." };
+      return { kind: "already", keepDraft: true, reread: true, message: "This was already answered." };
     }
     if (status === "conflict") {
       return { kind: "changed", keepDraft: true, reread: true, message: action === "accept" ? "The task changed. Check it, then accept again." : "The task changed. Your draft is kept." };
@@ -519,8 +614,12 @@
   }
   function arrivalLine(was, now) {
     if (now.scope == null || was.scope !== now.scope) return "";
-    if (now.ready && !was.ready) return "Result ready";
-    if (now.count > was.count) return threadArrival(was.count, now.items) ?? "";
+    if (now.ready === true && was.ready === false) return "Result ready";
+    if (now.count > was.count) {
+      const line = threadArrival(was.count, now.items);
+      return line === "Result ready" && now.ready !== true ? "" : line ?? "";
+    }
+    if (was.ready === true && now.ready !== true) return "";
     return null;
   }
   function chatOf(response, taskId, nowMs = Date.now()) {
@@ -532,12 +631,12 @@
 
   // src/lib/recovery.js
   var LIVE = /* @__PURE__ */ new Set(["active", "question", "result", "done", "stopped"]);
-  function currentRecovery(row, liveState = null) {
-    const recovery = row?.recovery;
+  function currentRecovery(row2, liveState = null) {
+    const recovery = row2?.recovery;
     if (!recovery || !recovery.action) return null;
     if (recovery.authorized) return null;
-    if (LIVE.has(liveState) || LIVE.has(row.status)) return null;
-    if (row.guard && row.guard.status && row.guard.status !== "active") return null;
+    if (LIVE.has(liveState) || LIVE.has(row2.status)) return null;
+    if (row2.guard && row2.guard.status && row2.guard.status !== "active") return null;
     return recovery;
   }
   var KINDS = {
@@ -556,6 +655,14 @@
     reconcile: { label: "Needs a check", tone: "attention", card: "Needs a check" }
   };
   var ACCEPT_REFUSED = { card: KINDS.retry.card, stale: "New message since", tone: KINDS.retry.tone };
+  function currentRefusal(resultRun, ...reads) {
+    const refusals = reads.filter(Boolean);
+    if (resultRun != null) {
+      const named = refusals.find((refused) => refused.run_id === resultRun);
+      if (named) return named;
+    }
+    return refusals.find((refused) => resultRun == null || refused.run_id == null) ?? null;
+  }
   function acceptRefusedPill(refused) {
     if (!refused) return null;
     const stale = refused.kind ? refused.kind === "stale" : /answered a newer message after this/.test(String(refused.reason ?? ""));
@@ -611,6 +718,7 @@
       case "retry":
         return occupied ? { text: "The last attempt is still closing." } : { text: "Retry starts a new attempt on the same task." };
       case "reconcile":
+        if (recovery.result_update && recovery.reason) return { text: recovery.reason };
         return {
           text: canRepair ? "Hermes isn't sure whether this finished. Check it in Hermes, or stop it to take it back." : "Hermes isn't sure whether this finished. Check it in Hermes on your Mac."
         };
@@ -625,8 +733,8 @@
   }
   function nextCheckDue(feed) {
     let soonest = null;
-    for (const row of Array.isArray(feed?.tasks) ? feed.tasks : []) {
-      const recovery = currentRecovery(row);
+    for (const row2 of Array.isArray(feed?.tasks) ? feed.tasks : []) {
+      const recovery = currentRecovery(row2);
       if (recovery?.action !== "wait") continue;
       const time2 = parseTime(recovery.next_check_at);
       if (time2 && (!soonest || time2 < soonest)) soonest = time2;
@@ -642,8 +750,8 @@
       };
     }
     if (response.status === "ok") {
-      const row = (response.tasks ?? []).find((task) => task?.expected?.id === sourceId);
-      if (row && currentRecovery(row)?.action === "retry") {
+      const row2 = (response.tasks ?? []).find((task) => task?.expected?.id === sourceId);
+      if (row2 && currentRecovery(row2)?.action === "retry") {
         return { kind: "refused", message: "Hermes couldn't retry this yet. It is checking the task again." };
       }
       return { kind: "started" };
@@ -669,7 +777,7 @@
   var merged = (previous, response) => {
     if (Array.isArray(response?.tasks)) return { ...previous ?? {}, ...response };
     if (response?.status === "attention" && response.task && Array.isArray(previous?.tasks)) {
-      const tasks = previous.tasks.map((row) => row.key === response.task.key ? response.task : row);
+      const tasks = previous.tasks.map((row2) => row2.key === response.task.key ? response.task : row2);
       return { ...previous, tasks };
     }
     return previous;
@@ -740,7 +848,7 @@
   var controls_default = "/* Hermes controls on plugin surfaces (#231). The board, dialogs, panels and menus draw the host's\n   own Button, Input, Textarea, Select and menu item, whose inks are not checked against the surface\n   under them. The 27-look sweep (theme-sweep.mjs --phases surfaces) measured, before this sheet: a field\n   hint (Add notes, Search shortcuts) at 2.2:1 and a quiet button (Cancel) at 2.22:1 in Everforest\n   light, a secondary button (Set up) at 4.23:1 on its own fill, the primary button (Create) at\n   2.0:1 where a dark preset paints white on a light accent, and every disabled button and field\n   (Save 1.51, Delegate 2.14, an empty time field 1.95) in all 27 looks, faded to half opacity; and\n   the snooze menu's highlighted row at 4.06:1 in Everforest light.\n\n   Each control keeps the host's ink (--rk-host-ink) over its own fill (--rk-host-fill) and the\n   surface under it (--rk-surface). Where that already reads at 4.6:1 (the 4.5 bar and a margin for\n   rounding) it paints unchanged; where it does not, its luminance moves just far enough, in XYZ\n   so the hue stays. Rules are zero-specificity (:where), so a feature's own rule for one control still\n   wins; the disabled state alone outranks them, so a feature's color never makes a disabled\n   button look live, and so does a highlighted menu row, to beat Hermes's own unlayered rule. */\n\n/* The surface under a control. The page; a host dialog or menu, --ui-bg-elevated at 96% (Hermes\n   styles.css), a dialog's over the page its 22% black overlay dims; a popover, its own\n   --popover-surface over the page; the task dialog, which paints the host's chrome (task/task.css);\n   the chat card, inside the composer's --composer-fill. */\n:root {\n  --rk-surface: var(--ui-surface-background);\n}\n:where([data-slot='dialog-content']) {\n  --rk-surface: color-mix(\n    in srgb,\n    var(--ui-bg-elevated) 96%,\n    color-mix(in srgb, oklab(from var(--ui-surface-background) 0 0 0) 22%, var(--ui-surface-background))\n  );\n}\n:where([data-slot='dropdown-menu-content'], [data-slot='select-content']) {\n  --rk-surface: color-mix(in srgb, var(--ui-bg-elevated) 96%, var(--ui-surface-background));\n}\n:where([data-slot='popover-content']) {\n  --rk-surface: color(from color-mix(\n        in srgb,\n        color(from var(--popover-surface, color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent)) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001)))\n          99.9%,\n        var(--ui-surface-background)\n      )\n      srgb r g b / 1);\n}\n:where(.rk-task-dialog) {\n  --rk-surface: var(--ui-bg-chrome);\n}\n:where(.rk-chat-card) {\n  --rk-surface: color(from color-mix(\n        in srgb,\n        color(from var(--composer-fill, transparent) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001))) 99.9%,\n        var(--ui-surface-background)\n      )\n      srgb r g b / 1);\n}\n\n/* The readable ink. CSS reads one color's channels at a time, so two tricks carry the second\n   color through a mix:\n   - Compositing a translucent color A over B: A's alpha is rescaled to a / (999 (1 - a)) and\n     mixed 99.9% with B, which weights A by a and B by 1 - a (exact up to a = 0.999).\n   - Ink against ground: the ground rides along as transparent black whose alpha is its luminance\n     (XYZ y). A 50% mix in XYZ then holds both: the ground's luminance Yg is 2 alpha - 1 and the\n     ink's XYZ is 2 alpha times the mix's.\n   An ink that reads at 4.6:1 either way keeps its luminance. One that does not moves to the side\n   of the ground where 4.6:1 is reachable: lighter, to 4.6 (Yg + 0.05) - 0.05, on a ground darker\n   than 0.179; darker, to (Yg + 0.05) / 4.6 - 0.05, on any other. --rk-reach (0 to 1) carries it\n   further, to white or black at 1. x and z scale with the luminance, so the hue stays. */\n:where([class^='rk-'], [class*=' rk-'])\n  :where([data-slot='button'], [data-slot$='-trigger'][data-variant], input, textarea, [data-slot='select-trigger'], [data-slot='dropdown-menu-item']) {\n  --rk-ground: color(from color-mix(\n        in srgb,\n        color(from var(--rk-host-fill, transparent) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001))) 99.9%,\n        var(--rk-surface)\n      )\n      srgb r g b / 1);\n  /* In the mix's channels: the ink's luminance 2 alpha y, the targets 9.2 alpha - 4.42 (lighter)\n     and (2 alpha - 0.95) / 4.6 - 0.05 (darker), and whether the ground is under 0.179. */\n  --rk-keep: (\n    clamp(0, (2 * alpha * y - 9.2 * alpha + 4.42) * 100000, 1) + clamp(0, ((2 * alpha - 0.95) / 4.6 - 0.05 - 2 * alpha * y) * 100000, 1)\n  );\n  --rk-light: clamp(0, (1.179 - 2 * alpha) * 100000, 1);\n  --rk-lift: calc(\n    var(--rk-keep) * 2 * alpha * y + (1 - var(--rk-keep)) *\n      (\n        var(--rk-light) * min(1, 9.2 * alpha - 4.42 + var(--rk-reach, 0) * (5.42 - 9.2 * alpha)) + (1 - var(--rk-light)) *\n          max(0, ((2 * alpha - 0.95) / 4.6 - 0.05) * (1 - var(--rk-reach, 0)))\n      )\n  );\n  --rk-readable: color(from color-mix(\n        in xyz-d65,\n        color(from color-mix(\n              in srgb,\n              color(from var(--rk-host-ink) srgb r g b / calc(alpha / max(999 * (1 - alpha), 0.000001))) 99.9%,\n              var(--rk-ground)\n            )\n            srgb r g b / 1)\n          50%,\n        color(from var(--rk-ground) xyz-d65 0 0 0 / y)\n      )\n      xyz-d65 calc(x * var(--rk-lift) / max(y, 0.0000001)) var(--rk-lift) calc(z * var(--rk-lift) / max(y, 0.0000001)) / 1);\n}\n\n/* Buttons. Inside a host trigger (a menu, dialog or tooltip opened from the button) the trigger\n   renames the button's data-slot, so a trigger that carries a button variant counts too. Each\n   variant names the ink and fill Hermes paints it with (button.tsx), hover included. */\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='ghost']) {\n  --rk-host-ink: var(--ui-text-secondary);\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='text'], [data-variant='textStrong'])) {\n  --rk-host-ink: var(--dt-muted-foreground);\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='ghost'], [data-variant='text'], [data-variant='textStrong']):hover) {\n  --rk-host-ink: var(--ui-text-primary);\n}\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='link']) {\n  --rk-host-ink: var(--dt-primary);\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='outline']) {\n  --rk-host-ink: var(--ui-text-primary);\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='secondary'], [data-variant='chip'])) {\n  --rk-host-ink: var(--ui-text-primary);\n  --rk-host-fill: var(--ui-bg-quaternary);\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-'])\n  :where(:is([data-slot='button'], [data-slot$='-trigger']):is([data-variant='ghost'], [data-variant='outline'], [data-variant='secondary'], [data-variant='chip']):hover) {\n  --rk-host-fill: var(--chrome-action-hover);\n}\n\n/* The primary button's label is the host's --dt-primary-foreground on --dt-primary. GitHub,\n   Catppuccin, Everforest and Solarized dark paint white on a light accent: there it goes all the\n   way to black (or, on a dark accent, white), as a label on an accent should. */\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='default']) {\n  --rk-host-ink: var(--dt-primary-foreground);\n  --rk-host-fill: var(--dt-primary);\n  --rk-reach: 1;\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-']) :where(:is([data-slot='button'], [data-slot$='-trigger'])[data-variant='default']:hover) {\n  --rk-host-fill: color-mix(in srgb, var(--dt-primary) 90%, transparent);\n}\n\n/* A highlighted menu row: Hermes paints it --ui-text-primary on --ui-bg-tertiary (styles.css, its\n   :focus rule, unlayered, so this rule needs the same weight). A plugin menu that repaints the row\n   names its fill in --rk-host-fill, as the snooze and Needs you menus do. */\n:where([class^='rk-'], [class*=' rk-']) :is([data-slot='dropdown-menu-item']):is(:focus, [data-highlighted]) {\n  --rk-host-ink: var(--ui-text-primary);\n  --rk-host-fill: var(--ui-bg-tertiary);\n  color: var(--rk-readable);\n}\n\n/* Disabled: full strength in the host's muted ink, made readable, and filled buttons at half the\n   quiet fill, so the label reads while the button still looks off. Covers a busy button too (the\n   host disables it). */\n:where([class^='rk-'], [class*=' rk-']) :is([data-slot='button'], [data-slot$='-trigger'][data-variant]):disabled {\n  --rk-host-ink: var(--dt-muted-foreground);\n  --rk-reach: 0;\n  opacity: 1;\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-'])\n  :is([data-slot='button'], [data-slot$='-trigger']):disabled:is([data-variant='default'], [data-variant='destructive'], [data-variant='secondary'], [data-variant='chip']) {\n  --rk-host-fill: color-mix(in srgb, var(--ui-bg-quaternary) 50%, transparent);\n  background: var(--rk-host-fill);\n}\n\n/* Fields: Input, Textarea and the Select trigger, on the fill Hermes gives them\n   (.desktop-input-chrome: --dt-card at --dt-input-bg). A hint (a placeholder, an empty Select) is\n   the host's muted ink, made readable; a disabled field stays at full strength in the same ink. */\n:where([class^='rk-'], [class*=' rk-']) :where([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger']) {\n  --rk-host-ink: var(--dt-muted-foreground);\n  --rk-host-fill: color-mix(in srgb, var(--dt-card) var(--dt-input-bg, 0%), transparent);\n}\n:where([class^='rk-'], [class*=' rk-']) :where([data-slot='input'], [data-slot='textarea'])::placeholder,\n:where([class^='rk-'], [class*=' rk-']) :where([data-slot='select-trigger'][data-placeholder]) {\n  color: var(--rk-readable);\n}\n:where([class^='rk-'], [class*=' rk-']) :is([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger']):disabled {\n  opacity: 1;\n  color: var(--rk-readable);\n}\n";
 
   // src/theme/tokens.css
-  var tokens_default = "/* Plugin color tokens: the only place the plugin derives a color.\n   Hermes has no status tokens, so each tone starts from a host token and adapts to every\n   preset, light/dark mode, accent and user theme. Defined on :root because host dialogs and\n   popovers portal to <body>, outside .rk-page. Feature CSS uses these and host --ui-* / --dt-*\n   tokens only, never a literal color (ui/test/theme.test.js enforces it). Rules for new\n   features are in docs/agents/build-rules.md. */\n\n/* Lightness bounds (OKLCH L) that keep ink readable on the surface it sits on. Text clears\n   4.5:1 and marks (dots, icons, focus) 3:1. Light surfaces cap ink lightness, dark surfaces\n   floor it, so a theme that already meets the bar paints its own color unchanged. Tiles,\n   pills and a focused tile are a step or two off the page, so they get tighter bounds. Dark\n   inks also cap chroma: a light, saturated red or blue falls outside sRGB, and the clipped\n   color paints darker than its lightness says.\n   Measured worst cases on 2026-11-06 across all 12 presets: a due pill on a focused tile in\n   light themes (surface L about 0.82) and in dark themes (surface L about 0.43, Classic dark). */\n:root {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.5;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.6;\n}\n:root.dark {\n  --rk-ink-lo: 0.74;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.12;\n  --rk-mark-lo: 0.66;\n  --rk-mark-hi: 1;\n}\n/* Board controls paint their own fill under text, so their inks take the tile bounds. */\n.rk-view-trigger,\n.rk-view-action,\n.rk-lists-trigger,\n.rk-list-toggle,\n.rk-layout-switch,\n.rk-header [data-rk-new],\n.rk-notice-actions > button,\n.rk-card-actions > button,\n.rk-agent-actions > button[data-variant='secondary'] {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-view-trigger,\n:root.dark .rk-view-action,\n:root.dark .rk-lists-trigger,\n:root.dark .rk-list-toggle,\n:root.dark .rk-layout-switch,\n:root.dark .rk-header [data-rk-new],\n:root.dark .rk-notice-actions > button,\n:root.dark .rk-card-actions > button,\n:root.dark .rk-agent-actions > button[data-variant='secondary'] {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n.rk-card,\n.rk-rail,\n.rk-column-count,\n.rk-snooze-clock,\n.rk-snoozed-toggle,\n.rk-snoozed-row {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-card,\n:root.dark .rk-rail,\n:root.dark .rk-column-count,\n:root.dark .rk-snooze-clock,\n:root.dark .rk-snoozed-toggle,\n:root.dark .rk-snoozed-row {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n/* A focused light tile is one surface step deeper (--ui-bg-secondary), so its marks cap a little\n   lower. Measured 2026-11-06 (ticket 13): the task-link mark on a focused tile in Solarized light\n   was 2.91:1 at the tile bound. */\n:root:not(.dark) .rk-card:focus-visible,\n:root:not(.dark) .rk-row:focus-visible {\n  --rk-mark-hi: 0.45;\n}\n/* The folded Done rail's count pill also sits on the rail's hover or focus fill, so its light ink\n   caps lower. Measured 2026-12-02 (ticket 156) on a focused rail in Solarized light at the tile\n   bound: 4.49:1. */\n:root:not(.dark) .rk-rail .rk-column-count,\n:root:not(.dark) .rk-list-head .rk-column-count {\n  --rk-ink-hi: 0.41;\n}\n/* A list row and a list section header (ticket 166) sit on the page and take a tile's fill under\n   hover and keyboard focus, so their inks keep the tile bounds, which hold on the page too. A list\n   header's count pill sits on that fill like the rail's. */\n.rk-row,\n.rk-list-head {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-row,\n:root.dark .rk-list-head {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n/* A card the spotlight dims (ticket 170) drops its tile and pill fills and sits on the page, so its\n   text takes the page's ink bounds and can recede as far as page text may. Marks keep the tile\n   bounds: the owner and done chips keep their fills. Hover and focus bring the tile back. A dimmed\n   list row does the same. */\n:root:not(.dark) .rk-card[data-dimmed]:not(:hover, :focus-visible),\n:root:not(.dark) .rk-row[data-dimmed]:not(:hover, :focus-visible) {\n  --rk-ink-hi: 0.5;\n}\n:root.dark .rk-card[data-dimmed]:not(:hover, :focus-visible),\n:root.dark .rk-row[data-dimmed]:not(:hover, :focus-visible) {\n  --rk-ink-lo: 0.74;\n  --rk-ink-c: 0.12;\n}\n/* A snoozed card's row (ticket 164) dims the same way. */\n:root:not(.dark) .rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {\n  --rk-ink-hi: 0.5;\n}\n:root.dark .rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {\n  --rk-ink-lo: 0.74;\n  --rk-ink-c: 0.12;\n}\n\n/* The need-you chip and its menu rows (ticket 34), and the snooze menu's rows (ticket 164), paint a\n   fill under their text: a hovered chip and a highlighted row sit a step deeper than the page or\n   menu, so light inks take the tile cap.\n   Measured 2026-11-09 in Everforest light at the page cap: the hovered chip 4.16:1, the row title\n   4.31:1. Dark ones already clear the page floor. */\n:root:not(.dark) .rk-attn-chip,\n:root:not(.dark) .rk-attn-item,\n:root:not(.dark) .rk-snooze-item {\n  --rk-ink-hi: 0.43;\n  --rk-mark-hi: 0.5;\n}\n\n/* Task conversation surfaces (ticket 08): pills, message bubbles and the composer sit a step off\n   the dialog like a tile, so their inks take the tile bounds (light and dark, on Desktop and on\n   the browser page). The conversation's notices (a lost connection, a failed Accept, Open in\n   Hermes) sit on the attention fill: measured 2026-11-28 (real agent chats 05) in Everforest light\n   at the page cap, 4.37:1. */\n.rk-pill,\n.rk-meta-pill,\n.rk-user-bubble,\n.rk-composer,\n.rk-tl-notice,\n.rk-file-tile {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-pill,\n:root.dark .rk-meta-pill,\n:root.dark .rk-user-bubble,\n:root.dark .rk-composer,\n:root.dark .rk-tl-notice,\n:root.dark .rk-file-tile,\n.rk-dash[data-mode='dark'] .rk-pill,\n.rk-dash[data-mode='dark'] .rk-meta-pill,\n.rk-dash[data-mode='dark'] .rk-user-bubble,\n.rk-dash[data-mode='dark'] .rk-composer,\n.rk-dash[data-mode='dark'] .rk-tl-notice,\n.rk-dash[data-mode='dark'] .rk-file-tile {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n/* Quick replies (#171) sit on the composer's surface, and their rows paint hover and picked fills\n   under their text: the composer's bounds. */\n.rk-quick {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-quick,\n.rk-dash[data-mode='dark'] .rk-quick {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n\n/* The browser task page (ticket 08) sits on the Hermes web dashboard, which names none of the\n   host tokens above and has no :root.dark. ui/src/task-link/dashboard.css maps the host tokens\n   onto .rk-dash from the dashboard's own theme, and dashboard.jsx sets data-mode from its page\n   color, so the inks derive there with the bounds of that mode. */\n.rk-dash {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.5;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.6;\n}\n.rk-dash[data-mode='dark'] {\n  --rk-ink-lo: 0.74;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.12;\n  --rk-mark-lo: 0.66;\n  --rk-mark-hi: 1;\n}\n\n/* Custom properties compute where they are declared, so the inks are declared again on each\n   raised surface to pick up its tighter bounds. An element that paints a fill under its own\n   text joins this list and the bounds above. */\n:root,\n.rk-card,\n.rk-rail,\n.rk-column-count,\n.rk-row,\n.rk-list-head,\n.rk-tl-notice,\n.rk-attn-chip,\n.rk-attn-item,\n.rk-snooze-item,\n.rk-snooze-clock,\n.rk-snoozed-toggle,\n.rk-snoozed-row,\n.rk-dash,\n.rk-pill,\n.rk-meta-pill,\n.rk-user-bubble,\n.rk-composer,\n.rk-quick,\n.rk-file-tile,\n.rk-view-trigger,\n.rk-view-action,\n.rk-lists-trigger,\n.rk-list-toggle,\n.rk-layout-switch,\n.rk-header [data-rk-new],\n.rk-notice-actions > button,\n.rk-card-actions > button,\n.rk-agent-actions > button[data-variant='secondary'] {\n  /* Status hues keep the native Kanban's meaning (Ready blue, running green, attention amber),\n     bent toward the theme accent the way Hermes bends --ui-success. Mixing in oklch keeps the\n     hue when the accent is achromatic (Mono) and settles it into the palette otherwise. */\n  --rk-hue-agent: color-mix(in oklch, var(--ui-blue) 78%, var(--ui-accent));\n  --rk-hue-running: var(--ui-success, color-mix(in oklch, var(--ui-green) 78%, var(--ui-accent)));\n  --rk-hue-attention: color-mix(in oklch, var(--ui-yellow) 85%, var(--ui-accent));\n  --rk-hue-danger: var(--dt-destructive);\n  --rk-hue-focus: var(--dt-composer-ring, var(--dt-ring));\n  /* Done is the host's positive color (ticket 10, design option A). Hermes has no success\n     token for it, and --ui-green carries its own light and dark values. Fills use it as is. */\n  --rk-done-tint: var(--ui-green);\n\n  /* Marks: column dots, icon chips, focus. --rk-focus is offered for focus marks; ticket 10\n     owns the card focus style itself. */\n  --rk-agent: oklch(from var(--rk-hue-agent) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-running: oklch(from var(--rk-hue-running) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-attention: oklch(from var(--rk-hue-attention) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-focus: oklch(from var(--rk-hue-focus) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-accent-mark: oklch(from var(--dt-primary) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-done-mark: oklch(from var(--rk-done-tint) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n\n  /* List colors (ticket 169): the dot beside a list's name, the host palette color nearest the\n     Apple list's own (theme/list-color.js picks the token). A list keeps its color across\n     themes, so no accent bend. Gray, missing and unreadable colors take the neutral dot. */\n  --rk-list-red: oklch(from var(--ui-red) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-orange: oklch(from var(--ui-orange) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-yellow: oklch(from var(--ui-yellow) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-green: oklch(from var(--ui-green) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-cyan: oklch(from var(--ui-cyan) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-blue: oklch(from var(--ui-blue) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-purple: oklch(from var(--ui-purple) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-neutral: oklch(from color-mix(in srgb, var(--ui-base) 54%, var(--ui-surface-background)) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n\n  /* Status text. */\n  --rk-agent-text: oklch(from var(--rk-hue-agent) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-running-text: oklch(from var(--rk-hue-running) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-danger-text: oklch(from var(--rk-hue-danger) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-done-text: oklch(from color-mix(in srgb, var(--rk-done-tint) 55%, var(--foreground)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  /* Accent text: links such as Show all. The host link paints the raw accent, which falls under\n     4.5:1 on light pages in several presets (Cyberpunk's green, Slate's blue, Mono's gray). */\n  --rk-accent-text: oklch(from var(--dt-primary) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n\n  /* Neutral text: the host ladder (--ui-text-primary/-secondary/-tertiary/-quaternary are the\n     base at 94/74/54/36% alpha), composited over the page so it can be measured, then bounded\n     like every other ink. Where the host step already passes it paints unchanged; where it\n     does not (the lighter steps on most light themes, everything on Solarized dark tiles) it\n     steps just far enough toward the foreground. */\n  --rk-text-primary: oklch(from var(--foreground) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-text-secondary: oklch(from color-mix(in srgb, var(--ui-base) 74%, var(--ui-surface-background)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-text-tertiary: oklch(from color-mix(in srgb, var(--ui-base) 54%, var(--ui-surface-background)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-text-quaternary: oklch(from color-mix(in srgb, var(--ui-base) 36%, var(--ui-surface-background)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n\n  /* Neutral column tones use the same ladder. */\n  --rk-todo: var(--rk-text-secondary);\n  --rk-done: var(--rk-text-tertiary);\n\n  /* Tinted fills. */\n  --rk-attention-fill: color-mix(in srgb, var(--rk-attention) 10%, transparent);\n  /* Opaque over the page color, so the overdue pill keeps its contrast on any tile state. */\n  --rk-danger-fill: color-mix(in srgb, var(--rk-hue-danger) 14%, var(--ui-surface-background));\n  --rk-selection: color-mix(in srgb, var(--dt-primary) 22%, transparent);\n}\n\n/* Task conversation (ticket 08): the soft neutral fill under Hermes messages, the composer and\n   meta pills, and status-pill fills for each tone (attention and danger fills are above). */\n:root,\n.rk-dash {\n  --rk-fill-soft: color-mix(in srgb, var(--foreground) 5%, transparent);\n  --rk-agent-fill: color-mix(in srgb, var(--rk-agent) 13%, transparent);\n  --rk-running-fill: color-mix(in srgb, var(--rk-running) 13%, transparent);\n  --rk-done-fill: color-mix(in srgb, var(--rk-done-mark) 13%, transparent);\n  /* Core chat's composer surface and send button states (styles.css --composer-fill, controls). */\n  --rk-composer-fill: color-mix(in srgb, var(--dt-card) 88%, transparent);\n  --rk-send-hover: color-mix(in srgb, var(--foreground) 90%, transparent);\n  --rk-send-disabled: color-mix(in srgb, var(--foreground) 30%, transparent);\n}\n\n/* Text for screen readers only. Here so the board and the browser task page both have it. */\n.rk-sr {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip: rect(0 0 0 0);\n  white-space: nowrap;\n}\n";
+  var tokens_default = "/* Plugin color tokens: the only place the plugin derives a color.\n   Hermes has no status tokens, so each tone starts from a host token and adapts to every\n   preset, light/dark mode, accent and user theme. Defined on :root because host dialogs and\n   popovers portal to <body>, outside .rk-page. Feature CSS uses these and host --ui-* / --dt-*\n   tokens only, never a literal color (ui/test/theme.test.js enforces it). Rules for new\n   features are in docs/agents/build-rules.md. */\n\n/* Lightness bounds (OKLCH L) that keep ink readable on the surface it sits on. Text clears\n   4.5:1 and marks (dots, icons, focus) 3:1. Light surfaces cap ink lightness, dark surfaces\n   floor it, so a theme that already meets the bar paints its own color unchanged. Tiles,\n   pills and a focused tile are a step or two off the page, so they get tighter bounds. Dark\n   inks also cap chroma: a light, saturated red or blue falls outside sRGB, and the clipped\n   color paints darker than its lightness says.\n   Measured worst cases on 2026-11-06 across all 12 presets: a due pill on a focused tile in\n   light themes (surface L about 0.82) and in dark themes (surface L about 0.43, Classic dark). */\n:root {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.5;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.6;\n}\n:root.dark {\n  --rk-ink-lo: 0.74;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.12;\n  --rk-mark-lo: 0.66;\n  --rk-mark-hi: 1;\n}\n/* Board controls paint their own fill under text, so their inks take the tile bounds. */\n.rk-view-trigger,\n.rk-view-action,\n.rk-lists-trigger,\n.rk-list-toggle,\n.rk-layout-switch,\n.rk-header [data-rk-new],\n.rk-notice-actions > button,\n.rk-card-actions > button,\n.rk-agent-actions > button[data-variant='secondary'] {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-view-trigger,\n:root.dark .rk-view-action,\n:root.dark .rk-lists-trigger,\n:root.dark .rk-list-toggle,\n:root.dark .rk-layout-switch,\n:root.dark .rk-header [data-rk-new],\n:root.dark .rk-notice-actions > button,\n:root.dark .rk-card-actions > button,\n:root.dark .rk-agent-actions > button[data-variant='secondary'] {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n.rk-card,\n.rk-rail,\n.rk-column-count,\n.rk-snooze-clock,\n.rk-snoozed-toggle,\n.rk-snoozed-row {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-card,\n:root.dark .rk-rail,\n:root.dark .rk-column-count,\n:root.dark .rk-snooze-clock,\n:root.dark .rk-snoozed-toggle,\n:root.dark .rk-snoozed-row {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n/* A focused light tile is one surface step deeper (--ui-bg-secondary), so its marks cap a little\n   lower. Measured 2026-11-06 (ticket 13): the task-link mark on a focused tile in Solarized light\n   was 2.91:1 at the tile bound. */\n:root:not(.dark) .rk-card:focus-visible,\n:root:not(.dark) .rk-row:focus-visible {\n  --rk-mark-hi: 0.45;\n}\n/* The folded Done rail's count pill also sits on the rail's hover or focus fill, so its light ink\n   caps lower. Measured 2026-12-02 (ticket 156) on a focused rail in Solarized light at the tile\n   bound: 4.49:1. */\n:root:not(.dark) .rk-rail .rk-column-count,\n:root:not(.dark) .rk-list-head .rk-column-count {\n  --rk-ink-hi: 0.41;\n}\n/* A list row and a list section header (ticket 166) sit on the page and take a tile's fill under\n   hover and keyboard focus, so their inks keep the tile bounds, which hold on the page too. A list\n   header's count pill sits on that fill like the rail's. */\n.rk-row,\n.rk-list-head {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-row,\n:root.dark .rk-list-head {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n/* A card the spotlight dims (ticket 170) drops its tile and pill fills and sits on the page, so its\n   text takes the page's ink bounds and can recede as far as page text may. Marks keep the tile\n   bounds: the owner and done chips keep their fills. Hover and focus bring the tile back. A dimmed\n   list row does the same. */\n:root:not(.dark) .rk-card[data-dimmed]:not(:hover, :focus-visible),\n:root:not(.dark) .rk-row[data-dimmed]:not(:hover, :focus-visible) {\n  --rk-ink-hi: 0.5;\n}\n:root.dark .rk-card[data-dimmed]:not(:hover, :focus-visible),\n:root.dark .rk-row[data-dimmed]:not(:hover, :focus-visible) {\n  --rk-ink-lo: 0.74;\n  --rk-ink-c: 0.12;\n}\n/* A snoozed card's row (ticket 164) dims the same way. */\n:root:not(.dark) .rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {\n  --rk-ink-hi: 0.5;\n}\n:root.dark .rk-snoozed-row[data-dimmed]:not(:hover, :focus-within) {\n  --rk-ink-lo: 0.74;\n  --rk-ink-c: 0.12;\n}\n\n/* The need-you chip and its menu rows (ticket 34), and the snooze menu's rows (ticket 164), paint a\n   fill under their text: a hovered chip and a highlighted row sit a step deeper than the page or\n   menu, so light inks take the tile cap.\n   Measured 2026-11-09 in Everforest light at the page cap: the hovered chip 4.16:1, the row title\n   4.31:1. Dark ones already clear the page floor. */\n:root:not(.dark) .rk-attn-chip,\n:root:not(.dark) .rk-attn-item,\n:root:not(.dark) .rk-snooze-item {\n  --rk-ink-hi: 0.43;\n  --rk-mark-hi: 0.5;\n}\n\n/* Task conversation surfaces (ticket 08): pills, message bubbles and the composer sit a step off\n   the dialog like a tile, so their inks take the tile bounds (light and dark, on Desktop and on\n   the browser page). The conversation's notices (a lost connection, a failed Accept, Open in\n   Hermes) sit on the attention fill: measured 2026-11-28 (real agent chats 05) in Everforest light\n   at the page cap, 4.37:1. */\n.rk-pill,\n.rk-meta-pill,\n.rk-user-bubble,\n.rk-composer,\n.rk-tl-notice,\n.rk-file-tile {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-pill,\n:root.dark .rk-meta-pill,\n:root.dark .rk-user-bubble,\n:root.dark .rk-composer,\n:root.dark .rk-tl-notice,\n:root.dark .rk-file-tile,\n.rk-dash[data-mode='dark'] .rk-pill,\n.rk-dash[data-mode='dark'] .rk-meta-pill,\n.rk-dash[data-mode='dark'] .rk-user-bubble,\n.rk-dash[data-mode='dark'] .rk-composer,\n.rk-dash[data-mode='dark'] .rk-tl-notice,\n.rk-dash[data-mode='dark'] .rk-file-tile {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n/* Quick replies (#171) sit on the composer's surface, and their rows paint hover and picked fills\n   under their text: the composer's bounds. So do the messages waiting above Message Hermes. */\n.rk-quick,\n.rk-queue {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.43;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.5;\n}\n:root.dark .rk-quick,\n:root.dark .rk-queue,\n.rk-dash[data-mode='dark'] .rk-quick,\n.rk-dash[data-mode='dark'] .rk-queue {\n  --rk-ink-lo: 0.84;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.09;\n  --rk-mark-lo: 0.72;\n  --rk-mark-hi: 1;\n}\n\n/* The browser task page (ticket 08) sits on the Hermes web dashboard, which names none of the\n   host tokens above and has no :root.dark. ui/src/task-link/dashboard.css maps the host tokens\n   onto .rk-dash from the dashboard's own theme, and dashboard.jsx sets data-mode from its page\n   color, so the inks derive there with the bounds of that mode. */\n.rk-dash {\n  --rk-ink-lo: 0;\n  --rk-ink-hi: 0.5;\n  --rk-ink-c: 0.3;\n  --rk-mark-lo: 0;\n  --rk-mark-hi: 0.6;\n}\n.rk-dash[data-mode='dark'] {\n  --rk-ink-lo: 0.74;\n  --rk-ink-hi: 1;\n  --rk-ink-c: 0.12;\n  --rk-mark-lo: 0.66;\n  --rk-mark-hi: 1;\n}\n\n/* Custom properties compute where they are declared, so the inks are declared again on each\n   raised surface to pick up its tighter bounds. An element that paints a fill under its own\n   text joins this list and the bounds above. */\n:root,\n.rk-card,\n.rk-rail,\n.rk-column-count,\n.rk-row,\n.rk-list-head,\n.rk-tl-notice,\n.rk-attn-chip,\n.rk-attn-item,\n.rk-snooze-item,\n.rk-snooze-clock,\n.rk-snoozed-toggle,\n.rk-snoozed-row,\n.rk-dash,\n.rk-pill,\n.rk-meta-pill,\n.rk-user-bubble,\n.rk-composer,\n.rk-drawer,\n.rk-command,\n.rk-quick,\n.rk-queue,\n.rk-file-tile,\n.rk-view-trigger,\n.rk-view-action,\n.rk-lists-trigger,\n.rk-list-toggle,\n.rk-layout-switch,\n.rk-header [data-rk-new],\n.rk-notice-actions > button,\n.rk-card-actions > button,\n.rk-agent-actions > button[data-variant='secondary'] {\n  /* Status hues keep the native Kanban's meaning (Ready blue, running green, attention amber),\n     bent toward the theme accent the way Hermes bends --ui-success. Mixing in oklch keeps the\n     hue when the accent is achromatic (Mono) and settles it into the palette otherwise. */\n  --rk-hue-agent: color-mix(in oklch, var(--ui-blue) 78%, var(--ui-accent));\n  --rk-hue-running: var(--ui-success, color-mix(in oklch, var(--ui-green) 78%, var(--ui-accent)));\n  --rk-hue-attention: color-mix(in oklch, var(--ui-yellow) 85%, var(--ui-accent));\n  --rk-hue-danger: var(--dt-destructive);\n  --rk-hue-focus: var(--dt-composer-ring, var(--dt-ring));\n  /* Done is the host's positive color (ticket 10, design option A). Hermes has no success\n     token for it, and --ui-green carries its own light and dark values. Fills use it as is. */\n  --rk-done-tint: var(--ui-green);\n\n  /* Marks: column dots, icon chips, focus. --rk-focus is offered for focus marks; ticket 10\n     owns the card focus style itself. */\n  --rk-agent: oklch(from var(--rk-hue-agent) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-running: oklch(from var(--rk-hue-running) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-attention: oklch(from var(--rk-hue-attention) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-focus: oklch(from var(--rk-hue-focus) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-accent-mark: oklch(from var(--dt-primary) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-done-mark: oklch(from var(--rk-done-tint) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n\n  /* List colors (ticket 169): the dot beside a list's name, the host palette color nearest the\n     Apple list's own (theme/list-color.js picks the token). A list keeps its color across\n     themes, so no accent bend. Gray, missing and unreadable colors take the neutral dot. */\n  --rk-list-red: oklch(from var(--ui-red) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-orange: oklch(from var(--ui-orange) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-yellow: oklch(from var(--ui-yellow) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-green: oklch(from var(--ui-green) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-cyan: oklch(from var(--ui-cyan) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-blue: oklch(from var(--ui-blue) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-purple: oklch(from var(--ui-purple) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n  --rk-list-neutral: oklch(from color-mix(in srgb, var(--ui-base) 54%, var(--ui-surface-background)) clamp(var(--rk-mark-lo), l, var(--rk-mark-hi)) c h);\n\n  /* Status text. */\n  --rk-agent-text: oklch(from var(--rk-hue-agent) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-running-text: oklch(from var(--rk-hue-running) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-danger-text: oklch(from var(--rk-hue-danger) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-done-text: oklch(from color-mix(in srgb, var(--rk-done-tint) 55%, var(--foreground)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  /* Accent text: links such as Show all. The host link paints the raw accent, which falls under\n     4.5:1 on light pages in several presets (Cyberpunk's green, Slate's blue, Mono's gray). */\n  --rk-accent-text: oklch(from var(--dt-primary) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n\n  /* Neutral text: the host ladder (--ui-text-primary/-secondary/-tertiary/-quaternary are the\n     base at 94/74/54/36% alpha), composited over the page so it can be measured, then bounded\n     like every other ink. Where the host step already passes it paints unchanged; where it\n     does not (the lighter steps on most light themes, everything on Solarized dark tiles) it\n     steps just far enough toward the foreground. */\n  --rk-text-primary: oklch(from var(--foreground) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-text-secondary: oklch(from color-mix(in srgb, var(--ui-base) 74%, var(--ui-surface-background)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-text-tertiary: oklch(from color-mix(in srgb, var(--ui-base) 54%, var(--ui-surface-background)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n  --rk-text-quaternary: oklch(from color-mix(in srgb, var(--ui-base) 36%, var(--ui-surface-background)) clamp(var(--rk-ink-lo), l, var(--rk-ink-hi)) min(c, var(--rk-ink-c)) h);\n\n  /* Neutral column tones use the same ladder. */\n  --rk-todo: var(--rk-text-secondary);\n  --rk-done: var(--rk-text-tertiary);\n\n  /* Tinted fills. */\n  --rk-attention-fill: color-mix(in srgb, var(--rk-attention) 10%, transparent);\n  /* Opaque over the page color, so the overdue pill keeps its contrast on any tile state. */\n  --rk-danger-fill: color-mix(in srgb, var(--rk-hue-danger) 14%, var(--ui-surface-background));\n  --rk-selection: color-mix(in srgb, var(--dt-primary) 22%, transparent);\n}\n\n/* Task conversation (ticket 08): the soft neutral fill under Hermes messages, the composer and\n   meta pills, and status-pill fills for each tone (attention and danger fills are above). */\n:root,\n.rk-dash {\n  --rk-fill-soft: color-mix(in srgb, var(--foreground) 5%, transparent);\n  --rk-agent-fill: color-mix(in srgb, var(--rk-agent) 13%, transparent);\n  --rk-running-fill: color-mix(in srgb, var(--rk-running) 13%, transparent);\n  --rk-done-fill: color-mix(in srgb, var(--rk-done-mark) 13%, transparent);\n  /* Core chat's composer surface and send button states (styles.css --composer-fill, controls). */\n  --rk-composer-fill: color-mix(in srgb, var(--dt-card) 88%, transparent);\n  --rk-send-hover: color-mix(in srgb, var(--foreground) 90%, transparent);\n  --rk-send-disabled: color-mix(in srgb, var(--foreground) 30%, transparent);\n}\n\n/* Text for screen readers only. Here so the board and the browser task page both have it. */\n.rk-sr {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip: rect(0 0 0 0);\n  white-space: nowrap;\n}\n";
 
   // src/styles.js
   var sheets = [tokens_default, controls_default];
@@ -756,25 +864,558 @@
   }
 
   // src/task-link/dashboard.css
-  var dashboard_default = "/* Browser page only. The web dashboard names none of the Desktop host tokens, so .rk-dash maps\n   each one the shared tokens (ui/src/theme/tokens.css) and the task CSS use onto the dashboard's\n   own theme tokens; the derived --rk-* tokens then compute on .rk-dash (dashboard.jsx sets\n   data-mode from the page color for their dark bounds). Every name task.css, task-link.css and\n   tokens.css read must be mapped here; ui/test/dashboard-tokens.test.js checks it. */\n.rk-dash {\n  /* The dashboard's --foreground is a highlight layer; its text color is --midground. */\n  --foreground: var(--midground);\n  --ui-base: var(--midground);\n  --ui-surface-background: var(--background);\n  --ui-accent: var(--color-primary);\n  --ui-blue: var(--color-primary);\n  --ui-green: var(--color-success);\n  --ui-success: var(--color-success);\n  --ui-yellow: var(--color-warning);\n  /* The rest of the list color palette. This page shows no list dot; these keep the shared list\n     tokens valid. */\n  --ui-red: var(--color-destructive);\n  --ui-orange: var(--color-warning);\n  --ui-cyan: var(--color-primary);\n  --ui-purple: var(--color-primary);\n  --ui-stroke-tertiary: var(--color-border);\n  --ui-row-hover-background: color-mix(in srgb, var(--midground) 6%, transparent);\n  --dt-primary: var(--color-primary);\n  --dt-destructive: var(--color-destructive);\n  --dt-ring: var(--color-ring);\n  --dt-composer-ring: var(--color-ring);\n  --dt-user-bubble: var(--color-muted);\n  --dt-card: var(--color-card);\n  --dt-background: var(--background);\n  --ui-stroke-secondary: var(--color-border);\n  --dt-user-bubble-border: var(--color-border);\n  --ui-text-tertiary: color-mix(in srgb, var(--midground) 54%, transparent);\n  --ui-bg-chrome: var(--background);\n  color: var(--foreground);\n  font-family: var(--theme-font-sans, var(--font-sans, system-ui));\n}\n.rk-dash-page {\n  box-sizing: border-box;\n  width: 100%;\n  max-width: 47.5rem;\n  margin: 0 auto;\n  min-height: calc(100dvh - 8rem);\n}\n/* The page scrolls instead of the body; the composer stays in reach at the bottom. */\n.rk-dash .rk-task-body {\n  overflow: visible;\n}\n.rk-dash .rk-task-foot {\n  position: sticky;\n  bottom: 0;\n  background: var(--ui-surface-background);\n}\n\n.rk-dash .rk-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.375rem;\n  min-height: 2.25rem;\n  border: 1px solid transparent;\n  border-radius: 0.5rem;\n  padding: 0 0.875rem;\n  font: inherit;\n  font-size: 0.8125rem;\n  font-weight: 600;\n  cursor: pointer;\n  background: var(--color-primary);\n  color: var(--color-primary-foreground);\n}\n.rk-dash .rk-btn[data-variant='secondary'] {\n  border-color: var(--color-border);\n  background: transparent;\n  color: var(--midground);\n}\n.rk-dash .rk-btn[data-variant='ghost'] {\n  background: transparent;\n  color: var(--color-muted-foreground);\n}\n.rk-dash .rk-btn[data-variant='text'] {\n  border-color: transparent;\n  background: transparent;\n  color: var(--rk-text-secondary);\n  text-underline-offset: 4px;\n}\n.rk-dash .rk-btn[data-variant='text']:hover:not(:disabled) {\n  color: var(--foreground);\n  text-decoration: underline;\n}\n.rk-dash .rk-btn[data-size='sm'] {\n  min-height: 1.5rem;\n  padding: 0 0.625rem;\n  font-size: 0.75rem;\n}\n.rk-dash .rk-btn[data-size='xs'] {\n  min-height: 1.75rem;\n  padding: 0 0.625rem;\n  font-size: 0.75rem;\n}\n.rk-dash .rk-btn:disabled {\n  cursor: default;\n  opacity: 0.5;\n}\n.rk-dash .rk-btn:focus-visible {\n  outline: 2px solid var(--rk-focus);\n  outline-offset: 2px;\n}\n.rk-dash .rk-badge {\n  display: inline-flex;\n  align-items: center;\n  border: 1px solid var(--ui-stroke-tertiary);\n  border-radius: 999px;\n  padding: 0.0625rem 0.5rem;\n  font-size: 0.6875rem;\n  color: var(--rk-text-secondary);\n}\n.rk-dash .rk-tl-occurrence select {\n  min-height: 2rem;\n  font-size: 0.8125rem;\n}\n/* 16px keeps iOS Safari from zooming into the reply field. */\n.rk-dash .rk-composer {\n  --rk-field-font: 1rem;\n}\n\n.rk-dash .rk-dash-dot {\n  display: inline-block;\n  width: 0.375rem;\n  height: 0.375rem;\n  flex-shrink: 0;\n  border-radius: 999px;\n}\n.rk-dash .rk-dash-loader {\n  display: inline-block;\n  width: 1.5rem;\n  height: 1.5rem;\n  border: 2px solid var(--ui-stroke-secondary);\n  border-top-color: var(--rk-text-tertiary);\n  border-radius: 999px;\n  animation: rk-dash-spin 0.9s linear infinite;\n}\n@keyframes rk-dash-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n/* Core's assistant prose rhythm, which the dashboard does not ship. */\n.rk-dash .rk-msg-prose {\n  padding-left: 0.75rem;\n  font-size: var(--conversation-text-font-size);\n  line-height: 1.5;\n}\n.rk-dash .rk-dash-md p {\n  margin: 0.7rem 0 0;\n  white-space: pre-wrap;\n}\n.rk-dash .rk-dash-md > :first-child {\n  margin-top: 0;\n}\n.rk-dash .rk-dash-md a {\n  color: var(--rk-agent-text);\n  text-decoration: underline;\n  text-underline-offset: 2px;\n  overflow-wrap: anywhere;\n}\n\n.rk-dash .rk-dash-icon {\n  flex-shrink: 0;\n}\n.rk-dash .rk-dash-icon[data-spinning='true'] {\n  animation: rk-dash-spin 0.8s linear infinite;\n}\n\n/* A result's Markdown shapes on the page. */\n.rk-dash .rk-dash-md :where(h3) {\n  margin: 0.9rem 0 0;\n  font-size: 1em;\n  font-weight: 600;\n}\n.rk-dash .rk-dash-md :where(ul, ol) {\n  margin: 0.5rem 0 0;\n  padding-left: 1.25rem;\n}\n/* The dashboard resets list markers and paints code in its own colors: set both here. */\n.rk-dash .rk-dash-md ul {\n  list-style: disc;\n}\n.rk-dash .rk-dash-md ol {\n  list-style: decimal;\n}\n.rk-dash .rk-dash-md li + li {\n  margin-top: 0.2rem;\n}\n.rk-dash .rk-dash-md :where(code, pre) {\n  border-radius: 0.25rem;\n  background: color-mix(in srgb, currentColor 9%, transparent);\n  font-family: var(--font-mono);\n  font-size: 0.9em;\n  color: inherit;\n}\n.rk-dash .rk-dash-md code {\n  padding: 0.05rem 0.25rem;\n}\n.rk-dash .rk-dash-md pre {\n  margin: 0.7rem 0 0;\n  overflow-x: auto;\n  padding: 0.5rem 0.625rem;\n}\n/* No hover on a phone: the time a line happened is always there. */\n.rk-dash .rk-activity-time {\n  opacity: 1;\n}\n/* Fingers need 44px: buttons, the send button and the occurrence picker on touch screens. */\n@media (pointer: coarse) {\n  .rk-dash .rk-btn[data-size='sm'],\n  .rk-dash .rk-btn[data-size='xs'] {\n    min-height: 2.75rem;\n    padding: 0 1rem;\n    font-size: 0.875rem;\n  }\n  .rk-dash .rk-send {\n    width: 2.75rem;\n    height: 2.75rem;\n    margin-bottom: 0;\n  }\n  /* The bar grows with its button, and the text sits on the button's centre line. */\n  .rk-dash .rk-composer {\n    align-items: center;\n    padding: 0.25rem 0.25rem 0.25rem 0.75rem;\n  }\n  .rk-dash .rk-tl-occurrence select {\n    min-height: 2.75rem;\n  }\n}\n";
+  var dashboard_default = `/* Browser page only. The web dashboard names none of the Desktop host tokens, so .rk-dash maps
+   each one the shared tokens (ui/src/theme/tokens.css) and the task CSS use onto the dashboard's
+   own theme tokens; the derived --rk-* tokens then compute on .rk-dash (dashboard.jsx sets
+   data-mode from the page color for their dark bounds). Every name task.css, task-link.css and
+   tokens.css read must be mapped here; ui/test/dashboard-tokens.test.js checks it. */
+.rk-dash {
+  /* The dashboard's --foreground is a highlight layer; its text color is --midground. */
+  --foreground: var(--midground);
+  --ui-base: var(--midground);
+  --ui-surface-background: var(--background);
+  --ui-accent: var(--color-primary);
+  --ui-blue: var(--color-primary);
+  --ui-green: var(--color-success);
+  --ui-success: var(--color-success);
+  --ui-yellow: var(--color-warning);
+  /* The rest of the list color palette. This page shows no list dot; these keep the shared list
+     tokens valid. */
+  --ui-red: var(--color-destructive);
+  --ui-orange: var(--color-warning);
+  --ui-cyan: var(--color-primary);
+  --ui-purple: var(--color-primary);
+  --ui-stroke-tertiary: var(--color-border);
+  --ui-row-hover-background: color-mix(in srgb, var(--midground) 6%, transparent);
+  --ui-bg-tertiary: color-mix(in srgb, var(--midground) 8%, transparent);
+  --ui-warm: var(--color-warning);
+  --ui-control-hover-background: color-mix(in srgb, var(--midground) 10%, transparent);
+  --ui-bg-tertiary: color-mix(in srgb, var(--midground) 8%, transparent);
+  --dt-primary: var(--color-primary);
+  --dt-destructive: var(--color-destructive);
+  --dt-ring: var(--color-ring);
+  --dt-composer-ring: var(--color-ring);
+  --dt-user-bubble: var(--color-muted);
+  --dt-card: var(--color-card);
+  --dt-background: var(--background);
+  --ui-stroke-secondary: var(--color-border);
+  --dt-user-bubble-border: var(--color-border);
+  --ui-text-tertiary: color-mix(in srgb, var(--midground) 54%, transparent);
+  --ui-bg-chrome: var(--background);
+  color: var(--foreground);
+  font-family: var(--theme-font-sans, var(--font-sans, system-ui));
+}
+.rk-dash-page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 47.5rem;
+  margin: 0 auto;
+  min-height: calc(100dvh - 8rem);
+}
+/* The page scrolls instead of the body; the composer stays in reach at the bottom. */
+.rk-dash .rk-task-body {
+  overflow: visible;
+}
+.rk-dash .rk-task-foot {
+  position: sticky;
+  bottom: 0;
+  background: var(--ui-surface-background);
+}
+
+.rk-dash .rk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  padding: 0 0.875rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+.rk-dash .rk-btn[data-variant='secondary'] {
+  border-color: var(--color-border);
+  background: transparent;
+  color: var(--midground);
+}
+.rk-dash .rk-btn[data-variant='ghost'] {
+  background: transparent;
+  color: var(--color-muted-foreground);
+}
+.rk-dash .rk-btn[data-variant='text'] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--rk-text-secondary);
+  text-underline-offset: 4px;
+}
+.rk-dash .rk-btn[data-variant='text']:hover:not(:disabled) {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+.rk-dash .rk-btn[data-size='sm'] {
+  min-height: 1.5rem;
+  padding: 0 0.625rem;
+  font-size: 0.75rem;
+}
+.rk-dash .rk-btn[data-size='xs'] {
+  min-height: 1.75rem;
+  padding: 0 0.625rem;
+  font-size: 0.75rem;
+}
+/* The edit strip's Cancel and Save, at the size the regular chat draws them. */
+.rk-dash .rk-edit-banner .rk-edit-btn {
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 500;
+}
+.rk-dash .rk-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.rk-dash .rk-btn:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 2px;
+}
+.rk-dash .rk-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 999px;
+  padding: 0.0625rem 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--rk-text-secondary);
+}
+.rk-dash .rk-tl-occurrence select {
+  min-height: 2rem;
+  font-size: 0.8125rem;
+}
+/* 16px keeps iOS Safari from zooming into the reply field. */
+.rk-dash .rk-composer {
+  --rk-field-font: 1rem;
+}
+/* The host's composer classes do not exist on this page: its backing layer and its round primary
+   button (PRIMARY_ICON_BTN), drawn from the same tokens. */
+.rk-dash .rk-composer-backing {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--composer-fill);
+  pointer-events: none;
+}
+.rk-dash .rk-send {
+  width: var(--rk-control);
+  height: var(--rk-control);
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 0;
+  background: var(--foreground);
+  color: var(--dt-background);
+}
+.rk-dash .rk-send:hover:not(:disabled) {
+  background: var(--rk-send-hover);
+}
+.rk-dash .rk-send:disabled {
+  background: var(--rk-send-disabled);
+}
+
+.rk-dash .rk-dash-dot {
+  display: inline-block;
+  width: 0.375rem;
+  height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+.rk-dash .rk-dash-loader {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 2px solid var(--ui-stroke-secondary);
+  border-top-color: var(--rk-text-tertiary);
+  border-radius: 999px;
+  animation: rk-dash-spin 0.9s linear infinite;
+}
+@keyframes rk-dash-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* Core's assistant prose rhythm, which the dashboard does not ship. */
+.rk-dash .rk-msg-prose {
+  padding-left: 0.75rem;
+  font-size: var(--conversation-text-font-size);
+  line-height: 1.5;
+}
+.rk-dash .rk-dash-md p {
+  margin: 0.7rem 0 0;
+  white-space: pre-wrap;
+}
+.rk-dash .rk-dash-md > :first-child {
+  margin-top: 0;
+}
+.rk-dash .rk-dash-md a {
+  color: var(--rk-agent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.rk-dash .rk-dash-icon {
+  flex-shrink: 0;
+}
+.rk-dash .rk-dash-caret {
+  transition: transform 150ms;
+}
+.rk-dash .rk-dash-caret-open {
+  transform: rotate(90deg);
+}
+.rk-dash .rk-dash-icon[data-spinning='true'] {
+  animation: rk-dash-spin 0.8s linear infinite;
+}
+
+/* A result's Markdown shapes on the page. */
+.rk-dash .rk-dash-md :where(h3) {
+  margin: 0.9rem 0 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+.rk-dash .rk-dash-md :where(ul, ol) {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+}
+/* The dashboard resets list markers and paints code in its own colors: set both here. */
+.rk-dash .rk-dash-md ul {
+  list-style: disc;
+}
+.rk-dash .rk-dash-md ol {
+  list-style: decimal;
+}
+.rk-dash .rk-dash-md li + li,
+.rk-dash .rk-dash-md li :where(ul, ol, p) {
+  margin-top: 0.2rem;
+}
+/* A list under a list item: a hollow bullet tells its depth apart. */
+.rk-dash .rk-dash-md li ul {
+  list-style: circle;
+}
+.rk-dash .rk-dash-md :where(code, pre) {
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: inherit;
+}
+.rk-dash .rk-dash-md code {
+  padding: 0.05rem 0.25rem;
+}
+.rk-dash .rk-dash-md pre {
+  margin: 0.7rem 0 0;
+  overflow-x: auto;
+  padding: 0.5rem 0.625rem;
+}
+/* A table keeps its columns, framed the way Hermes chat frames one. Its cells break between words
+   only (task-link.css), so one wider than the page scrolls sideways in its own box and the page
+   stays put. */
+.rk-dash .rk-dash-md .rk-dash-table {
+  margin: 0.7rem 0 0;
+  overflow-x: auto;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 0.375rem;
+}
+/* The box draws the frame; the table draws only the lines between its cells. */
+.rk-dash .rk-dash-md table {
+  min-width: 100%;
+  border-collapse: collapse;
+  border-style: hidden;
+}
+.rk-dash .rk-dash-md :where(th, td) {
+  border: 1px solid var(--ui-stroke-tertiary);
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+  vertical-align: top;
+}
+.rk-dash .rk-dash-md th {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-weight: 600;
+}
+.rk-dash .rk-dash-md :where(th, td)[data-align='right'] {
+  text-align: right;
+}
+.rk-dash .rk-dash-md :where(th, td)[data-align='center'] {
+  text-align: center;
+}
+/* No hover on a phone: the time a line happened is always there. */
+.rk-dash .rk-activity-time {
+  opacity: 1;
+}
+/* Fingers need 44px: buttons, the send button and the occurrence picker on touch screens. */
+@media (pointer: coarse) {
+  .rk-dash .rk-btn[data-size='sm'],
+  .rk-dash .rk-btn[data-size='xs'] {
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    font-size: 0.875rem;
+  }
+  /* The bar grows with its button, and the text sits on the button's centre line. */
+  .rk-dash .rk-composer {
+    --rk-control: 2.75rem;
+    --rk-send-inset: 0px;
+    padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+  }
+  .rk-dash .rk-composer-row {
+    align-items: center;
+  }
+  .rk-dash .rk-tl-occurrence select {
+    min-height: 2.75rem;
+  }
+}
+
+/* The "+" menu (ticket 07): the dashboard has no host menu, so the stand-in (dashboard/sdk.js)
+   opens a plain card above its button. */
+.rk-dash .rk-dash-menu {
+  position: relative;
+  display: inline-flex;
+}
+.rk-dash .rk-dash-menu-content {
+  position: absolute;
+  bottom: calc(100% + 0.375rem);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.5rem;
+  background: var(--dt-card);
+  padding: 0.25rem;
+}
+.rk-dash .rk-dash-menu-item {
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  padding: 0.375rem 0.5rem;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rk-dash .rk-dash-menu-item:hover,
+.rk-dash .rk-dash-menu-item:focus-visible {
+  background: var(--ui-row-hover-background);
+  outline: none;
+}
+`;
+
+  // src/lib/result-files.js
+  var TEXT_LIMIT = 256 * 1024;
+  var IMAGE_LIMIT = 4 * 1024 * 1024;
+  var MARKDOWN = /* @__PURE__ */ new Set(["md", "markdown"]);
+  var TEXT = /* @__PURE__ */ new Set(["txt", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "ini", "html", "css", "js", "ts", "py", "sh"]);
+  var IMAGES = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+  function extensionOf(name) {
+    const match = /[^./][^/]*\.([^./]+)$/.exec(String(name ?? ""));
+    return match ? match[1].toLowerCase() : "";
+  }
+  function previewKind(name) {
+    const extension = extensionOf(name);
+    if (MARKDOWN.has(extension)) return "markdown";
+    if (TEXT.has(extension)) return "text";
+    return IMAGES.has(extension) ? "image" : null;
+  }
+  function previewable(file) {
+    const kind = previewKind(file?.name);
+    return Boolean(kind) && Number.isFinite(file?.size) && file.size <= (kind === "image" ? IMAGE_LIMIT : TEXT_LIMIT);
+  }
+  function formatSize(bytes2) {
+    if (!Number.isFinite(bytes2) || bytes2 < 0) return "";
+    if (bytes2 < 1e3) return bytes2 === 1 ? "1 byte" : `${bytes2} bytes`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes2 / 1e3;
+    let unit = 0;
+    while (unit < units.length - 1 && Math.round(value) >= 1e3) {
+      value /= 1e3;
+      unit++;
+    }
+    const shown2 = unit > 0 && value < 10 ? Math.round(value * 10) / 10 : Math.round(value);
+    return `${shown2} ${units[unit]}`;
+  }
+  function badgeOf(name) {
+    const extension = extensionOf(name);
+    return (MARKDOWN.has(extension) ? "md" : extension.slice(0, 4) || "file").toUpperCase();
+  }
+  function resultFileRows(attention, { here = false, resultRun = null, missing = [] } = {}) {
+    if (attention?.kind !== "result" || !Array.isArray(attention.files) || !attention.files.length) return [];
+    if (resultRun != null && attention.run_id !== resultRun) return [];
+    const mac = attention.files_mac ? `On ${attention.files_mac}` : "On the Mac that runs Hermes";
+    return attention.files.map((file) => {
+      const gone = file.available === false || missing.includes(file.index);
+      return {
+        index: file.index,
+        name: file.name || "Untitled file",
+        badge: badgeOf(file.name),
+        size: formatSize(file.size),
+        missing: gone,
+        preview: !gone && previewable(file),
+        // Open launches the path on this Mac, so only a Desktop on the Mac that has the file offers it.
+        open: !gone && here && Boolean(file.path),
+        path: file.path ?? null,
+        where: gone || here ? null : mac
+      };
+    });
+  }
+  var OPEN_FAILED = "Couldn't open it. It may have been moved or deleted.";
+  var previewPath = (taskId, runId, index) => `/result-files/${encodeURIComponent(taskId)}/${encodeURIComponent(runId)}/${encodeURIComponent(index)}`;
+  var NOTICES = {
+    missing: "This file was moved or deleted.",
+    too_large: "Too large to preview.",
+    not_previewable: "No preview for this kind of file.",
+    not_found: "This file is no longer part of the result.",
+    unavailable_owner: "Can't reach the Hermes that has this file."
+  };
+  function previewBody(response, name) {
+    if (response?.status === "ok" && response.kind === "image" && response.data && response.media_type) {
+      return { kind: "image", src: `data:${response.media_type};base64,${response.data}`, alt: name ?? response.name ?? "" };
+    }
+    if (response?.status === "ok" && (response.kind === "markdown" || response.kind === "text")) {
+      return { kind: response.kind, text: String(response.text ?? "") };
+    }
+    return { kind: "notice", text: NOTICES[response?.status] ?? "Couldn't load the preview.", missing: response?.status === "missing" };
+  }
+  function previewFailure(error) {
+    const kind = classifyLinkError(error);
+    if (kind === "superseded") return null;
+    return previewBody({ status: kind === "backend_missing" ? "not_found" : null });
+  }
+
+  // src/lib/chat-files.js
+  var KEY = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  var FILE_FRAGMENT = `#rk-file-${KEY}-`;
+  var FILE_LINK = `a[href^="${FILE_FRAGMENT}"]`;
+  var fileHref = (index) => `${FILE_FRAGMENT}${index}`;
+  function fileOf(href) {
+    const value = String(href ?? "");
+    const index = value.startsWith(FILE_FRAGMENT) ? value.slice(FILE_FRAGMENT.length) : "";
+    return /^\d+$/.test(index) ? Number(index) : null;
+  }
+  var aims = (written, from, file) => written.endsWith(")") && written.slice(from).includes(file.token);
+  var holds = (written, file) => {
+    if (written === file.label) return true;
+    for (const opens2 of [`[${file.label}](`, `![${file.label}](`]) if (written.startsWith(opens2)) return aims(written, opens2.length, file);
+    if (file.label !== file.name) return false;
+    const wordless = /^!\[\s*\]\(/.exec(written);
+    return wordless ? aims(written, wordless[0].length, file) : /^MEDIA:[ \t]*/.test(written) && written.replace(/^MEDIA:[ \t]*/, "") === file.token;
+  };
+  var fits = (text, file, from) => Number.isInteger(file?.start) && Number.isInteger(file.end) && Number.isInteger(file.index) && file.index >= 0 && file.start >= from && file.end > file.start && file.end <= text.length && typeof file.label === "string" && Boolean(file.label) && typeof file.token === "string" && Boolean(file.token) && holds(text.slice(file.start, file.end), file);
+  var REFERENCE = /&#(?:x([0-9a-f]{1,6})|(\d{1,7}));?/gi;
+  var decoded = (text) => text.replace(REFERENCE, (written, hex, decimal) => {
+    const code = parseInt(hex ?? decimal, hex ? 16 : 10);
+    return code > 0 && code <= 1114111 ? String.fromCodePoint(code) : written;
+  });
+  var DROPPED = /`+(?:\s*`+)*|\[\d+(?:\s*,\s*\d+)*\]|\ue200(?:cite)?(?:\ue202?turn\d+search\d+)+\ue201?|citeturn\d+search\d+(?:turn\d+search\d+)*/g;
+  var writesKey = (text) => {
+    const kept = text.replace(DROPPED, "");
+    return [text, decoded(text), kept, decoded(kept), decoded(text).replace(DROPPED, "")].some((read) => read.includes(KEY));
+  };
+  var BLOCKS = /(`[^`\n]*`)|<\/?(?:p|details|summary|hr)[ \t]*>|<hr[ \t]*\/>/gi;
+  var shownLabel = (label) => label.replace(BLOCKS, (tag, code) => code ?? " ").trim();
+  var TAGGED = /<\/?(?:br|hr|b|i|em|strong|u|s|code|kbd|sub|sup|p|details|summary)[ \t]*\/?>/gi;
+  var MARKED = /[*~`]+|(^|[^A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g;
+  function pictureAlt(file) {
+    if (!file.picture || file.label === file.name) return file.name;
+    const words2 = file.label.replace(TAGGED, (tag) => /^<\/?(?:b|i|em|strong|u|s|code|kbd|sub|sup)[ \t]*>$/i.test(tag) ? "" : " ").replace(MARKED, (marks2, before) => before ?? "").replace(/\s+/g, " ").trim();
+    return words2 || file.name;
+  }
+  var linked = (file) => `[${shownLabel(file.label).replace(/\s*\n\s*/g, " ")}](${fileHref(file.index)})`;
+  var unlinked = (file) => file.label;
+  function linkFiles(text, files, shown2 = linked) {
+    const source = String(text ?? "");
+    if (!Array.isArray(files) || !files.length) return source;
+    if (writesKey(source)) return null;
+    let out = "";
+    let at = 0;
+    for (const file of files) {
+      if (!fits(source, file, at)) return null;
+      out += source.slice(at, file.start) + shown2(file);
+      at = file.end;
+    }
+    return out + source.slice(at);
+  }
+  function chatFilePath(dest, occurrence, entryId, index) {
+    return chatPath(dest, occurrence, "files", entryId, index);
+  }
+  var REFUSED = "Hermes isn't allowed to show this file.";
+  function chatFileView(response) {
+    const status = response?.status;
+    const body = status === "refused" ? { kind: "notice", text: REFUSED, missing: false } : (
+      // An entry or index the chat no longer has is not a result's file: the plain words.
+      previewBody(status === "not_found" ? null : response)
+    );
+    return { body, path: typeof response?.path === "string" && response.path ? response.path : null };
+  }
+  function chatFileFailure(error) {
+    return classifyLinkError(error) === "superseded" ? null : chatFileView(null);
+  }
+  function recordFiles(items, entries) {
+    const list2 = Array.isArray(entries) ? entries : [];
+    const starts2 = (entry, request) => entry.kind === "user" && entry.request === request;
+    const turn = (request) => {
+      const from = list2.findIndex((entry) => starts2(entry, request));
+      if (from === -1) return [];
+      let to = from + 1;
+      while (to < list2.length && (list2[to].kind !== "user" || list2[to].steer || starts2(list2[to], request))) to++;
+      return list2.slice(to).some((entry) => starts2(entry, request)) ? [] : list2.slice(from, to);
+    };
+    const named = (request) => items.filter((item) => item.type === "hermes" && item.request === request).length;
+    return items.map((item) => {
+      if (item.type !== "hermes" || !item.request || named(item.request) !== 1) return item;
+      const text = String(item.text ?? "").trim();
+      const said2 = turn(item.request).filter((entry) => entry.kind === "handback" && Boolean(entry.ask) === (item.kind === "question") && entry.text === text);
+      return said2.length === 1 ? { ...item, said: said2[0] } : item;
+    });
+  }
 
   // src/lib/markdown-lite.js
-  var INLINE = /(`[^`\n]+`|\*\*[^*\s](?:[^*\n]*[^*\s])?\*\*|(?<![\w*])\*[A-Za-z0-9](?:[^*\n]*[^*\s])?\*(?![\w*]))/g;
+  var CODE = /(?<!`)(?<ticks>`+)(?!`)[^\n]*?(?<!`)\k<ticks>(?!`)/;
+  var TARGET = String.raw`\(${FILE_FRAGMENT}\d+\)`;
+  var FILE = new RegExp(String.raw`\[(?<label>(?:\`[^\`\n]*\`|\[(?:\`[^\`\n]*\`|[^\]\[\`\n])*\]|[^\]\[\`\n])+)\]\((?<file>${FILE_FRAGMENT}\d+)\)`);
+  var FILES = new RegExp(FILE.source, "g");
+  var EMPHASIS = new RegExp(String.raw`\*\*[^*\s](?:[^*\n]*[^*\s])?\*\*|(?<![\w*])\*(?:[A-Za-z0-9]|\[(?=[^\]\n]*\]${TARGET}))(?:[^*\n]*[^*\s])?\*(?![\w*])`);
+  var INLINE = new RegExp(`${FILE.source}|${CODE.source}|${EMPHASIS.source}`, "g");
+  var fileSpan = (label, href, style) => {
+    const code = /^`([^`]*)`$/.exec(label);
+    return code ? { href, label: code[1], code: true, ...style } : { href, label, ...style };
+  };
   function inlineSpans(text) {
     const spans2 = [];
-    const plain = (piece, style) => {
+    const links = (piece, style) => {
       for (const part of linkParts(piece)) {
         if (typeof part === "string") {
           if (part) spans2.push({ text: part, ...style });
         } else spans2.push({ href: part.href, label: part.label, ...style });
       }
     };
+    const plain = (piece, style) => {
+      let from = 0;
+      for (const found of piece.matchAll(FILES)) {
+        links(piece.slice(from, found.index), style);
+        spans2.push(fileSpan(found.groups.label, found.groups.file, style));
+        from = found.index + found[0].length;
+      }
+      links(piece.slice(from), style);
+    };
     const source = String(text ?? "");
     let at = 0;
     for (const match of source.matchAll(INLINE)) {
       if (match.index > at) plain(source.slice(at, match.index), {});
       const piece = match[0];
-      if (piece.startsWith("`")) spans2.push({ code: piece.slice(1, -1) });
+      const ticks = match.groups.ticks?.length;
+      if (match.groups.file) spans2.push(fileSpan(match.groups.label, match.groups.file, {}));
+      else if (ticks) spans2.push({ code: piece.slice(ticks, -ticks).replace(/^ (.*\S.*) $/, "$1") });
       else if (piece.startsWith("**")) plain(piece.slice(2, -2), { bold: true });
       else plain(piece.slice(1, -1), { italic: true });
       at = match.index + piece.length;
@@ -783,66 +1424,110 @@
     return spans2;
   }
   var HEADING = /^#{1,6}\s+(.*)$/;
-  var BULLET = /^\s*[-*•]\s+(.*)$/;
-  var NUMBER = /^\s*(\d+)[.)]\s+(.*)$/;
+  var LIST = /^(\s*)(?:[-*•]|(\d+)[.)])\s+(.*)$/;
   var TABLE = /^\s*\|.*\|\s*$/;
-  var TABLE_RULE = /^\s*\|[\s|:-]+\|\s*$/;
+  var RULE = /^(?=.*-)(?=.*\|)[\s|:-]+$/;
+  var KEPT = new RegExp(`${CODE.source}|${/\\\|/.source}`, "g");
+  var cells = (line) => line.trim().replace(KEPT, (kept) => kept.replaceAll("|", "\0")).replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim().replace(/\\?\0/g, "|"));
+  var fit = (row2, width) => [...Array.from({ length: width - 1 }, (_, at) => row2[at] ?? ""), row2.slice(width - 1).filter(Boolean).join(" | ")];
+  var alignOf = (cell) => !/^:?-+:?$/.test(cell) ? void 0 : !cell.endsWith(":") ? null : cell.startsWith(":") ? "center" : "right";
+  function tableBlock(lines2) {
+    const [head, rule, ...rows] = lines2.map(cells);
+    const align = rule?.map(alignOf);
+    if (align?.length !== head.length || align.includes(void 0)) return { type: "pre", text: lines2.filter((line) => !RULE.test(line)).join("\n") };
+    return { type: "table", head, align, rows: rows.map((row2) => fit(row2, head.length)) };
+  }
+  var heads = (line, next) => line.includes("|") && RULE.test(next ?? "") && tableBlock([line, next]).type === "table";
+  var FENCE = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/;
+  var opens = (line) => {
+    const found = FENCE.exec(line);
+    return found && !(found[1][0] === "`" && found[2].includes("`")) ? found[1] : null;
+  };
+  var closes = (line, mark2) => {
+    const body = line.replace(/^[ \t>]+/, "");
+    return body.startsWith(mark2) && /^[ \t]*$/.test(body.replaceAll(mark2[0], ""));
+  };
   function markdownBlocks(source) {
     const blocks = [];
     let paragraph = [];
     let fence = null;
-    let table = null;
+    let table2 = null;
+    let open = [];
     const flush = () => {
       if (paragraph.length) blocks.push({ type: "p", text: paragraph.join("\n") });
       paragraph = [];
-      if (table?.length) blocks.push({ type: "pre", text: table.join("\n") });
-      table = null;
+      if (table2?.length) blocks.push(tableBlock(table2));
+      table2 = null;
     };
-    for (const line of String(source ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    const lines2 = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
+    for (const [at, line] of lines2.entries()) {
       if (fence) {
-        if (line.trim().startsWith("```")) {
-          blocks.push({ type: "pre", text: fence.join("\n") });
+        if (closes(line, fence.mark)) {
+          blocks.push({ type: "pre", text: fence.lines.join("\n") });
           fence = null;
-        } else fence.push(line);
+        } else fence.lines.push(line);
         continue;
       }
-      if (line.trim().startsWith("```")) {
+      const mark2 = opens(line);
+      if (mark2) {
         flush();
-        fence = [];
-        continue;
-      }
-      if (TABLE.test(line)) {
-        if (!table) {
-          flush();
-          table = [];
-        }
-        if (!TABLE_RULE.test(line)) table.push(line.trim());
-        continue;
-      }
-      if (table) flush();
-      if (!line.trim()) {
-        flush();
+        fence = { mark: mark2, lines: [] };
         continue;
       }
       const heading = HEADING.exec(line);
-      const bullet = BULLET.exec(line);
-      const number = bullet ? null : NUMBER.exec(line);
-      if (heading) {
+      const listed2 = table2?.length === 1 && RULE.test(line) ? null : LIST.exec(line);
+      const row2 = table2 ? /^\s*\|/.test(line) || line.includes("|") && RULE.test(table2[1] ?? line) : TABLE.test(line) || heads(line, lines2[at + 1]);
+      if (!heading && !listed2 && row2) {
+        if (!table2) {
+          flush();
+          table2 = [];
+        }
+        const cut2 = at === lines2.length - 1 && /\|…$/.test(line);
+        table2.push((cut2 ? line.replace(/…$/, "") : line).trim());
+        if (cut2) {
+          flush();
+          blocks.push({ type: "p", text: "\u2026" });
+        }
+        continue;
+      }
+      if (table2) flush();
+      if (!line.trim()) flush();
+      else if (heading) {
         flush();
         blocks.push({ type: "h", text: heading[1] });
-      } else if (bullet) {
+      } else if (listed2) {
         flush();
-        const last = blocks[blocks.length - 1];
-        if (last?.type === "ul") last.items.push(bullet[1]);
-        else blocks.push({ type: "ul", items: [bullet[1]] });
-      } else if (number) {
-        flush();
-        const last = blocks[blocks.length - 1];
-        if (last?.type === "ol") last.items.push(number[2]);
-        else blocks.push({ type: "ol", start: Number(number[1]), items: [number[2]] });
-      } else paragraph.push(line);
+        if (blocks[blocks.length - 1] !== open[0]?.block) open = [];
+        const indent = listed2[1].replace(/\t/g, "    ").length;
+        const type = listed2[2] ? "ol" : "ul";
+        while (open.length > 1 && indent < open[open.length - 1].indent) open.pop();
+        const top = open[open.length - 1];
+        const deeper = top && indent >= top.indent + 2;
+        if (!top || deeper || top.block.type !== type) {
+          if (top && !deeper) open.pop();
+          const block = type === "ol" ? { type, start: Number(listed2[2]), items: [] } : { type, items: [] };
+          const parent = open[open.length - 1];
+          (parent ? parent.block.items : blocks).push(block);
+          open.push({ indent, block });
+        }
+        open[open.length - 1].block.items.push(listed2[3]);
+      } else {
+        const indent = /^\s*/.exec(line)[0].replace(/\t/g, "    ").length;
+        const depth = paragraph.length || blocks[blocks.length - 1] !== open[0]?.block ? -1 : open.findLastIndex((list2) => indent >= list2.indent + 2);
+        const items = open[depth]?.block.items;
+        const last = items?.at(-1);
+        if (!items) paragraph.push(line);
+        else {
+          open.length = depth + 1;
+          if (typeof last === "string") items[items.length - 1] += `
+${line.trim()}`;
+          else if (last.type === "p" && lines2[at - 1].trim()) last.text += `
+${line.trim()}`;
+          else items.push({ type: "p", text: line.trim() });
+        }
+      }
     }
-    if (fence) blocks.push({ type: "pre", text: fence.join("\n") });
+    if (fence) blocks.push({ type: "pre", text: fence.lines.join("\n") });
     flush();
     return blocks;
   }
@@ -855,6 +1540,9 @@
   var ICONS = {
     "arrow-up": "M8 2.6 3.2 7.4l.7.7L7.5 4.5V13.5h1V4.5l3.6 3.6.7-.7L8 2.6Z",
     "chevron-right": "M5.7 13.7 5 13l5-5-5-5 .7-.7L11.4 8l-5.7 5.7Z",
+    // The waiting messages above Message Hermes: a stack of sheets, and a speech bubble on each row.
+    layers: "M8 1.5 1.5 5 8 8.5 14.5 5 8 1.5Zm0 1.1L12.4 5 8 7.4 3.6 5 8 2.6ZM2.6 7.6l-1.1.6L8 11.7l6.5-3.5-1.1-.6L8 10.5 2.6 7.6Zm0 3-1.1.6L8 14.7l6.5-3.5-1.1-.6L8 13.5l-5.4-2.9Z",
+    comment: "M2 2.5h12V11H7.2L4 13.8V11H2V2.5Zm1 1V10h2v1.6L6.8 10H13V3.5H3Z",
     "arrow-down": "M8 13.4 12.8 8.6l-.7-.7L8.5 11.5V2.5h-1v9L3.9 7.9l-.7.7L8 13.4Z",
     "chevron-down": "M2.3 5.7 3 5l5 5 5-5 .7.7L8 11.4 2.3 5.7Z",
     close: "m8 8.7 3.9 3.9.7-.7L8.7 8l3.9-3.9-.7-.7L8 7.3 4.1 3.4l-.7.7L7.3 8l-3.9 3.9.7.7L8 8.7Z",
@@ -870,12 +1558,27 @@
     // The panel asks for the stop square by its codicon name.
     "debug-stop": "M3.5 3.5h9v9h-9v-9Zm1 1v7h7v-7h-7Z",
     "debug-pause": "M4.5 3h2v10h-2V3Zm5 0h2v10h-2V3Z",
+    // The box's Steer (ticket 06).
+    "debug-step-over": "M10 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM13.25 2a.75.75 0 0 0-.75.75v1.277A5.98 5.98 0 0 0 8 2a6.03 6.03 0 0 0-5.94 5.144.75.75 0 0 0 1.486.213A4.52 4.52 0 0 1 8 3.501c1.53 0 2.92.763 3.744 2H9.75a.75.75 0 0 0 0 1.5h3.5a.75.75 0 0 0 .75-.75v-3.5a.75.75 0 0 0-.75-.75Z",
     calendar: "M2 3h12v11H2V3Zm1 3v7h10V6H3ZM4.5 1.5h1v2h-1v-2Zm6 0h1v2h-1v-2Z",
     lock: "M5 7V5a3 3 0 0 1 6 0v2h1.5v7h-9V7H5Zm1 0h4V5a2 2 0 1 0-4 0v2Zm-1.5 1v5h7V8h-7Z",
     search: "M7 2a5 5 0 1 0 3.1 8.9l3.2 3.2.7-.7-3.2-3.2A5 5 0 0 0 7 2Zm0 1a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z",
-    warning: "M7.56 1.5h.88l6.54 12.26-.44.74H1.46l-.44-.74L7.56 1.5ZM8 2.72 2.29 13.5h11.42L8 2.72ZM8.5 12v1h-1v-1h1Zm-1-1V6h1v5h-1Z"
+    warning: "M7.56 1.5h.88l6.54 12.26-.44.74H1.46l-.44-.74L7.56 1.5ZM8 2.72 2.29 13.5h11.42L8 2.72ZM8.5 12v1h-1v-1h1Zm-1-1V6h1v5h-1Z",
+    // The box's "+" and its file pills (ticket 07): a plus, a page, and a page with a picture.
+    add: "M7.5 2.5h1v5h5v1h-5v5h-1v-5h-5v-1h5v-5Z",
+    file: "M3 1h6.7L13 4.3V15H3V1Zm1 1v12h8V5H9V2H4Zm6 .7V4h1.3L10 2.7Z",
+    "file-media": "M3 1h6.7L13 4.3V15H3V1Zm1 1v12h8V5H9V2H4Zm6 .7V4h1.3L10 2.7ZM5 12.5l2-2.75 1.5 1.5L10 9.25l1 3.25H5Z",
+    // The box's mic and its `@` list's kinds (ticket 10): a microphone, a page, a folder, a globe,
+    // a branch, a plus and minus, a boxed plus and a diamond.
+    mic: "M8 1.5A2.5 2.5 0 0 0 5.5 4v4a2.5 2.5 0 0 0 5 0V4A2.5 2.5 0 0 0 8 1.5Zm0 1A1.5 1.5 0 0 1 9.5 4v4a1.5 1.5 0 0 1-3 0V4A1.5 1.5 0 0 1 8 2.5ZM3.5 7.5h1V8a3.5 3.5 0 0 0 7 0v-.5h1V8a4.5 4.5 0 0 1-4 4.47V14h2v1h-5v-1h2v-1.53A4.5 4.5 0 0 1 3.5 8v-.5Z",
+    folder: "M1.5 3h4.7l1.5 1.5h6.8v9h-13V3Zm1 1v8.5h11v-7H7.3L5.8 4H2.5Z",
+    globe: "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm0 1a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11ZM2.6 7.5h10.8v1H2.6v-1Zm4.9-4.9h1v4.9h-1V2.6Zm0 5.9h1v4.9h-1V8.5Z",
+    "git-branch": "M4.5 1.5a1.5 1.5 0 0 1 .5 2.91v7.18a1.5 1.5 0 1 1-1 0V4.41A1.5 1.5 0 0 1 4.5 1.5Zm7 0a1.5 1.5 0 0 1 .5 2.91V6a3 3 0 0 1-3 3H5.5V8H9a2 2 0 0 0 2-2V4.41a1.5 1.5 0 0 1 .5-2.91Z",
+    diff: "M7.5 2h1v3h3v1h-3v3h-1V6h-3V5h3V2Zm-3 10h7v1h-7v-1Z",
+    "diff-added": "M2.5 2.5h11v11h-11v-11Zm1 1v9h9v-9h-9Zm4 1.5h1v2.5H11v1H8.5V11h-1V8.5H5v-1h2.5V5Z",
+    "symbol-misc": "M8 3 13 8 8 13 3 8 8 3Zm0 1.4L4.4 8 8 11.6 11.6 8 8 4.4Z"
   };
-  var ALIASES = { watch: "clock", "debug-disconnect": "circle-slash", remote: "circle-slash", account: "lock", extensions: "warning", link: "search" };
+  var ALIASES = { watch: "clock", "debug-disconnect": "circle-slash", remote: "circle-slash", account: "lock", extensions: "warning", link: "search", "file-media": "file", tools: "symbol-misc" };
   function Codicon({ className, name, size = "1rem", spinning }) {
     const d = ICONS[name] ?? ICONS[ALIASES[name]];
     if (!d) return null;
@@ -892,24 +1595,101 @@
   function Loader({ className, label = "Loading" }) {
     return createElement("span", { className: join("rk-dash-loader", className), role: "status", "aria-label": label });
   }
+  var anchor = (span) => span.href.startsWith("#") ? createElement("a", { href: span.href }, span.code ? createElement("code", null, span.label) : span.label) : createElement("a", { href: span.href, rel: "noopener noreferrer", target: "_blank" }, span.label);
   var spans = (text) => inlineSpans(text).map((span, index) => {
-    const inner = span.href ? createElement("a", { href: span.href, rel: "noopener noreferrer", target: "_blank" }, span.label) : span.code != null ? createElement("code", null, span.code) : span.text;
+    const inner = span.href ? anchor(span) : span.code != null ? createElement("code", null, span.code) : span.text;
     return span.bold ? createElement("strong", { key: index }, inner) : span.italic ? createElement("em", { key: index }, inner) : typeof inner === "string" ? inner : createElement("span", { key: index }, inner);
   });
+  var row = (tag, texts, align, key) => createElement("tr", { key }, ...texts.map((text, at) => createElement(tag, { key: at, "data-align": align[at] ?? void 0 }, ...spans(text))));
+  var table = (block, key) => createElement("div", { key, className: "rk-dash-table" }, createElement("table", null, createElement("thead", null, row("th", block.head, block.align)), createElement("tbody", null, ...block.rows.map((texts, at) => row("td", texts, block.align, at)))));
+  var list = (block, key) => {
+    const items = [];
+    for (const item of block.items) {
+      const under = items[items.length - 1];
+      if (typeof item === "string") items.push(spans(item));
+      else under.push(item.type === "p" ? createElement("p", { key: `under-${under.length}` }, ...spans(item.text)) : list(item, `under-${under.length}`));
+    }
+    return createElement(block.type, { key, start: block.start }, ...items.map((children, at) => createElement("li", { key: at }, ...children)));
+  };
   function MessageTextContent({ text }) {
     return createElement(
       "div",
       { className: "aui-md rk-dash-md" },
       ...markdownBlocks(text).map(
-        (block, index) => block.type === "pre" ? createElement("pre", { key: index }, block.text) : block.type === "ul" || block.type === "ol" ? createElement(block.type, { key: index, start: block.start }, ...block.items.map((item, at) => createElement("li", { key: at }, ...spans(item)))) : createElement(block.type === "h" ? "h3" : "p", { key: index }, ...spans(block.text))
+        (block, index) => block.type === "table" ? table(block, index) : block.type === "pre" ? createElement("pre", { key: index }, block.text) : block.type === "ul" || block.type === "ol" ? list(block, index) : createElement(block.type === "h" ? "h3" : "p", { key: index }, ...spans(block.text))
       )
     );
   }
   function Tip({ children }) {
     return children;
   }
+  var KbdGroup = () => null;
+  var host = null;
+  var useI18n = () => ({ t: {} });
+  var composerInputBacking = "";
+  var PRIMARY_ICON_BTN = "";
+  var GHOST_ICON_BTN = "";
+  function DisclosureCaret({ className, open, size = "0.75rem" }) {
+    return createElement(Codicon, { className: join("rk-dash-caret", open && "rk-dash-caret-open", className), name: "chevron-right", size });
+  }
+  var stroked = (...paths) => function Icon({ className }) {
+    return createElement(
+      "svg",
+      { "aria-hidden": "true", className, fill: "none", stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round", strokeWidth: 2, viewBox: "0 0 24 24" },
+      ...paths.map((d) => createElement("path", { d, key: d }))
+    );
+  };
+  var icons = {
+    Pencil: stroked("M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4", "M13.5 6.5l4 4"),
+    // The Attach menu's rows (ticket 07).
+    FileText: stroked("M14 3v4a1 1 0 0 0 1 1h4", "M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z", "M9 9l1 0", "M9 13l6 0", "M9 17l6 0"),
+    ImageIcon: stroked("M15 8h.01", "M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z", "M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5", "M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"),
+    Clipboard: stroked("M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2", "M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2z"),
+    SteeringWheel: stroked("M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0", "M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0", "M12 14v7", "M10 12l-6.75 -2", "M14 12l6.75 -2")
+  };
   function GlyphSpinner({ ariaLabel = "Loading", className }) {
     return createElement("span", { "aria-label": ariaLabel, className: join("rk-dash-glyph-spinner", className), role: "img" }, "\u2802");
+  }
+  var Menu = createContext(null);
+  function DropdownMenu({ children, open: given, onOpenChange }) {
+    const [own, setOwn] = useState(false);
+    const open = given ?? own;
+    const set = onOpenChange ?? setOwn;
+    const box = useRef(null);
+    useEffect(() => {
+      if (!open) return;
+      const away = (event) => {
+        if (!box.current?.contains(event.target)) set(false);
+      };
+      const escape = (event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        set(false);
+        box.current?.querySelector("[aria-haspopup]")?.focus();
+      };
+      document.addEventListener("pointerdown", away, true);
+      document.addEventListener("keydown", escape, true);
+      return () => {
+        document.removeEventListener("pointerdown", away, true);
+        document.removeEventListener("keydown", escape, true);
+      };
+    }, [open]);
+    return createElement(Menu.Provider, { value: { open, set } }, createElement("span", { className: "rk-dash-menu", ref: box }, children));
+  }
+  function DropdownMenuTrigger({ children, disabled }) {
+    const menu = useContext(Menu);
+    return cloneElement(children, { disabled, "aria-expanded": menu.open, "aria-haspopup": "menu", "data-state": menu.open ? "open" : "closed", onClick: () => menu.set(!menu.open) });
+  }
+  function DropdownMenuContent({ children, className }) {
+    return useContext(Menu).open ? createElement("div", { className: join("rk-dash-menu-content", className), role: "menu" }, children) : null;
+  }
+  function DropdownMenuItem({ children, className, onSelect }) {
+    const menu = useContext(Menu);
+    const pick = (event) => {
+      onSelect?.(event);
+      if (!event.defaultPrevented) menu.set(false);
+    };
+    return createElement("button", { className: join("rk-dash-menu-item", className), onClick: pick, role: "menuitem", type: "button" }, children);
   }
 
   // src/theme/list-dot.css
@@ -1272,8 +2052,8 @@
     label: "Waiting for Reminders",
     line: "Hermes can't read Reminders right now. It picks this up again on its own."
   };
-  function heldReason(row) {
-    const guard = row?.guard;
+  function heldReason(row2) {
+    const guard = row2?.guard;
     if (!guard || guard.status !== "paused") return null;
     return HELD[guard.reason] ? guard.reason : null;
   }
@@ -1292,17 +2072,17 @@
     if (hold) return hold;
     if (recoveryRow) return holdActivity(stateOf(recoveryRow));
     const key = view.selectedOccurrence ?? view.currentOccurrence;
-    const row = (occurrenceRows ?? []).find((entry) => entry?.task_id === view.taskId && entry.key === key);
-    return row ? holdActivity(stateOf(row)) : null;
+    const row2 = (occurrenceRows ?? []).find((entry) => entry?.task_id === view.taskId && entry.key === key);
+    return row2 ? holdActivity(stateOf(row2)) : null;
   }
   function browserQueuedLabel(view, { recoveryRow = null, occurrenceRows = null } = {}) {
     if (!view || view.historical || view.state !== "paused" && view.state !== "ready") return null;
     const key = view.selectedOccurrence ?? view.currentOccurrence;
-    const row = recoveryRow ?? (occurrenceRows ?? []).find((entry) => entry?.task_id === view.taskId && entry.key === key);
-    if (!row || row.guard?.status === "paused" || row.stop_intent) return null;
-    if (currentRecovery(row, view.state)) return null;
-    if (row.held_reason === "not_due" || row.guard?.status === "waiting_due" || row.state === "waiting_due") return "Not due yet";
-    const queued = row.state ? row.state === "ready" : row.status === "ready" || row.status === "paused";
+    const row2 = recoveryRow ?? (occurrenceRows ?? []).find((entry) => entry?.task_id === view.taskId && entry.key === key);
+    if (!row2 || row2.guard?.status === "paused" || row2.stop_intent) return null;
+    if (currentRecovery(row2, view.state)) return null;
+    if (row2.held_reason === "not_due" || row2.guard?.status === "waiting_due" || row2.state === "waiting_due") return "Not due yet";
+    const queued = row2.state ? row2.state === "ready" : row2.status === "ready" || row2.status === "paused";
     return queued ? "Queued" : null;
   }
 
@@ -1317,22 +2097,25 @@
     source_ineligible: "This reminder changed in Reminders, so Hermes can't continue it.",
     source_unavailable: SOURCE_WAIT.line
   };
+  var lines = (block) => block.items?.flatMap((item) => typeof item === "string" ? [item] : lines(item)) ?? (block.type === "table" ? [block.head, ...block.rows].flat() : [block.text]);
   function plainLine(text) {
     const parts = [];
     for (const block of markdownBlocks(text)) {
-      for (const line of block.items ?? [block.text]) {
+      for (const line of lines(block)) {
         parts.push(block.type === "pre" ? line : inlineSpans(line).map((span) => span.text ?? span.code ?? span.label).join(""));
       }
     }
     return parts.join(" ").replace(/\s+/g, " ").trim();
   }
+  var whole = (cut2, full) => cut2 && typeof full === "string" && full.startsWith(cut2) ? full : cut2 ?? full;
+  var LINE_LIMIT = 400;
   var lastRun = (live) => (live?.history?.runs ?? []).filter((run) => run?.outcome !== "scheduled").at(-1) ?? null;
   var ACCOUNT = /* @__PURE__ */ new Set(["fund_account", "repair_access"]);
   var said = (live, kind, field) => live?.attention?.kind === kind ? live.attention.payload?.[field] : null;
-  function reason(state, row, live) {
-    if (state.status === "paused") return HELD[heldReason(row)]?.line ?? PAUSED_WHY[row?.guard?.reason] ?? REASONS.paused;
+  function reason(state, row2, live) {
+    if (state.status === "paused") return HELD[heldReason(row2)]?.line ?? PAUSED_WHY[row2?.guard?.reason] ?? REASONS.paused;
     if (state.action === "reply") return said(live, "question", "reason") ?? (lastRun(live)?.outcome === "blocked" ? lastRun(live).summary : null);
-    if (state.action === "review") return said(live, "result", "summary") ?? live?.history?.summary;
+    if (state.action === "review") return whole(said(live, "result", "summary"), live?.history?.summary);
     if (state.acceptRefused) return state.acceptRefused.reason;
     if (ACCOUNT.has(state.recovery?.action)) return state.recovery.line?.text;
     if (state.status === "failed" || state.recovery) return lastRun(live)?.outcome === "timed_out" ? REASONS.timed_out : REASONS.failed;
@@ -1342,10 +2125,10 @@
     const at = Date.parse(value ?? "");
     return Number.isFinite(at) ? at : null;
   };
-  function waitingOn(state, row, live = null) {
+  function waitingOn(state, row2, live = null) {
     if (state?.column !== "Needs you") return { waitingText: null, waitingSince: null };
-    const text = plainLine(reason(state, row, live) ?? "");
-    return { waitingText: text || null, waitingSince: time(live && "waiting_since" in live ? live.waiting_since : row?.waiting_since) };
+    const text = plainLine(reason(state, row2, live) ?? "").slice(0, LINE_LIMIT);
+    return { waitingText: text || null, waitingSince: time(live && "waiting_since" in live ? live.waiting_since : row2?.waiting_since) };
   }
 
   // src/lib/placement.js
@@ -1394,25 +2177,25 @@
     if (!reason2 || resumed && firstForSlot) return "Up next";
     return QUEUE[reason2] ?? null;
   }
-  function agentState(row, limits = null, live = null) {
-    const queued = (limits?.queue ?? []).some((entry) => entry.task_id === row?.task_id);
-    const ticked = row?.status === "paused" && queued && row?.guard?.status !== "paused" ? "ready" : row?.status;
-    const vetoed = row?.guard?.status === "paused" && row?.status === "paused";
+  function agentState(row2, limits = null, live = null) {
+    const queued = (limits?.queue ?? []).some((entry) => entry.task_id === row2?.task_id);
+    const ticked = row2?.status === "paused" && queued && row2?.guard?.status !== "paused" ? "ready" : row2?.status;
+    const vetoed = row2?.guard?.status === "paused" && row2?.status === "paused";
     const status = live?.state && !TERMINAL.has(ticked) && !vetoed ? live.state : ticked;
     const base = STATUS[status] ?? { column: "Needs you", label: "Check this task", tone: "danger", action: "check" };
     const state = { ...base, status, waiting: status === "waiting_source", queueIndex: null, nextCheckAt: null };
-    const sourceWait = row?.guard?.status === "waiting_source" || live?.wait_reason === "source_unavailable";
-    const delivered = sourceWait && (status === "result" || live?.state === "result" || row?.state === "result");
+    const sourceWait = row2?.guard?.status === "waiting_source" || live?.wait_reason === "source_unavailable";
+    const delivered = sourceWait && (status === "result" || live?.state === "result" || row2?.state === "result");
     if (delivered && status !== "result") Object.assign(state, STATUS.result, { status: "result", waiting: false });
     if (sourceWait && !delivered && status !== "waiting_source" && !TERMINAL.has(status)) {
       Object.assign(state, STATUS.waiting_source, { status: "waiting_source", waiting: true });
     }
-    const refused = live && "accept_refused" in live ? live.accept_refused : row?.accept_refused;
+    const refused = live && "accept_refused" in live ? live.accept_refused : row2?.accept_refused;
     if (state.status === "result" && refused) {
       Object.assign(state, { label: refused.kind === "stale" ? ACCEPT_REFUSED.stale : ACCEPT_REFUSED.card, tone: ACCEPT_REFUSED.tone, action: "retry", acceptRefused: refused });
     }
     const waitingForSource = state.status === "waiting_source";
-    const guard = row?.guard;
+    const guard = row2?.guard;
     state.stopUnverified = guard?.worker_stop_verified === false;
     if (state.status === "paused" && guard?.reason && PAUSED[guard.reason]) {
       Object.assign(state, PAUSED[guard.reason]);
@@ -1422,7 +2205,7 @@
     }
     if (state.status === "ready" && !waitingForSource) {
       const queue = limits?.queue ?? [];
-      const at = queue.findIndex((entry) => entry.task_id === row.task_id);
+      const at = queue.findIndex((entry) => entry.task_id === row2.task_id);
       if (at !== -1) {
         state.queueIndex = at;
         const reason2 = queue[at].reason;
@@ -1433,67 +2216,67 @@
         }
       }
     }
-    const recoveryRow = live ? { ...row, status, recovery: "recovery" in live ? live.recovery : row?.recovery } : row;
+    const recoveryRow = live ? { ...row2, status, recovery: "recovery" in live ? live.recovery : row2?.recovery, accept_refused: refused } : row2;
     state.recoveryRow = recoveryRow;
-    const shown = waitingForSource ? null : recoveryView(currentRecovery(recoveryRow, status));
-    if (shown) {
+    const shown2 = waitingForSource ? null : recoveryView(currentRecovery(recoveryRow, status));
+    if (shown2) {
       Object.assign(state, {
-        column: shown.column ?? state.column,
-        action: shown.action,
-        label: shown.card,
-        tone: shown.tone,
-        waiting: shown.action === "wait",
-        nextCheckAt: shown.nextCheck ? shown.nextCheck.toISOString() : null,
-        recovery: shown
+        column: shown2.column ?? state.column,
+        action: shown2.action,
+        label: shown2.card,
+        tone: shown2.tone,
+        waiting: shown2.action === "wait",
+        nextCheckAt: shown2.nextCheck ? shown2.nextCheck.toISOString() : null,
+        recovery: shown2
       });
     }
-    if (pickupHeld(row, live) && !TERMINAL.has(state.status)) {
+    if (pickupHeld(row2, live) && !TERMINAL.has(state.status)) {
       Object.assign(state, PICKUP_HELD, { waiting: true, pickupHeld: true, recovery: null, nextCheckAt: null });
     }
-    return Object.assign(state, waitingOn(state, row, live));
+    return Object.assign(state, waitingOn(state, row2, live));
   }
   var PICKUP_HELD = { column: "Ready for Agent", label: "Pickup paused for this card", tone: "waiting", action: "delegate" };
-  var pickupHeld = (row, live = null) => row?.guard?.reason === "pickup_ineligible" || row?.reason === "pickup_ineligible" || live?.wait_reason === "pickup_ineligible" || live?.guard?.reason === "pickup_ineligible";
+  var pickupHeld = (row2, live = null) => row2?.guard?.reason === "pickup_ineligible" || row2?.reason === "pickup_ineligible" || live?.wait_reason === "pickup_ineligible" || live?.guard?.reason === "pickup_ineligible";
 
   // src/lib/occurrences.js
   var rowsOf = (occ) => occ?.status === "ok" && Array.isArray(occ.tasks) ? occ.tasks : [];
-  var acceptUnsure = (row) => row?.status === "needs_reconciliation" && Boolean(row.accepted) && !row.stop_intent;
-  var sourcePaused = (row) => Boolean(row) && !row.stop_intent && !stopUnsettled(row) && row.reason === "source_occurrence_changed" && (row.status === "needs_reconciliation" || row.status === "paused");
-  var stopUnsettled = (row) => Boolean(row?.stop_progress);
-  var heldPaused = (row) => row.status === "needs_reconciliation" && !row.stop_intent && !acceptUnsure(row) && !stopUnsettled(row);
-  var notDue = (row) => Boolean(row) && row.status !== "done" && row.status !== "stopped" && (row.held_reason === "not_due" || row.guard?.status === "waiting_due" || row.state === "waiting_due");
+  var acceptUnsure = (row2) => row2?.status === "needs_reconciliation" && Boolean(row2.accepted) && !row2.stop_intent;
+  var sourcePaused = (row2) => Boolean(row2) && !row2.stop_intent && !stopUnsettled(row2) && row2.reason === "source_occurrence_changed" && (row2.status === "needs_reconciliation" || row2.status === "paused");
+  var stopUnsettled = (row2) => Boolean(row2?.stop_progress);
+  var heldPaused = (row2) => row2.status === "needs_reconciliation" && !row2.stop_intent && !acceptUnsure(row2) && !stopUnsettled(row2);
+  var notDue = (row2) => Boolean(row2) && row2.status !== "done" && row2.status !== "stopped" && (row2.held_reason === "not_due" || row2.guard?.status === "waiting_due" || row2.state === "waiting_due");
   function occurrenceAttention(occ, taskId) {
     if (occ?.status === "setup_required") return null;
     if (occ?.status !== "ok" || !Array.isArray(occ.tasks)) return void 0;
-    const row = taskId ? rowsOf(occ).find((task) => task.task_id === taskId) : null;
-    if (!row) return null;
-    return { key: row.key, review: row.review_available === true, question: row.required_action === "reply" && row.state === "question", refused: row.state === "result" ? row.accept_refused ?? null : null };
+    const row2 = taskId ? rowsOf(occ).find((task) => task.task_id === taskId) : null;
+    if (!row2) return null;
+    return { key: row2.key, review: row2.review_available === true, question: row2.required_action === "reply" && row2.state === "question", refused: row2.state === "result" ? row2.accept_refused ?? null : null };
   }
-  var dueOf = (row) => row?.expected?.due ?? row?.source?.due ?? null;
-  function occurrenceEntry(row, now = /* @__PURE__ */ new Date()) {
-    const due = dueInfo(dueOf(row), now);
+  var dueOf = (row2) => row2?.expected?.due ?? row2?.source?.due ?? null;
+  function occurrenceEntry(row2, now = /* @__PURE__ */ new Date()) {
+    const due = dueInfo(dueOf(row2), now);
     return {
-      key: row.key,
-      taskId: row.task_id ?? null,
+      key: row2.key,
+      taskId: row2.task_id ?? null,
       date: due?.label ?? "No date",
       overdue: Boolean(due?.overdue),
-      status: row.status,
+      status: row2.status,
       // Paused by a Reminders change: the picker says Paused, as the card and the pill do.
-      state: row.status === "done" ? "Accepted" : sourcePaused(row) || heldPaused(row) ? "Paused" : notDue(row) ? "Not started" : recoveryLabel(row) ?? STATUS[liveStatus(row)]?.label ?? "Check this task",
-      scope: row.scope ?? "this_occurrence",
-      series: row.authorization_id ?? null,
-      ended: row.series_state === "ended"
+      state: row2.status === "done" ? "Accepted" : sourcePaused(row2) || heldPaused(row2) ? "Paused" : notDue(row2) ? "Not started" : recoveryLabel(row2) ?? STATUS[liveStatus(row2)]?.label ?? "Check this task",
+      scope: row2.scope ?? "this_occurrence",
+      series: row2.authorization_id ?? null,
+      ended: row2.series_state === "ended"
     };
   }
   var LIVE2 = /* @__PURE__ */ new Set(["active", "question", "result", "waiting_source"]);
-  var queuedLive = (row) => row.status === "paused" && row.state === "ready" && row.guard?.status === "active";
-  var liveStatus = (row) => row.stop_progress === "stopping" ? "active" : queuedLive(row) ? "ready" : LIVE2.has(row.state) && !["stopped", "needs_reconciliation", "preparation_attention"].includes(row.status) ? row.state : row.status;
-  var recoveryLabel = (row) => recoveryView(currentRecovery(row))?.label ?? null;
+  var queuedLive = (row2) => row2.status === "paused" && row2.state === "ready" && row2.guard?.status === "active";
+  var liveStatus = (row2) => row2.stop_progress === "stopping" ? "active" : queuedLive(row2) ? "ready" : LIVE2.has(row2.state) && !["stopped", "needs_reconciliation", "preparation_attention"].includes(row2.status) ? row2.state : row2.status;
+  var recoveryLabel = (row2) => recoveryView(currentRecovery(row2))?.label ?? null;
   function pickerLabels(labels, view) {
     const key = view?.selectedOccurrence;
-    const shown = key && labels?.[key];
-    if (!shown || view.historical || !LIVE2.has(view.state) || !view.info?.label) return labels;
-    return { ...labels, [key]: { ...shown, state: view.info.label, text: `${shown.date} \xB7 ${view.info.label}` } };
+    const shown2 = key && labels?.[key];
+    if (!shown2 || view.historical || !LIVE2.has(view.state) || !view.info?.label) return labels;
+    return { ...labels, [key]: { ...shown2, state: view.info.label, text: `${shown2.date} \xB7 ${view.info.label}` } };
   }
   var earlierLabel = (date, repeating = true) => `Earlier ${repeating ? "occurrence" : "run"}${date ? ` \xB7 ${date}` : ""}`;
   function pickerTexts(labels, entries, repeating = true) {
@@ -1505,14 +2288,14 @@
   }
   function occurrenceLabels(occ, now = /* @__PURE__ */ new Date()) {
     const labels = {};
-    for (const row of rowsOf(occ)) {
-      const entry = occurrenceEntry(row, now);
-      labels[row.key] = { date: entry.date, state: entry.state, text: `${entry.date} \xB7 ${entry.state}` };
+    for (const row2 of rowsOf(occ)) {
+      const entry = occurrenceEntry(row2, now);
+      labels[row2.key] = { date: entry.date, state: entry.state, text: `${entry.date} \xB7 ${entry.state}` };
     }
     return labels;
   }
-  async function acceptRequest(api, taskId, { task, occurrence, occurrenceTaskId, shown = null } = {}) {
-    const seen = shown == null ? {} : { run_id: shown };
+  async function acceptRequest(api, taskId, { task, occurrence, occurrenceTaskId, shown: shown2 = null } = {}) {
+    const seen = shown2 == null ? {} : { run_id: shown2 };
     if (task?.task_id === taskId && !task.scope && task.expected?.id) {
       return ["/delegation/actions", { action: "accept", expected: { id: task.expected.id }, ...seen }];
     }
@@ -1522,8 +2305,8 @@
     const [single, occ] = await Promise.allSettled([api.get("/delegation"), api.get("/occurrences")]);
     const sourceId = single.status === "fulfilled" ? sourceIdFor(single.value, taskId) : null;
     if (sourceId) return ["/delegation/actions", { action: "accept", expected: { id: sourceId }, ...seen }];
-    const row = occ.status === "fulfilled" ? rowsOf(occ.value).find((task2) => task2.task_id === taskId) : null;
-    if (row) return ["/occurrences/actions", { action: "accept", occurrence_id: row.key, ...seen }];
+    const row2 = occ.status === "fulfilled" ? rowsOf(occ.value).find((task2) => task2.task_id === taskId) : null;
+    if (row2) return ["/occurrences/actions", { action: "accept", occurrence_id: row2.key, ...seen }];
     if (single.status === "rejected") throw single.reason;
     return null;
   }
@@ -1532,16 +2315,22 @@
   var POLL_MS = 15e3;
   var CONTROLS_WAIT_MS = 1e3;
   var CLOCK = new Intl.DateTimeFormat(void 0, { hour: "numeric", minute: "2-digit" });
+  var resultKey = (view) => `${view.taskId}:${view.resultRun ?? ""}`;
   function useTaskLink(dest, api, onTitle, knownTask) {
     const [occurrence, setOccurrence] = useState(dest.occurrence ?? null);
+    const chosen = useRef(occurrence);
+    const choose = useCallback((next) => {
+      chosen.current = next;
+      setOccurrence(next);
+    }, []);
     const [load, setLoad] = useState({ phase: "loading", view: null, problem: null });
     const [attention, setAttention] = useState({ available: false, token: null, loading: true });
     const generation = useRef(0);
     const inFlight = useRef(false);
     const taskId = useRef(null);
     const refresh = useCallback(
-      async ({ quiet = false } = {}) => {
-        if (quiet && inFlight.current) return;
+      async ({ quiet = false, of = occurrence } = {}) => {
+        if (occurrence !== chosen.current || of !== occurrence || quiet && inFlight.current) return;
         const mine = ++generation.current;
         inFlight.current = true;
         if (!quiet) setLoad((current) => ({ ...current, phase: current.view ? "refreshing" : "loading" }));
@@ -1555,9 +2344,9 @@
           }
           onTitle?.(response.title ?? null);
           taskId.current = view.taskId;
-          const shown = { phase: "ready", view, problem: null, readAt: CLOCK.format(/* @__PURE__ */ new Date()) };
+          const shown2 = { phase: "ready", view, occurrence, problem: null, readAt: CLOCK.format(/* @__PURE__ */ new Date()) };
           if (!inputMode(view)) {
-            setLoad(shown);
+            setLoad(shown2);
             return;
           }
           const reading = Promise.allSettled([api.get("/attention"), api.get("/occurrences")]).then(([feed, occ]) => {
@@ -1568,8 +2357,8 @@
           const early = await Promise.race([reading, new Promise((resolve) => timer = setTimeout(resolve, CONTROLS_WAIT_MS, null))]);
           clearTimeout(timer);
           if (mine !== generation.current) return;
-          setLoad(shown);
-          const controls = early ?? await reading;
+          setLoad(shown2);
+          const controls = { ...early ?? await reading, readFor: resultKey(view) };
           if (mine === generation.current) setAttention(controls);
         } catch (error) {
           if (mine !== generation.current) return;
@@ -1606,7 +2395,267 @@
         window.removeEventListener("rk:attention-event", onEvent);
       };
     }, [refresh]);
-    return { load, attention, refresh, setOccurrence };
+    return { load, attention, refresh, setOccurrence: choose };
+  }
+
+  // src/lib/attachments.js
+  var ATTACH_LIMIT = 10;
+  var ATTACH_BYTES = 25 * 1024 * 1024;
+  var ATTACH_TOTAL = 50 * 1024 * 1024;
+  var NAME_LIMIT = 255;
+  var PICTURES = [
+    { head: [137, 80, 78, 71, 13, 10, 26, 10], ext: "png", type: "image/png" },
+    { head: [255, 216, 255], ext: "jpg", type: "image/jpeg" },
+    { head: [71, 73, 70, 56, 55, 97], ext: "gif", type: "image/gif" },
+    { head: [71, 73, 70, 56, 57, 97], ext: "gif", type: "image/gif" }
+  ];
+  var starts = (bytes2, head, at = 0) => head.every((byte, index) => bytes2[at + index] === byte);
+  function pictureOf(head) {
+    const bytes2 = head instanceof Uint8Array ? head : new Uint8Array(head ?? []);
+    if (starts(bytes2, [82, 73, 70, 70]) && starts(bytes2, [87, 69, 66, 80], 8)) return { ext: "webp", type: "image/webp" };
+    const found = PICTURES.find((picture) => starts(bytes2, picture.head));
+    return found ? { ext: found.ext, type: found.type } : null;
+  }
+  var UNNAMED = /[/\\\u0000-\u001f\u007f]/g;
+  function attachmentName(name, picture = null) {
+    let clean2 = String(name ?? "").replace(UNNAMED, "-").trim();
+    if (!clean2 || /^\.+$/.test(clean2)) clean2 = picture ? `Pasted image.${picture.ext}` : "File";
+    if (clean2.length <= NAME_LIMIT) return clean2;
+    const dot = clean2.lastIndexOf(".");
+    const ext = dot > 0 && clean2.length - dot <= 16 ? clean2.slice(dot) : "";
+    return clean2.slice(0, NAME_LIMIT - ext.length) + ext;
+  }
+  var megabytes = (bytes2) => `${Math.round(bytes2 / (1024 * 1024))} MB`;
+  function admit(current, incoming) {
+    let count = current.length;
+    let total = current.reduce((sum, item) => sum + (item.size ?? 0), 0);
+    const take = [];
+    let refusal = null;
+    incoming.forEach((file, index) => {
+      const size = Number(file?.size) || 0;
+      let why = null;
+      if (count >= ATTACH_LIMIT) why = `Up to ${ATTACH_LIMIT} files can go with one message.`;
+      else if (size <= 0) why = `${attachmentName(file?.name)} is empty.`;
+      else if (size > ATTACH_BYTES) why = `${attachmentName(file?.name)} is over ${megabytes(ATTACH_BYTES)}.`;
+      else if (total + size > ATTACH_TOTAL) why = `One message can carry up to ${megabytes(ATTACH_TOTAL)}.`;
+      if (why) {
+        refusal ??= why;
+        return;
+      }
+      take.push(index);
+      count += 1;
+      total += size;
+    });
+    return { take, refusal };
+  }
+  var listed = (files) => (files ?? []).map(({ kind, name }) => ({ kind, name }));
+  function restoredFiles(files) {
+    if (!Array.isArray(files)) return [];
+    return files.filter((item) => item && typeof item.id === "string" && (item.kind === "image" || item.kind === "file") && typeof item.name === "string" && item.name).slice(0, ATTACH_LIMIT).map(({ id, kind, name, size, type }) => ({ id, kind, name, size: Number(size) || 0, type: typeof type === "string" ? type : "" }));
+  }
+  function heldIds(files, outbox) {
+    const ids = new Set((files ?? []).map((item) => item.id));
+    for (const entry of outbox ?? []) for (const item of entry.files ?? []) ids.add(item.id);
+    return ids;
+  }
+  function unnamed(ids, entries) {
+    const kept = entries.map((entry) => JSON.stringify(entry) ?? "");
+    return ids.filter((id) => !kept.some((raw) => raw.includes(id)));
+  }
+  var rowOrder = (items) => [...(items ?? []).filter((item) => item.kind !== "image"), ...(items ?? []).filter((item) => item.kind === "image")];
+  var TEXTUAL = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|ini|log|xml|html?|css|js|jsx|mjs|ts|tsx|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|sh|zsh|sql)$/i;
+  var textual = (item) => item.kind !== "image" && ((item.type ?? "").startsWith("text/") || /json|xml|yaml|javascript/.test(item.type ?? "") || TEXTUAL.test(item.name));
+
+  // src/lib/chat-queue.js
+  var marks = 0;
+  var mark = () => ++marks;
+  var WAITING = ["queued", "steering"];
+  var STARTING = "Hermes is still starting. Try again in a moment.";
+  var SEND_REFUSED = { not_yet: STARTING, invalid: "Hermes couldn't take a file in it.", files_gone: "Its files are gone. Remove it and add them again." };
+  function queueRows(queue, outbox, removed = [], steers = {}) {
+    const gone = new Set(removed);
+    const listed2 = (message, key = message.key ?? null, text = message.text) => {
+      const own = steers[message.id];
+      const answered = own?.answered !== void 0 && own.phase !== "not_confirmed";
+      const steer = !answered && message.state === "steering" ? { phase: "steering" } : own;
+      const turn = (steer ?? message).turn;
+      const carried = Array.isArray(message.attachments) && message.attachments.length ? { attachments: message.attachments } : {};
+      return { key, id: message.id, text, phase: steer?.phase ?? message.state, can: steer ? steer.can ?? [] : message.can ?? [], ...carried, ...turn ? { turn } : {} };
+    };
+    const rows = [];
+    const keys = /* @__PURE__ */ new Set();
+    const ids = /* @__PURE__ */ new Set();
+    const add = (message, key = message.key ?? null, text = message.text) => {
+      if (!WAITING.includes(message.state) || gone.has(message.id) || ids.has(message.id) || key && keys.has(key)) return;
+      rows.push(listed2(message, key, text));
+      ids.add(message.id);
+      if (key) keys.add(key);
+    };
+    for (const message of queue ?? []) add(message);
+    for (const entry of outbox ?? []) {
+      if (keys.has(entry.key)) continue;
+      if (entry.phase === "sent") {
+        if (entry.message) add(entry.message, entry.key, entry.message.text ?? entry.text);
+      } else {
+        const note = entry.phase === "not_sent" ? SEND_REFUSED[entry.reason] : null;
+        const carried = entry.files?.length ? { attachments: listed(rowOrder(entry.files)) } : {};
+        rows.push({ key: entry.key, id: null, text: entry.text, phase: entry.phase, can: entry.phase === "sending" ? [] : ["retry", "remove"], ...carried, ...note ? { note } : {} });
+      }
+    }
+    return rows;
+  }
+  var SENDS = ["queued", "sending", "steering"];
+  function queueLabel2(rows, queued) {
+    const sends = rows.filter((row2) => SENDS.includes(row2.phase)).length;
+    return sends || !rows.length ? queued(sends) : `${rows.length} Not sent`;
+  }
+  var ROW_STATES = {
+    sending: "Sending",
+    steering: "Steering",
+    not_confirmed: "Not confirmed",
+    not_sent: "Not sent"
+  };
+  function outboxAfter(outbox, chat, asked) {
+    const listed2 = new Set((chat?.queue ?? []).map((message) => message.key).filter(Boolean));
+    const kept = outbox.filter((entry) => entry.phase === "sending" || !(listed2.has(entry.key) || entry.phase === "sent" && entry.answered < asked));
+    return kept.length === outbox.length ? outbox : kept;
+  }
+  function sendOutcome(response, error = null) {
+    if (error) {
+      const { rejected, reason: reason3 } = linkFailure(error);
+      return { phase: rejected ? "not_sent" : "not_confirmed", reason: reason3 };
+    }
+    if (response?.status === "sent" && response.message) return { phase: "sent", message: response.message };
+    if (response?.status === "redirected" && response.redirect) return { phase: "redirected" };
+    const reason2 = response?.status === "refused" ? response.reason : response?.status ?? "unavailable";
+    return { phase: reason2 === "unconfirmed" ? "not_confirmed" : "not_sent", reason: reason2 };
+  }
+  function steersOwed(outbox, chat) {
+    const waiting = new Map((chat?.queue ?? []).filter((message) => message.key && message.state === "queued").map((message) => [message.key, message]));
+    return outbox.filter((entry) => entry.steer && entry.phase !== "sent" && entry.phase !== "sending" && waiting.has(entry.key)).map((entry) => ({ id: waiting.get(entry.key).id, key: entry.key, turn: entry.steer.turn ?? null }));
+  }
+  var sendChange = (outcome, answered) => outcome.phase === "redirected" ? null : outcome.phase === "sent" ? { phase: "sent", message: outcome.message, answered } : { phase: outcome.phase, reason: outcome.reason };
+  var sendBody = (entry) => ({ key: entry.key, text: entry.text, ...entry.chat ? { chat: entry.chat } : {}, ...entry.redirect ? { intent: "redirect", turn: entry.redirect.turn ?? null } : {} });
+  function steersAfter(steers, asked) {
+    const kept = Object.entries(steers).filter(([, steer]) => steer.answered === void 0 || steer.answered >= asked);
+    return kept.length === Object.keys(steers).length ? steers : Object.fromEntries(kept);
+  }
+  var STEER_REFUSED = {
+    gone: "That message is no longer waiting.",
+    started: "Hermes already started on that message.",
+    not_now: "Hermes couldn't take it into this turn. It still waits.",
+    waiting: "Hermes needs your answer first. The message still waits.",
+    idle: "Nothing is running to steer into. It runs next.",
+    unsupported: "Only plain text can be steered.",
+    not_yours: "Only a message you sent can be steered.",
+    closed: "This task isn't taking messages now.",
+    not_yet: STARTING,
+    sign_in: "You were signed out."
+  };
+  var steerBody = (row2, key) => ({ action: "steer", key, turn: row2.turn ?? null });
+  function steerOutcome(response, error = null) {
+    let reason2;
+    if (error) {
+      const failure = linkFailure(error);
+      if (!failure.rejected) return { phase: "not_confirmed" };
+      reason2 = failure.reason;
+    } else if (response?.status === "steering") {
+      const state = response.message?.state ?? "steering";
+      if (state === "steering") return { phase: "steering" };
+      if (state === "queued") return { phase: "queued", can: response.message.can ?? [], notice: STEER_REFUSED.not_now };
+      return { phase: null, gone: true };
+    } else reason2 = response?.status === "refused" ? response.reason : response?.status;
+    if (reason2 === "unconfirmed") return { phase: "not_confirmed" };
+    const notice = STEER_REFUSED[reason2] ?? "Couldn't steer it. Try again.";
+    const now = response?.status === "refused" ? response.message : null;
+    if (now?.state === "queued") return { phase: "queued", can: now.can ?? [], ...now.turn ? { turn: now.turn } : {}, notice };
+    return { phase: null, ...reason2 === "gone" ? { gone: true } : {}, notice };
+  }
+  var EDIT_REFUSED = {
+    gone: "That message is no longer waiting.",
+    started: "Hermes already started on that message.",
+    steering: "Hermes is already taking that message into this turn.",
+    not_now: "That message was on its way into the turn and waits again. Save the edit again.",
+    unsupported: "That message can't be edited here.",
+    not_yours: "Only a message you sent can be edited.",
+    closed: "This task isn't taking messages now.",
+    not_yet: "Hermes is still starting. Save the edit again in a moment.",
+    sign_in: "You were signed out."
+  };
+  var EDIT_OVER = ["gone", "started", "steering", "unsupported", "not_yours", "closed"];
+  function editOutcome(response, error = null) {
+    let reason2;
+    if (error) {
+      const failure = linkFailure(error);
+      if (!failure.rejected) return { phase: "not_confirmed" };
+      reason2 = failure.reason;
+    } else if (response?.status === "edited" && response.message) return { phase: "edited", message: response.message };
+    else reason2 = response?.status === "refused" ? response.reason : response?.status;
+    if (reason2 === "unconfirmed") return { phase: "not_confirmed" };
+    const now = response?.status === "refused" ? response.message ?? null : null;
+    const state = now?.state ?? null;
+    if (state === "steering") reason2 = "steering";
+    else if (state === "queued" && (reason2 === "started" || reason2 === "steering")) reason2 = "not_now";
+    return {
+      phase: "refused",
+      notice: EDIT_REFUSED[reason2] ?? "Couldn't save the edit. Try again.",
+      ...EDIT_OVER.includes(reason2) ? { over: true } : {},
+      ...reason2 === "gone" || reason2 === "started" ? { gone: true } : {},
+      ...reason2 === "steering" ? { steering: true } : {}
+    };
+  }
+  function outboxWith(outbox, key, change) {
+    return change === null ? outbox.filter((entry) => entry.key !== key) : outbox.map((entry) => entry.key === key ? { ...entry, ...change } : entry);
+  }
+  var RENAMED = { failed: "not_sent", unconfirmed: "not_confirmed" };
+  function restoredOutbox(saved, taskId) {
+    if (!Array.isArray(saved?.rows) || saved.taskId !== taskId) return [];
+    return saved.rows.filter((entry) => entry && typeof entry.key === "string" && typeof entry.text === "string").map((entry) => entry.files === void 0 ? entry : { ...entry, files: restoredFiles(entry.files) }).map((entry) => entry.phase === "sending" ? { ...entry, phase: "not_confirmed" } : entry.phase === "sent" ? { ...entry, answered: 0 } : RENAMED[entry.phase] ? { ...entry, phase: RENAMED[entry.phase] } : entry);
+  }
+  function draftOf(value) {
+    if (typeof value === "string") return { text: value, files: [] };
+    return { text: typeof value?.text === "string" ? value.text : "", files: restoredFiles(value?.files) };
+  }
+  var hasDraft = (draft) => Boolean(draft.text || draft.files.length);
+  var sameDraft = (one, other) => one.text === other.text && one.files.map((item) => item.id).join("/") === other.files.map((item) => item.id).join("/");
+  var stored = (draft) => draft.files.length ? { text: draft.text, files: draft.files } : draft.text;
+  var heldFiles = ({ files = [], editing = null, parked = [] }) => [...files, ...editing ? draftOf(editing.was).files : [], ...parked.flatMap((draft) => draftOf(draft).files)];
+  function keptSay({ text, taskId, rows, editing = null, parked = [], files = [] }) {
+    const edit = editing && !(editing.busy || editing.unsure) ? { id: editing.id, rowKey: editing.rowKey ?? null, text: editing.text, key: editing.key, said: text } : null;
+    const draft = editing ? draftOf(editing.was) : { text, files };
+    const aside = parked.map(draftOf).filter(hasDraft);
+    if (!hasDraft(draft) && !rows.length && !edit && !aside.length) return null;
+    return { text: draft.text, taskId, rows, ...draft.files.length ? { files: draft.files } : {}, ...edit ? { edit } : {}, ...aside.length ? { parked: aside.map(stored) } : {} };
+  }
+  var restoredDraftFiles = (saved, taskId) => saved?.taskId === taskId ? restoredFiles(saved.files) : [];
+  function restoredEdit(saved, taskId) {
+    const edit = saved?.taskId === taskId ? saved.edit : null;
+    if (!edit || ![edit.id, edit.key, edit.text].every((value) => typeof value === "string" && value)) return null;
+    if (typeof edit.said !== "string") return null;
+    return { id: edit.id, rowKey: typeof edit.rowKey === "string" ? edit.rowKey : null, text: edit.text, was: draftOf({ text: saved.text, files: saved.files }), key: edit.key, said: edit.said };
+  }
+  var flightKey = (storageKey, key = "") => `${storageKey}:edit:${key}`;
+  function keptFlight({ text, taskId, editing = null }) {
+    if (!editing || !(editing.busy || editing.unsure)) return null;
+    return { taskId, id: editing.id, rowKey: editing.rowKey ?? null, text: editing.text, key: editing.key, said: text, was: stored(draftOf(editing.was)), ...editing.busy ? { out: true } : {} };
+  }
+  function flightAfter(entry, outcome) {
+    if (!entry || outcome.phase === "edited" || outcome.over) return null;
+    const { out: _, ...settled } = entry;
+    return settled;
+  }
+  function restoredFlight(entries, saved, taskId) {
+    const flight = entries.find((entry) => entry?.taskId === taskId && [entry.id, entry.key, entry.text, entry.said].every((value) => typeof value === "string" && value));
+    if (!flight) return null;
+    const draft = saved?.taskId === taskId ? draftOf({ text: saved.text, files: saved.files }) : draftOf("");
+    const aside = draftOf(flight.was);
+    return {
+      edit: { id: flight.id, rowKey: typeof flight.rowKey === "string" ? flight.rowKey : null, text: flight.text, was: hasDraft(draft) ? draft : aside, key: flight.key, said: flight.said, unsure: true },
+      parked: hasDraft(draft) && hasDraft(aside) && !sameDraft(aside, draft) ? [aside] : []
+    };
+  }
+  function restoredParked(saved, taskId) {
+    return saved?.taskId === taskId && Array.isArray(saved.parked) ? saved.parked.filter((draft) => typeof draft === "string" || draft && typeof draft === "object").map(draftOf).filter(hasDraft) : [];
   }
 
   // src/task-link/useTaskChat.js
@@ -1624,6 +2673,7 @@
       const order = ++mine.sent;
       const lands = () => reads.current === mine && order > mine.applied;
       const after = asked.current;
+      const askedMark = mark();
       const failed = () => setState((current) => current.key === key && current.phase === "ready" ? current : { phase: "failed", chat: null, key, version: after });
       mine.out += 1;
       try {
@@ -1633,7 +2683,7 @@
         const chat = chatOf(response, taskId);
         if (chat === void 0 && response?.status === "resolved") return;
         mine.applied = order;
-        setState((current) => chat !== void 0 ? { phase: "ready", chat, key, version: after, missing: chat === null && Boolean(response.missing) } : current.key !== key ? { phase: "ready", chat: null, key, version: after } : current);
+        setState((current) => chat !== void 0 ? { phase: "ready", chat, key, version: after, asked: askedMark, missing: chat === null && Boolean(response.missing) } : current.key !== key ? { phase: "ready", chat: null, key, version: after, asked: askedMark } : current);
       } catch (error) {
         if (!lands() || classifyLinkError(error) === "superseded") return;
         failed();
@@ -1670,8 +2720,8 @@
     return seconds > 0 ? `${hours}h ${seconds}s` : `${hours}h`;
   }
   function formatWorkingTimer(elapsedSeconds) {
-    const whole = Math.max(0, Math.floor(Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0));
-    return whole < 60 ? `${whole}s` : formatDuration(whole * 1e3);
+    const whole2 = Math.max(0, Math.floor(Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0));
+    return whole2 < 60 ? `${whole2}s` : formatDuration(whole2 * 1e3);
   }
   var isPrompt = (entry) => entry.kind === "user" && !entry.steer;
   var isSteer = (entry) => entry.kind === "user" && entry.steer;
@@ -1725,22 +2775,22 @@
     const stopping = stops.latest === "stopping";
     turns.forEach((turn, index) => {
       for (const prompt of turn.prompts) if (prompt.text != null) rows.push({ ...prompt, kind: "user" });
-      const shown = turn.entries.filter((entry) => !hiddenByVisibility(entry));
+      const shown2 = turn.entries.filter((entry) => !hiddenByVisibility(entry));
       const start = turn.prompt?.at ?? turn.entries[0]?.at ?? null;
       const newest = index === turns.length - 1;
       const live = (running || stopping) && newest;
       if (live) {
         rows.push({ kind: "working", id: `working:${turn.id}`, since: start });
-        for (const entry of shown) if (entry.kind !== "stopped" && visibleStep(entry)) rows.push(unclaimed(entry));
-        const step = shown.findLast((entry) => entry.kind === "tool" && entry.status === "running");
+        for (const entry of shown2) if (entry.kind !== "stopped" && visibleStep(entry)) rows.push(unclaimed(entry));
+        const step = shown2.findLast((entry) => entry.kind === "tool" && entry.status === "running");
         rows.push(step ? { kind: "live", id: `live:${step.id}`, label: step.live || step.label, tool: true } : { kind: "live", id: `live:${turn.id}`, label: "Thinking", tool: false });
         return;
       }
-      const failed = shown.some((entry) => entry.kind === "error");
-      const stopped = shown.some((entry) => entry.kind === "stopped");
+      const failed = shown2.some((entry) => entry.kind === "error");
+      const stopped = shown2.some((entry) => entry.kind === "stopped");
       if (failed || stopped) {
         const verified = Boolean(turn.request && stops.verified?.has(turn.request)) || newest && stops.latest === "verified";
-        for (const entry of shown) {
+        for (const entry of shown2) {
           if (entry.kind === "stopped") continue;
           rows.push(verified ? entry : unclaimed(entry));
         }
@@ -1752,15 +2802,15 @@
         return;
       }
       const segments = [{ steers: [], entries: [] }];
-      for (const entry of shown) {
+      for (const entry of shown2) {
         const current = segments.at(-1);
         if (!isSteer(entry)) current.entries.push(entry);
         else if (segments.length > 1 && !current.entries.length) current.steers.push(entry);
         else if (current.entries.some((item) => !isSteer(item))) segments.push({ steers: [entry], entries: [] });
         else current.entries.push(entry);
       }
-      const terminal = terminalOf(shown);
-      const hidden = hiddenIds(shown, terminal);
+      const terminal = terminalOf(shown2);
+      const hidden = hiddenIds(shown2, terminal);
       segments.forEach((segment, at) => {
         const steer = segment.steers.at(-1) ?? null;
         rows.push(...segment.steers);
@@ -1786,49 +2836,247 @@
   function chatThread(entries, { resultReady = false } = {}) {
     const thread = [];
     for (const entry of entries ?? []) {
-      if (entry.kind === "user" && entry.text != null) thread.push({ type: "you", text: entry.text, at: entry.at });
+      if (entry.kind === "user" && entry.text != null) thread.push({ type: "you", text: entry.text, at: entry.at, ...entry.attachments ? { attachments: entry.attachments } : {} });
       else if (entry.kind === "handback") thread.push({ type: "hermes", kind: entry.ask ? "question" : resultReady ? "result" : "note", text: entry.text, at: entry.at });
       else if (entry.kind === "assistant") thread.push({ type: "hermes", kind: "note", text: entry.text, at: entry.at });
     }
     return thread;
   }
   var words = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
-  var sameResult = (shown, kept) => shown === kept || shown.endsWith("\u2026") && kept.startsWith(shown.slice(0, -1).trimEnd());
-  var isAgent = (row) => row.kind === "assistant" || row.kind === "handback";
-  function withBoard(rows, lines = [], results = []) {
+  var sameResult = (shown2, kept) => shown2 === kept || shown2.endsWith("\u2026") && kept.startsWith(shown2.slice(0, -1).trimEnd());
+  var isAgent = (row2) => row2.kind === "assistant" || row2.kind === "handback";
+  function withBoard(rows, lines2 = [], results = []) {
     const kept = results.map(words).filter(Boolean);
-    const queue = [...lines].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
+    const queue = [...lines2].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
     const merged2 = [];
     let count = 0;
     const board = (line) => ({ kind: "board", id: `board:${count++}`, label: line.label, glyph: line.glyph ?? null, meta: line.meta ?? null, at: line.at ?? null, accepted: Boolean(line.accepted) });
-    const head = (row) => !row.folded && (row.kind === "user" && !row.steer || row.kind === "working" || row.kind === "fold" && !row.id.includes(":steer:"));
-    for (const row of rows) {
-      const at = Number.isFinite(row.at) ? row.at : row.since;
-      while (queue.length && head(row) && Number.isFinite(at) && Number.isFinite(queue[0].at) && at > queue[0].at) merged2.push(board(queue.shift()));
-      merged2.push(row);
+    const head = (row2) => !row2.folded && (row2.kind === "user" && !row2.steer || row2.kind === "working" || row2.kind === "fold" && !row2.id.includes(":steer:"));
+    for (const row2 of rows) {
+      const at = Number.isFinite(row2.at) ? row2.at : row2.since;
+      while (queue.length && head(row2) && Number.isFinite(at) && Number.isFinite(queue[0].at) && at > queue[0].at) merged2.push(board(queue.shift()));
+      merged2.push(row2);
     }
     merged2.push(...queue.map(board));
     let last = null;
-    const marked = merged2.map((row) => {
-      if (row.kind === "board") {
-        if (row.accepted) last = null;
-        return row;
+    const marked = merged2.map((row2) => {
+      if (row2.kind === "board") {
+        if (row2.accepted) last = null;
+        return row2;
       }
-      if (row.folded) return row;
-      if (isAgent(row)) {
-        const index = row.kind === "handback" && row.ask || row.partial ? -1 : kept.findIndex((text) => sameResult(words(row.text), text));
+      if (row2.folded) return row2;
+      if (isAgent(row2)) {
+        const index = row2.kind === "handback" && row2.ask || row2.partial ? -1 : kept.findIndex((text) => sameResult(words(row2.text), text));
         const result = index !== -1;
         if (result) kept.splice(index, 1);
         last = result ? "result" : "other";
-        return result ? { ...row, result: true } : row;
+        return result ? { ...row2, result: true } : row2;
       }
-      if (row.kind === "user" && !row.steer && row.text != null && last === "result") return { ...row, asks: "changes" };
-      return row;
+      if (row2.kind === "user" && !row2.steer && row2.text != null && last === "result") return { ...row2, asks: "changes" };
+      return row2;
     });
-    const delivered = marked.filter((row) => row.result);
+    const delivered = marked.filter((row2) => row2.result);
     if (delivered.length < 2) return marked;
     const latest = delivered.at(-1);
-    return marked.map((row) => row.result ? { ...row, round: row === latest ? "latest" : "earlier" } : row);
+    return marked.map((row2) => row2.result ? { ...row2, round: row2 === latest ? "latest" : "earlier" } : row2);
+  }
+
+  // src/task-link/AttachmentChips.jsx
+  function AttachmentChips({ items }) {
+    if (!items?.length) return null;
+    return /* @__PURE__ */ jsx("ul", { "aria-label": "Attachments", className: "rk-attachment-chips", children: items.map((item, index) => /* @__PURE__ */ jsxs("li", { className: "rk-attachment-chip", "data-kind": item.kind, children: [
+      /* @__PURE__ */ jsx(Codicon, { name: item.kind === "image" ? "file-media" : "file", size: "0.75rem" }),
+      /* @__PURE__ */ jsx("span", { className: "rk-attachment-name", children: item.name ?? "Image" })
+    ] }, index)) });
+  }
+
+  // src/lib/drawn-files.js
+  var WEB = /^(?:https?:\/\/|mailto:)/i;
+  var REMOTE = /^https?:\/\//i;
+  var SOURCED = "img, video, audio, source, track, embed, object, iframe";
+  var FRAMED = /* @__PURE__ */ new Set(["EMBED", "IFRAME", "OBJECT"]);
+  var remote = (element, name) => !element.hasAttribute(name) || REMOTE.test(element.getAttribute(name).trim());
+  var diagram = (media) => media.tagName === "IMG" && (media.getAttribute("src") ?? "").startsWith("data:image/svg+xml;charset=utf-8,") && !media.hasAttribute("srcset") && Boolean(media.closest('button[aria-label="Open diagram"]')) && !media.closest('[data-slot="aui_markdown-image"]');
+  var footnote = (anchor2, href) => anchor2.hasAttribute("data-footnote-ref") && /^#user-content-fn-[\w-]+$/.test(href) || anchor2.hasAttribute("data-footnote-backref") && /^#user-content-fnref-[\w-]+$/.test(href);
+  var local = (media) => !diagram(media) && (FRAMED.has(media.tagName) || !remote(media, "src") || !remote(media, "poster") || (media.getAttribute("srcset") ?? "").split(",").some((candidate) => candidate.trim() && !REMOTE.test(candidate.trim())));
+  var SLOT = '[data-slot="aui_markdown-image"]';
+  var FETCHED = /^data:/i;
+  var holds2 = (slot, named) => {
+    const media = [...slot.querySelectorAll(SOURCED)];
+    return media.length === 1 && media[0].tagName === "IMG" && !media[0].hasAttribute("srcset") && named.test((media[0].getAttribute("src") ?? "").trim());
+  };
+  var OWN = ".rk-msg-file, .rk-msg-label, .rk-partial-head";
+  function drawnFiles(root, files = [], own = OWN, web = null) {
+    const all = (selector) => [...root.querySelectorAll(selector)].filter((element) => !element.closest(own));
+    const links = /* @__PURE__ */ new Map();
+    for (const anchor2 of all("a[href], area[href]")) {
+      const href = anchor2.getAttribute("href");
+      const index = fileOf(href);
+      if (index != null) links.set(anchor2, index);
+      else if (!WEB.test(href.trim()) && !footnote(anchor2, href)) return null;
+    }
+    const drawn = [...links.values()];
+    if (drawn.length !== files.length || files.some((file, at) => file.index !== drawn[at])) return null;
+    const slots = all(SLOT);
+    if (web) {
+      for (const slot of slots) if (holds2(slot, REMOTE)) web.add(slot);
+    }
+    const noted = (slot) => Boolean(slot && web?.has(slot));
+    if (all(SOURCED).some((media) => local(media) && !(noted(media.closest(SLOT)) && holds2(media.closest(SLOT), FETCHED)))) return null;
+    if (slots.some((slot) => !slot.querySelector("img") && !noted(slot))) return null;
+    if (all("[title] ~ button").length) return null;
+    return links;
+  }
+
+  // src/task-link/FilePreview.jsx
+  function FilePreview({ alt = null, body, id, name }) {
+    return /* @__PURE__ */ jsx("div", { "aria-busy": !body || void 0, "aria-label": `Preview of ${name}`, className: "rk-file-preview", id, role: "region", tabIndex: -1, children: /* @__PURE__ */ jsx(PreviewBody, { alt, body }) });
+  }
+  function PreviewBody({ alt, body }) {
+    if (!body) return /* @__PURE__ */ jsx("p", { className: "rk-file-wait", children: "Loading preview\u2026" });
+    if (body.kind === "image") return /* @__PURE__ */ jsx("img", { alt: alt ?? body.alt, className: "rk-file-image", src: body.src });
+    if (body.kind === "pdf") return /* @__PURE__ */ jsx("iframe", { className: "rk-file-pdf", src: body.src, title: body.title });
+    if (body.kind === "markdown") return /* @__PURE__ */ jsx(MessageTextContent, { media: false, previewOnly: true, text: body.text });
+    if (body.kind === "text") return /* @__PURE__ */ jsx("pre", { className: "rk-file-text-body", children: body.text });
+    return /* @__PURE__ */ jsx("p", { className: "rk-file-wait", children: body.text });
+  }
+
+  // src/task-link/MessageFiles.jsx
+  var NONE = [];
+  var SELF_OPENED = 4;
+  var WATCHED = { attributeFilter: ["data", "href", "poster", "src", "srcdoc", "srcset", "title"], attributes: true, childList: true, subtree: true };
+  function useMessageFiles(row2, source = null) {
+    const drawn = useMemo(() => {
+      const listed2 = !row2.inert && Array.isArray(row2.files) && row2.files.length ? row2.files : null;
+      if (!listed2) return { text: row2.text, inert: Boolean(row2.inert), files: null };
+      const text2 = linkFiles(row2.text, listed2, source ? void 0 : unlinked);
+      return text2 == null ? { text: row2.text, inert: true, files: null } : { text: text2, inert: false, files: source ? listed2 : null };
+    }, [row2.files, row2.inert, row2.text, source]);
+    const [flipped, setFlipped] = useState(null);
+    const inert = drawn.inert || flipped === drawn.text;
+    const files = inert ? null : drawn.files;
+    const text = inert ? row2.text : drawn.text;
+    const [opened2, setOpened] = useState(NONE);
+    const asks = useRef(0);
+    const ref = useRef(null);
+    const matched = useRef(/* @__PURE__ */ new Map());
+    const safe = useRef(false);
+    const web = useRef({ text: null, slots: null });
+    const pictures = useMemo(() => [...new Set((files ?? NONE).filter((file) => file.picture).map((file) => file.index))].slice(0, SELF_OPENED), [files]);
+    const offered = useRef(/* @__PURE__ */ new Set());
+    const id = `rk-chat-file-${[source?.occurrence, row2.id].filter(Boolean).join("-").replace(/[^\w-]/g, "-")}`;
+    const fileAt = (index) => files?.find((item) => item.index === index) ?? null;
+    const told = (index) => files?.find((item) => item.index === index && pictureAlt(item) !== item.name) ?? fileAt(index);
+    const shown2 = opened2.flatMap((entry) => fileAt(entry.index)?.token === entry.token ? [{ ...entry, file: fileAt(entry.index) }] : []).sort((one, other) => one.index - other.index);
+    const load = (file, kept) => {
+      const ask = ++asks.current;
+      setOpened((list2) => [...list2.filter((entry) => entry.index !== file.index && kept(entry)), { index: file.index, token: file.token, ask, view: null, failed: false }]);
+      source.api.get(chatFilePath(source.dest, source.occurrence, row2.id, file.index)).then(chatFileView, chatFileFailure).then((view) => setOpened((list2) => view ? list2.map((entry) => entry.ask === ask ? { ...entry, view } : entry) : list2.filter((entry) => entry.ask !== ask)));
+    };
+    const close = (index) => setOpened((list2) => list2.filter((entry) => entry.index !== index));
+    const openers = useRef(/* @__PURE__ */ new Map());
+    const back = useRef(null);
+    const hide = (index) => {
+      back.current = { index, opener: openers.current.get(index) ?? null, thread: ref.current?.closest(".rk-thread") ?? null };
+      close(index);
+    };
+    const toggle = (index, anchor2) => {
+      openers.current.delete(index);
+      if (shown2.some((entry) => entry.index === index)) return close(index);
+      const file = fileAt(index);
+      if (!file) return;
+      openers.current.set(index, anchor2);
+      load(file, (entry) => pictures.includes(index) || pictures.includes(entry.index));
+    };
+    const launch = async (entry) => {
+      const failed = (value) => setOpened((list2) => list2.map((item) => item.ask === entry.ask ? { ...item, failed: value } : item));
+      failed(false);
+      const done2 = await Promise.resolve(source.openFile(entry.view.path)).catch(() => false);
+      if (!done2) failed(true);
+    };
+    const mark2 = () => {
+      for (const [anchor2, index] of matched.current) {
+        const expanded = shown2.some((entry) => entry.index === index);
+        anchor2.setAttribute("aria-expanded", String(expanded));
+        if (expanded) anchor2.setAttribute("aria-controls", `${id}-${index}`);
+        else anchor2.removeAttribute("aria-controls");
+      }
+    };
+    const read = () => {
+      const node = ref.current;
+      if (web.current.text !== drawn.text) web.current = { text: drawn.text, slots: /* @__PURE__ */ new WeakSet() };
+      const links = node && !inert ? drawnFiles(node, files ?? NONE, void 0, web.current.slots) : null;
+      matched.current = links ?? /* @__PURE__ */ new Map();
+      safe.current = Boolean(links);
+      if (links) mark2();
+      else if (node && !inert) {
+        node.style.visibility = "hidden";
+        setFlipped(drawn.text);
+      }
+      return links;
+    };
+    const reading = useRef(read);
+    reading.current = read;
+    useLayoutEffect(() => {
+      const node = ref.current;
+      if (!node) return;
+      node.style.visibility = "";
+      if (inert) return void (matched.current = /* @__PURE__ */ new Map(), safe.current = false);
+      reading.current();
+      const watch = new MutationObserver(() => reading.current());
+      watch.observe(node, WATCHED);
+      return () => watch.disconnect();
+    }, [inert, files, text]);
+    useEffect(() => {
+      mark2();
+      const from = back.current;
+      back.current = null;
+      if (!from) return;
+      const links = [...matched.current].flatMap(([anchor2, at]) => at === from.index && anchor2.isConnected ? [anchor2] : []);
+      const to = links.includes(from.opener) ? from.opener : links[0] ?? from.thread;
+      to?.focus();
+    });
+    useEffect(
+      () => () => {
+        if (back.current?.thread?.isConnected) back.current.thread.focus();
+      },
+      []
+    );
+    useEffect(() => {
+      if (!safe.current) return;
+      for (const file of pictures.map(fileAt)) {
+        if (offered.current.has(file.token)) continue;
+        offered.current.add(file.token);
+        load(file, () => true);
+      }
+    }, [pictures]);
+    const pick = (event) => {
+      if (!event.target?.closest || event.target.closest(OWN)) return;
+      const links = read();
+      const index = links?.get(event.target.closest("a"));
+      if (links && index == null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (links && event.type === "click") toggle(index, event.target.closest("a"));
+    };
+    const preview = shown2.length ? shown2.map((entry) => {
+      const { file } = entry;
+      const path = entry.view?.path ?? null;
+      return /* @__PURE__ */ jsxs("div", { className: "rk-file rk-msg-file", children: [
+        /* @__PURE__ */ jsxs("div", { className: "rk-file-row", children: [
+          /* @__PURE__ */ jsx("span", { "aria-hidden": "true", className: "rk-file-tile", children: badgeOf(file.name) }),
+          /* @__PURE__ */ jsx("span", { className: "rk-file-text", children: /* @__PURE__ */ jsx("span", { className: "rk-file-name", dir: "auto", title: path ?? file.token, children: file.name }) }),
+          source.openFile && path && /* @__PURE__ */ jsx(Button, { "aria-label": `Open ${file.name}`, onClick: () => void launch(entry), size: "xs", variant: "ghost", children: "Open" }),
+          /* @__PURE__ */ jsx(Button, { "aria-controls": `${id}-${file.index}`, "aria-expanded": "true", "aria-label": `Hide preview of ${file.name}`, onClick: () => hide(file.index), size: "xs", variant: "ghost", children: "Hide preview" })
+        ] }),
+        entry.failed && /* @__PURE__ */ jsxs("p", { className: "rk-composer-note", "data-tone": "danger", role: "alert", children: [
+          /* @__PURE__ */ jsx(Codicon, { name: "warning", size: "0.75rem" }),
+          OPEN_FAILED
+        ] }),
+        /* @__PURE__ */ jsx(FilePreview, { alt: pictureAlt(told(file.index)), body: entry.view?.body ?? null, id: `${id}-${file.index}`, name: file.name })
+      ] }, file.index);
+    }) : null;
+    return { text, inert, ref, on: inert ? null : { onAuxClickCapture: pick, onClickCapture: pick }, preview };
   }
 
   // src/task-link/stamp.js
@@ -1847,8 +3095,8 @@
 
   // src/task-link/ChatPreview.jsx
   var ROUND = { latest: "Hermes \xB7 Revised result", earlier: "Hermes \xB7 Earlier result" };
-  function ChatRows({ rows, onToggle, skew = 0, board }) {
-    return rows.map((row) => row.kind === "board" ? /* @__PURE__ */ jsx("li", { children: board(row) }, row.id) : /* @__PURE__ */ jsx(ChatRow, { onToggle, row, skew }, row.id));
+  function ChatRows({ rows, onToggle, skew = 0, board, files = null }) {
+    return rows.map((row2) => row2.kind === "board" ? /* @__PURE__ */ jsx("li", { children: board(row2) }, row2.id) : /* @__PURE__ */ jsx(ChatRow, { files, onToggle, row: row2, skew }, row2.id));
   }
   function Label({ at, who }) {
     return /* @__PURE__ */ jsxs("div", { className: "rk-msg-label", children: [
@@ -1859,19 +3107,22 @@
       ] })
     ] });
   }
-  function ChatRow({ row, onToggle, skew }) {
-    switch (row.kind) {
+  function ChatRow({ files, row: row2, onToggle, skew }) {
+    const named = useMessageFiles(row2, files);
+    switch (row2.kind) {
       case "user":
-        if (row.text == null) return null;
-        return /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-you", "data-row": row.kind, tabIndex: -1, children: [
-          /* @__PURE__ */ jsx(Label, { at: row.at, who: row.steer ? "You \xB7 Steered" : row.asks === "changes" ? "You \xB7 Asked for changes" : "You" }),
-          /* @__PURE__ */ jsx("div", { className: "rk-user-bubble", children: /* @__PURE__ */ jsx(MessageTextContent, { media: false, text: row.text }) })
+        if (row2.text == null) return null;
+        return /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-you", "data-row": row2.kind, ref: named.ref, tabIndex: -1, ...named.on, children: [
+          /* @__PURE__ */ jsx(Label, { at: row2.at, who: row2.steer ? "You \xB7 Steered" : row2.asks === "changes" ? "You \xB7 Asked for changes" : "You" }),
+          (row2.text || !row2.attachments?.length) && /* @__PURE__ */ jsx("div", { className: "rk-user-bubble", children: /* @__PURE__ */ jsx(MessageTextContent, { media: false, previewOnly: named.inert, text: named.text }) }),
+          /* @__PURE__ */ jsx(AttachmentChips, { items: row2.attachments }),
+          named.preview
         ] });
       case "assistant":
       case "handback":
-        return /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-hermes", "data-folded": row.folded || void 0, "data-partial": row.partial || void 0, "data-row": row.kind, children: [
-          !row.folded && /* @__PURE__ */ jsx(Label, { at: row.at, who: ROUND[row.round] ?? "Hermes" }),
-          row.partial ? (
+        return /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-hermes", "data-folded": row2.folded || void 0, "data-partial": row2.partial || void 0, "data-row": row2.kind, ref: named.ref, ...named.on, children: [
+          !row2.folded && /* @__PURE__ */ jsx(Label, { at: row2.at, who: ROUND[row2.round] ?? "Hermes" }),
+          row2.partial ? (
             // A run that ended before finishing (lib/partial-result.js): its last words, set apart.
             /* @__PURE__ */ jsxs("section", { "aria-label": "Partial result", className: "rk-partial", children: [
               /* @__PURE__ */ jsxs("p", { className: "rk-partial-head", children: [
@@ -1879,39 +3130,45 @@
                 /* @__PURE__ */ jsx("span", { className: "rk-partial-title", children: "Partial result" }),
                 /* @__PURE__ */ jsx("span", { className: "rk-partial-why", children: "Hermes stopped before finishing." })
               ] }),
-              /* @__PURE__ */ jsx("div", { className: "rk-msg-prose", "data-slot": "aui_assistant-message-content", children: /* @__PURE__ */ jsx(MessageTextContent, { text: row.text }) })
+              /* @__PURE__ */ jsxs("div", { className: "rk-msg-prose", "data-slot": "aui_assistant-message-content", children: [
+                /* @__PURE__ */ jsx(MessageTextContent, { previewOnly: named.inert, text: named.text }),
+                named.preview
+              ] })
             ] })
-          ) : /* @__PURE__ */ jsx("div", { className: "rk-msg-prose", "data-slot": "aui_assistant-message-content", children: /* @__PURE__ */ jsx(MessageTextContent, { text: row.text }) })
+          ) : /* @__PURE__ */ jsxs("div", { className: "rk-msg-prose", "data-slot": "aui_assistant-message-content", children: [
+            /* @__PURE__ */ jsx(MessageTextContent, { previewOnly: named.inert, text: named.text }),
+            named.preview
+          ] })
         ] });
       case "reasoning":
-        return /* @__PURE__ */ jsx("li", { className: "rk-work", "data-folded": row.folded || void 0, "data-row": "reasoning", children: /* @__PURE__ */ jsx("span", { className: "rk-work-label", children: row.text.replace(/\s+/g, " ") }) });
+        return /* @__PURE__ */ jsx("li", { className: "rk-work", "data-folded": row2.folded || void 0, "data-row": "reasoning", children: /* @__PURE__ */ jsx("span", { className: "rk-work-label", children: row2.text.replace(/\s+/g, " ") }) });
       case "tool":
-        return /* @__PURE__ */ jsxs("li", { className: "rk-work", "data-folded": row.folded || void 0, "data-row": "tool", "data-status": row.status, children: [
-          /* @__PURE__ */ jsx("span", { className: "rk-work-label", children: row.label }),
-          row.status === "failed" && /* @__PURE__ */ jsx(Tip, { label: row.error || "This step failed", children: /* @__PURE__ */ jsx("span", { "aria-label": "Failed", className: "rk-work-mark", role: "img", children: /* @__PURE__ */ jsx(Codicon, { name: "close", size: "0.75rem" }) }) }),
-          row.status === "stopped" && /* @__PURE__ */ jsx("span", { className: "rk-work-meta", children: "Stopped" })
+        return /* @__PURE__ */ jsxs("li", { className: "rk-work", "data-folded": row2.folded || void 0, "data-row": "tool", "data-status": row2.status, children: [
+          /* @__PURE__ */ jsx("span", { className: "rk-work-label", children: row2.label }),
+          row2.status === "failed" && /* @__PURE__ */ jsx(Tip, { label: row2.error || "This step failed", children: /* @__PURE__ */ jsx("span", { "aria-label": "Failed", className: "rk-work-mark", role: "img", children: /* @__PURE__ */ jsx(Codicon, { name: "close", size: "0.75rem" }) }) }),
+          row2.status === "stopped" && /* @__PURE__ */ jsx("span", { className: "rk-work-meta", children: "Stopped" })
         ] });
       case "fold":
         return /* @__PURE__ */ jsxs("li", { className: "rk-fold", "data-row": "fold", children: [
-          /* @__PURE__ */ jsxs("button", { "aria-expanded": row.expanded, className: "rk-fold-toggle", onClick: () => onToggle(row.id), type: "button", children: [
-            /* @__PURE__ */ jsx("span", { children: row.label }),
-            /* @__PURE__ */ jsx(Codicon, { name: row.expanded ? "chevron-down" : "chevron-right", size: "0.875rem" })
+          /* @__PURE__ */ jsxs("button", { "aria-expanded": row2.expanded, className: "rk-fold-toggle", onClick: () => onToggle(row2.id), type: "button", children: [
+            /* @__PURE__ */ jsx("span", { children: row2.label }),
+            /* @__PURE__ */ jsx(Codicon, { name: row2.expanded ? "chevron-down" : "chevron-right", size: "0.875rem" })
           ] }),
-          row.at && /* @__PURE__ */ jsx(Tip, { label: FULL.format(new Date(row.at * 1e3)), children: /* @__PURE__ */ jsx("time", { className: "rk-fold-time", dateTime: new Date(row.at * 1e3).toISOString(), children: stamp(row.at) }) })
+          row2.at && /* @__PURE__ */ jsx(Tip, { label: FULL.format(new Date(row2.at * 1e3)), children: /* @__PURE__ */ jsx("time", { className: "rk-fold-time", dateTime: new Date(row2.at * 1e3).toISOString(), children: stamp(row2.at) }) })
         ] });
       case "working":
         return /* @__PURE__ */ jsx("li", { className: "rk-fold", "data-row": "working", children: /* @__PURE__ */ jsxs("span", { className: "rk-fold-label", role: "status", children: [
           "Working for ",
-          /* @__PURE__ */ jsx(WorkingTimer, { since: row.since, skew })
+          /* @__PURE__ */ jsx(WorkingTimer, { since: row2.since, skew })
         ] }) });
       case "live":
-        return /* @__PURE__ */ jsx("li", { className: "rk-work", "data-row": "live", "data-tool": row.tool || void 0, children: /* @__PURE__ */ jsx("span", { className: "rk-work-label rk-shine", "data-text": row.label, children: row.label }) });
+        return /* @__PURE__ */ jsx("li", { className: "rk-work", "data-row": "live", "data-tool": row2.tool || void 0, children: /* @__PURE__ */ jsx("span", { className: "rk-work-label rk-shine", "data-text": row2.label, children: row2.label }) });
       case "stopped":
-        return /* @__PURE__ */ jsx("li", { className: "rk-work", "data-row": "stopped", children: /* @__PURE__ */ jsx("span", { className: "rk-work-label", children: row.label }) });
+        return /* @__PURE__ */ jsx("li", { className: "rk-work", "data-row": "stopped", children: /* @__PURE__ */ jsx("span", { className: "rk-work-label", children: row2.label }) });
       case "error":
         return /* @__PURE__ */ jsxs("li", { className: "rk-work", "data-row": "error", role: "note", children: [
           /* @__PURE__ */ jsx(Codicon, { name: "warning", size: "0.75rem" }),
-          /* @__PURE__ */ jsx("span", { className: "rk-work-label rk-work-error", children: row.text })
+          /* @__PURE__ */ jsx("span", { className: "rk-work-label rk-work-error", children: row2.text })
         ] });
       default:
         return null;
@@ -1928,141 +3185,54 @@
     return /* @__PURE__ */ jsx("span", { className: "rk-fold-timer", children: formatWorkingTimer(now / 1e3 - skew - start) });
   }
 
-  // src/lib/result-files.js
-  var TEXT_LIMIT = 256 * 1024;
-  var IMAGE_LIMIT = 4 * 1024 * 1024;
-  var MARKDOWN = /* @__PURE__ */ new Set(["md", "markdown"]);
-  var TEXT = /* @__PURE__ */ new Set(["txt", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "ini", "html", "css", "js", "ts", "py", "sh"]);
-  var IMAGES = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-  function extensionOf(name) {
-    const match = /[^./][^/]*\.([^./]+)$/.exec(String(name ?? ""));
-    return match ? match[1].toLowerCase() : "";
-  }
-  function previewKind(name) {
-    const extension = extensionOf(name);
-    if (MARKDOWN.has(extension)) return "markdown";
-    if (TEXT.has(extension)) return "text";
-    return IMAGES.has(extension) ? "image" : null;
-  }
-  function previewable(file) {
-    const kind = previewKind(file?.name);
-    return Boolean(kind) && Number.isFinite(file?.size) && file.size <= (kind === "image" ? IMAGE_LIMIT : TEXT_LIMIT);
-  }
-  function formatSize(bytes) {
-    if (!Number.isFinite(bytes) || bytes < 0) return "";
-    if (bytes < 1e3) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
-    const units = ["KB", "MB", "GB", "TB"];
-    let value = bytes / 1e3;
-    let unit = 0;
-    while (unit < units.length - 1 && Math.round(value) >= 1e3) {
-      value /= 1e3;
-      unit++;
-    }
-    const shown = unit > 0 && value < 10 ? Math.round(value * 10) / 10 : Math.round(value);
-    return `${shown} ${units[unit]}`;
-  }
-  function badgeOf(name) {
-    const extension = extensionOf(name);
-    return (MARKDOWN.has(extension) ? "md" : extension.slice(0, 4) || "file").toUpperCase();
-  }
-  function resultFileRows(attention, { here = false, resultRun = null, missing = [] } = {}) {
-    if (attention?.kind !== "result" || !Array.isArray(attention.files) || !attention.files.length) return [];
-    if (resultRun != null && attention.run_id !== resultRun) return [];
-    const mac = attention.files_mac ? `On ${attention.files_mac}` : "On the Mac that runs Hermes";
-    return attention.files.map((file) => {
-      const gone = file.available === false || missing.includes(file.index);
-      return {
-        index: file.index,
-        name: file.name || "Untitled file",
-        badge: badgeOf(file.name),
-        size: formatSize(file.size),
-        missing: gone,
-        preview: !gone && previewable(file),
-        // Open launches the path on this Mac, so only a Desktop on the Mac that has the file offers it.
-        open: !gone && here && Boolean(file.path),
-        path: file.path ?? null,
-        where: gone || here ? null : mac
-      };
-    });
-  }
-  var previewPath = (taskId, runId, index) => `/result-files/${encodeURIComponent(taskId)}/${encodeURIComponent(runId)}/${encodeURIComponent(index)}`;
-  var NOTICES = {
-    missing: "This file was moved or deleted.",
-    too_large: "Too large to preview.",
-    not_previewable: "No preview for this kind of file.",
-    not_found: "This file is no longer part of the result.",
-    unavailable_owner: "Can't reach the Hermes that has this file."
-  };
-  function previewBody(response, name) {
-    if (response?.status === "ok" && response.kind === "image" && response.data && response.media_type) {
-      return { kind: "image", src: `data:${response.media_type};base64,${response.data}`, alt: name ?? response.name ?? "" };
-    }
-    if (response?.status === "ok" && (response.kind === "markdown" || response.kind === "text")) {
-      return { kind: response.kind, text: String(response.text ?? "") };
-    }
-    return { kind: "notice", text: NOTICES[response?.status] ?? "Couldn't load the preview.", missing: response?.status === "missing" };
-  }
-  function previewFailure(error) {
-    const kind = classifyLinkError(error);
-    if (kind === "superseded") return null;
-    return previewBody({ status: kind === "backend_missing" ? "not_found" : null });
-  }
-
   // src/task-link/ResultFiles.jsx
   function ResultFiles({ api, attention, openFile = null, resultRun, taskId }) {
     const [missing, setMissing] = useState([]);
-    const [shown, setShown] = useState(null);
+    const [shown2, setShown] = useState(null);
     const [notice, setNotice] = useState(null);
     const rows = resultFileRows(attention, { here: Boolean(openFile), resultRun, missing });
     if (!rows.length) return null;
     const runId = attention.run_id;
     const preview = async (index) => {
       setNotice(null);
-      if (shown?.index === index) return setShown(null);
+      if (shown2?.index === index) return setShown(null);
       setShown({ index, body: null });
       let body;
       try {
-        body = previewBody(await api.get(previewPath(taskId, runId, index)), rows.find((row) => row.index === index)?.name);
+        body = previewBody(await api.get(previewPath(taskId, runId, index)), rows.find((row2) => row2.index === index)?.name);
       } catch (error) {
         body = previewFailure(error);
         if (!body) return;
       }
-      if (body.missing) setMissing((list) => [...list, index]);
+      if (body.missing) setMissing((list2) => [...list2, index]);
       setShown((current) => current?.index === index ? { index, body } : current);
     };
-    const open = async (row) => {
+    const open = async (row2) => {
       setNotice(null);
-      const done = await Promise.resolve(openFile(row.path)).catch(() => false);
-      if (!done) setNotice({ index: row.index, text: "Couldn't open it. It may have been moved or deleted." });
+      const done2 = await Promise.resolve(openFile(row2.path)).catch(() => false);
+      if (!done2) setNotice({ index: row2.index, text: OPEN_FAILED });
     };
-    return /* @__PURE__ */ jsx("ul", { "aria-label": "Files", className: "rk-files", children: rows.map((row) => {
-      const panel = `rk-file-preview-${runId}-${row.index}`;
-      const expanded = shown?.index === row.index;
-      return /* @__PURE__ */ jsxs("li", { className: "rk-file", "data-missing": row.missing || void 0, children: [
+    return /* @__PURE__ */ jsx("ul", { "aria-label": "Files", className: "rk-files", children: rows.map((row2) => {
+      const panel = `rk-file-preview-${runId}-${row2.index}`;
+      const expanded = shown2?.index === row2.index;
+      return /* @__PURE__ */ jsxs("li", { className: "rk-file", "data-missing": row2.missing || void 0, children: [
         /* @__PURE__ */ jsxs("div", { className: "rk-file-row", children: [
-          /* @__PURE__ */ jsx("span", { "aria-hidden": "true", className: "rk-file-tile", children: row.badge }),
+          /* @__PURE__ */ jsx("span", { "aria-hidden": "true", className: "rk-file-tile", children: row2.badge }),
           /* @__PURE__ */ jsxs("span", { className: "rk-file-text", children: [
-            /* @__PURE__ */ jsx("span", { className: "rk-file-name", dir: "auto", title: row.path ?? row.name, children: row.name }),
-            /* @__PURE__ */ jsx("span", { className: "rk-file-meta", children: [row.missing ? "Missing" : row.size, row.where].filter(Boolean).join(" \xB7 ") })
+            /* @__PURE__ */ jsx("span", { className: "rk-file-name", dir: "auto", title: row2.path ?? row2.name, children: row2.name }),
+            /* @__PURE__ */ jsx("span", { className: "rk-file-meta", children: [row2.missing ? "Missing" : row2.size, row2.where].filter(Boolean).join(" \xB7 ") })
           ] }),
-          row.preview && /* @__PURE__ */ jsx(Button, { "aria-controls": expanded ? panel : void 0, "aria-expanded": expanded, onClick: () => void preview(row.index), size: "xs", variant: "ghost", children: expanded ? "Hide preview" : "Preview" }),
-          row.open && /* @__PURE__ */ jsx(Button, { "aria-label": `Open ${row.name}`, onClick: () => void open(row), size: "xs", variant: "ghost", children: "Open" })
+          row2.preview && /* @__PURE__ */ jsx(Button, { "aria-controls": expanded ? panel : void 0, "aria-expanded": expanded, onClick: () => void preview(row2.index), size: "xs", variant: "ghost", children: expanded ? "Hide preview" : "Preview" }),
+          row2.open && /* @__PURE__ */ jsx(Button, { "aria-label": `Open ${row2.name}`, onClick: () => void open(row2), size: "xs", variant: "ghost", children: "Open" })
         ] }),
-        notice?.index === row.index && /* @__PURE__ */ jsxs("p", { className: "rk-composer-note", "data-tone": "danger", role: "alert", children: [
+        notice?.index === row2.index && /* @__PURE__ */ jsxs("p", { className: "rk-composer-note", "data-tone": "danger", role: "alert", children: [
           /* @__PURE__ */ jsx(Codicon, { name: "warning", size: "0.75rem" }),
           notice.text
         ] }),
-        expanded && !row.missing && /* @__PURE__ */ jsx("div", { "aria-busy": !shown.body || void 0, "aria-label": `Preview of ${row.name}`, className: "rk-file-preview", id: panel, role: "region", tabIndex: -1, children: /* @__PURE__ */ jsx(PreviewBody, { body: shown.body }) }),
-        expanded && row.missing && /* @__PURE__ */ jsx("p", { className: "rk-composer-note", role: "status", children: previewBody({ status: "missing" }).text })
-      ] }, row.index);
+        expanded && !row2.missing && /* @__PURE__ */ jsx(FilePreview, { body: shown2.body, id: panel, name: row2.name }),
+        expanded && row2.missing && /* @__PURE__ */ jsx("p", { className: "rk-composer-note", role: "status", children: previewBody({ status: "missing" }).text })
+      ] }, row2.index);
     }) });
-  }
-  function PreviewBody({ body }) {
-    if (!body) return /* @__PURE__ */ jsx("p", { className: "rk-file-wait", children: "Loading preview\u2026" });
-    if (body.kind === "image") return /* @__PURE__ */ jsx("img", { alt: body.alt, className: "rk-file-image", src: body.src });
-    if (body.kind === "markdown") return /* @__PURE__ */ jsx(MessageTextContent, { media: false, text: body.text });
-    if (body.kind === "text") return /* @__PURE__ */ jsx("pre", { className: "rk-file-text-body", children: body.text });
-    return /* @__PURE__ */ jsx("p", { className: "rk-file-wait", children: body.text });
   }
 
   // src/lib/partial-result.js
@@ -2219,18 +3389,18 @@
   var RECURRING_PATH = "/recurring/actions";
   function useTaskRecovery(recovery, view) {
     const [now, setNow] = useState(() => /* @__PURE__ */ new Date());
-    const row = recovery?.row && view && recovery.row.task_id === view.taskId ? recovery.row : null;
-    const current = view && !view.historical ? currentRecovery(row, view.state) : null;
+    const row2 = recovery?.row && view && recovery.row.task_id === view.taskId ? recovery.row : null;
+    const current = view && !view.historical ? currentRecovery(row2, view.state) : null;
     const waiting = current?.action === "wait";
     useEffect(() => {
       if (!waiting) return void 0;
       const timer = setInterval(() => setNow(/* @__PURE__ */ new Date()), 15e3);
       return () => clearInterval(timer);
     }, [waiting]);
-    const shown = recoveryView(current, { now, canRepair: Boolean(recovery?.onRepair) });
-    if (!shown) return null;
-    const meta = shown.nextCheck ? shown.due ? "Checking now" : `Next check ${clock(shown.nextCheck)}` : null;
-    return { ...shown, row, notice: { kind: waiting ? "queued" : "notice", label: shown.line.text, meta, since: null, recovery: true } };
+    const shown2 = recoveryView(current, { now, canRepair: Boolean(recovery?.onRepair) });
+    if (!shown2) return null;
+    const meta = shown2.nextCheck ? shown2.due ? "Checking now" : `Next check ${clock(shown2.nextCheck)}` : null;
+    return { ...shown2, row: row2, notice: { kind: waiting ? "queued" : "notice", label: shown2.line.text, meta, since: null, recovery: true } };
   }
   var RecoveryPill = ({ rec }) => /* @__PURE__ */ jsx(StatusPill, { label: rec.label, tone: rec.tone });
   function RecoveryActions({ api, onAsk, onBilling, onDone, onRepair, rec, state }) {
@@ -2263,11 +3433,12 @@
     }
     const buttons = recoveryButtons(rec, { ask: Boolean(onAsk) });
     if (!buttons.length) return null;
+    const sourceId = rec.row?.expected?.id ?? null;
+    const target = rec.occurrenceKey ?? sourceId;
     const retry = async () => {
-      if (busy) return;
+      if (busy || !target) return;
       setBusy(true);
       setProblem(null);
-      const sourceId = rec.row?.expected?.id;
       try {
         const response = rec.occurrenceKey ? await api.post(RECURRING_PATH, { action: "retry", occurrence_id: rec.occurrenceKey, run_id: rec.runId }) : await api.post(ACTIONS_PATH2, { action: "retry", source_id: sourceId, run_id: rec.runId });
         const outcome = rec.occurrenceKey ? occurrenceRetryOutcome(response) : retryOutcome(response, sourceId);
@@ -2286,7 +3457,7 @@
       buttons.includes("ask") && /* @__PURE__ */ jsx(Button, { onClick: onAsk, size: "xs", variant: "secondary", children: "Ask for changes" }),
       buttons.includes("retry") && // Busy keeps the button focusable (aria-disabled, presses ignored): disabling the focused
       // button would drop keyboard focus to the page while the owner works.
-      /* @__PURE__ */ jsx(Button, { "aria-disabled": busy || void 0, disabled: rec.occupied, onClick: () => void retry(), size: "xs", children: busy ? "Retrying\u2026" : "Retry" }),
+      /* @__PURE__ */ jsx(Button, { "aria-disabled": busy || void 0, disabled: rec.occupied || !target, onClick: () => void retry(), size: "xs", children: busy ? "Retrying\u2026" : "Retry" }),
       buttons.includes("billing") && /* @__PURE__ */ jsx(Button, { onClick: onBilling, size: "xs", variant: "secondary", children: "Open billing" }),
       buttons.includes("repair") && /* @__PURE__ */ jsx(Button, { onClick: onRepair, size: "xs", variant: "secondary", children: "Repair sign-in" })
     ] });
@@ -2302,9 +3473,9 @@
     if (!choices.every((choice) => typeof choice === "string" && choice.trim())) return null;
     return choices;
   }
-  function quickPicker({ choices, typing = false, draft = "", replay = null, picked = null, sending = false, sent = false, failed = false, ready = true }) {
+  function quickPicker({ choices, typing = false, draft = "", attached = false, replay = null, picked: picked2 = null, sending = false, sent = false, failed = false, ready = true }) {
     if (!choices) return null;
-    const chosen = replay ?? picked;
+    const chosen = replay ?? picked2;
     const typedReplay = replay != null && !choices.includes(replay);
     const still = ready && !sending && !sent;
     const rows = choices.map((text, index) => {
@@ -2318,14 +3489,14 @@
         retry: mine && still && (replay != null || failed)
       };
     });
-    const open = typing || Boolean(String(draft ?? "").trim()) || typedReplay;
+    const open = typing || Boolean(String(draft ?? "").trim()) || attached || typedReplay;
     return { rows, own: { number: choices.length + 1, open, enabled: still && (replay == null || typedReplay) } };
   }
   function quickKey(picker, { key, typing = false, modified = false, repeat = false }) {
     if (!picker || typing || modified || repeat || !/^[1-9]$/.test(key ?? "")) return null;
     const number = Number(key);
-    const row = picker.rows.find((entry) => entry.number === number);
-    if (row) return row.enabled ? { pick: number - 1 } : null;
+    const row2 = picker.rows.find((entry) => entry.number === number);
+    if (row2) return row2.enabled ? { pick: number - 1 } : null;
     return number === picker.own.number && picker.own.enabled ? { own: true } : null;
   }
 
@@ -2356,23 +3527,23 @@
       return () => document.removeEventListener("keydown", onKeyDown);
     }, []);
     return /* @__PURE__ */ jsxs("div", { "aria-label": "Choices", className: "rk-quick", ref: group, role: "group", children: [
-      picker.rows.map((row, index) => /* @__PURE__ */ jsxs(
+      picker.rows.map((row2, index) => /* @__PURE__ */ jsxs(
         "button",
         {
-          "aria-disabled": row.enabled ? void 0 : "true",
-          "aria-keyshortcuts": String(row.number),
-          "aria-label": row.retry ? `Retry: ${row.text}` : void 0,
+          "aria-disabled": row2.enabled ? void 0 : "true",
+          "aria-keyshortcuts": String(row2.number),
+          "aria-label": row2.retry ? `Retry: ${row2.text}` : void 0,
           className: "rk-quick-row",
-          "data-picked": row.picked ? "true" : void 0,
-          onClick: () => row.enabled && onPick(index),
+          "data-picked": row2.picked ? "true" : void 0,
+          onClick: () => row2.enabled && onPick(index),
           type: "button",
           children: [
-            /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-quick-num", children: row.number }),
-            /* @__PURE__ */ jsx("span", { className: "rk-quick-text", children: row.text }),
-            row.picked && sending ? /* @__PURE__ */ jsx(Codicon, { name: "loading", size: "0.875rem", spinning: true }) : row.retry ? /* @__PURE__ */ jsxs("span", { className: "rk-quick-retry", children: [
+            /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-quick-num", children: row2.number }),
+            /* @__PURE__ */ jsx("span", { className: "rk-quick-text", children: row2.text }),
+            row2.picked && sending ? /* @__PURE__ */ jsx(Codicon, { name: "loading", size: "0.875rem", spinning: true }) : row2.retry ? /* @__PURE__ */ jsxs("span", { className: "rk-quick-retry", children: [
               /* @__PURE__ */ jsx(Codicon, { name: "debug-restart", size: "0.75rem" }),
               "Retry"
-            ] }) : row.picked ? /* @__PURE__ */ jsx(Codicon, { name: "check", size: "0.875rem" }) : null
+            ] }) : row2.picked ? /* @__PURE__ */ jsx(Codicon, { name: "check", size: "0.875rem" }) : null
           ]
         },
         index
@@ -2392,6 +3563,2104 @@
           ]
         }
       )
+    ] });
+  }
+
+  // src/task-link/ComposerField.jsx
+  var store = {
+    read(key) {
+      try {
+        return JSON.parse(localStorage.getItem(key) || "null");
+      } catch {
+        return null;
+      }
+    },
+    write(key, value) {
+      try {
+        if (value) localStorage.setItem(key, JSON.stringify(value));
+        else localStorage.removeItem(key);
+      } catch {
+      }
+    },
+    /** The kept keys that start with `prefix`, in a steady order. */
+    keys(prefix) {
+      try {
+        return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).sort();
+      } catch {
+        return [];
+      }
+    }
+  };
+  var newKey = () => globalThis.crypto?.randomUUID?.() ?? `rk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  var coarsePointer = () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+  function ComposerField({ above = null, busy = false, children, disabled = false, drawer = null, field, fieldProps = {}, hidden = false, label, leading = null, maxLength, onChange, onKeyDown, onPaste, placeholder, readOnly = false, value }) {
+    return /* @__PURE__ */ jsxs("div", { className: "rk-composer", "data-busy": busy ? "true" : void 0, "data-leading": leading ? "true" : void 0, hidden, children: [
+      /* @__PURE__ */ jsx("div", { "aria-hidden": true, className: `rk-composer-backing ${composerInputBacking}` }),
+      drawer,
+      above,
+      /* @__PURE__ */ jsxs("div", { className: "rk-composer-row", children: [
+        leading && /* @__PURE__ */ jsx("div", { className: "rk-composer-leading", children: leading }),
+        /* @__PURE__ */ jsx(
+          "textarea",
+          {
+            ...fieldProps,
+            "aria-label": label,
+            className: "rk-composer-field",
+            disabled,
+            maxLength,
+            onChange,
+            onKeyDown,
+            onPaste,
+            placeholder,
+            readOnly,
+            ref: field,
+            rows: 1,
+            value
+          }
+        ),
+        /* @__PURE__ */ jsx("div", { className: "rk-composer-controls", children })
+      ] })
+    ] });
+  }
+  function EditBanner({ busy = false, canSave = true, copy, onCancel, onSave }) {
+    const quiet = (event) => event.preventDefault();
+    return /* @__PURE__ */ jsxs("div", { className: "rk-edit-banner", children: [
+      /* @__PURE__ */ jsx("span", { className: "rk-edit-label", children: copy.editingQueuedInComposer }),
+      /* @__PURE__ */ jsxs("span", { className: "rk-edit-actions", children: [
+        /* @__PURE__ */ jsx(Button, { className: "rk-edit-btn", "data-act": "cancel-edit", disabled: busy, onClick: onCancel, onMouseDown: quiet, size: "xs", variant: "ghost", children: copy.cancel }),
+        /* @__PURE__ */ jsx(Button, { className: "rk-edit-btn", "data-act": "save-edit", disabled: busy || !canSave, onClick: onSave, onMouseDown: quiet, size: "xs", children: copy.save })
+      ] })
+    ] });
+  }
+  function KeyTip({ keys = null, label, sub = null }) {
+    return /* @__PURE__ */ jsxs("span", { className: "rk-key-tip", children: [
+      /* @__PURE__ */ jsx("span", { children: label }),
+      keys && !coarsePointer() && /* @__PURE__ */ jsx(KbdGroup, { keys, size: "sm", variant: "inverted" }),
+      sub && /* @__PURE__ */ jsx("span", { className: "rk-key-tip-sub", children: sub })
+    ] });
+  }
+  function RoundButton({ disabled, keys = null, kind = "send", label, onClick, spinning = false, tip = label }) {
+    return /* @__PURE__ */ jsx(Tip, { label: /* @__PURE__ */ jsx(KeyTip, { keys, label: tip }), children: /* @__PURE__ */ jsx("button", { "aria-label": label, className: `rk-send ${PRIMARY_ICON_BTN}`, "data-kind": kind, disabled, onClick, onMouseDown: (event) => event.preventDefault(), type: "button", children: spinning ? /* @__PURE__ */ jsx(Codicon, { name: "loading", size: "0.875rem", spinning: true }) : kind === "stop" ? /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-stop-square" }) : /* @__PURE__ */ jsx(Codicon, { name: "arrow-up", size: "0.875rem" }) }) });
+  }
+
+  // src/lib/attachment-bytes.js
+  var DATABASE = "reminders-kanban-attachments";
+  var STORE = "bytes";
+  function opened(indexedDB) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(DATABASE, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "id" });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("blocked"));
+    });
+  }
+  var done = (request) => new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  var finished = (transaction) => new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+  function memoryStore() {
+    const kept = /* @__PURE__ */ new Map();
+    return {
+      async put(id, blob) {
+        kept.set(id, blob);
+      },
+      async get(id) {
+        return kept.get(id) ?? null;
+      },
+      async drop(ids) {
+        for (const id of ids) kept.delete(id);
+      }
+    };
+  }
+  function attachmentBytes({ indexedDB = globalThis.indexedDB } = {}) {
+    const memory = memoryStore();
+    let database = indexedDB ? opened(indexedDB).catch(() => null) : Promise.resolve(null);
+    const withStore = async (mode, work, fallback) => {
+      const db = await database;
+      if (!db) return fallback();
+      try {
+        const transaction = db.transaction(STORE, mode);
+        const end = finished(transaction);
+        end.catch(() => {
+        });
+        const result = await work(transaction.objectStore(STORE));
+        await end;
+        return result;
+      } catch {
+        database = Promise.resolve(null);
+        return fallback();
+      }
+    };
+    return {
+      put: (id, blob) => withStore("readwrite", (store2) => done(store2.put({ id, blob })), () => memory.put(id, blob)),
+      get: (id) => withStore(
+        "readonly",
+        async (store2) => (await done(store2.get(id)))?.blob ?? await memory.get(id),
+        () => memory.get(id)
+      ),
+      drop: (ids) => withStore(
+        "readwrite",
+        async (store2) => {
+          for (const id of ids) store2.delete(id);
+          await memory.drop(ids);
+        },
+        () => memory.drop(ids)
+      )
+    };
+  }
+  var shared = null;
+  var bytes = () => shared ??= attachmentBytes();
+  function dataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  // src/lib/composer-mode.js
+  var COMPOSER_MODES = {
+    working: { placeholder: "Message Hermes", label: "Message Hermes", enter: "queue", empty: "steer", idle: "stop", send: "queueMessage", beside: "steer", busy: "redirect" },
+    // The box holds a waiting row's text. Escape cancels.
+    editing: { placeholder: "Message Hermes", label: "Edit message", enter: "save", empty: null, idle: "send", send: "save", beside: null, busy: null },
+    question: { placeholder: "Reply to Hermes", label: "Your reply", enter: "reply", empty: null, idle: "send", send: "send", beside: null, busy: null },
+    result: { placeholder: "Ask for changes", label: "What should change", enter: "changes", empty: null, idle: "send", send: "send", beside: null, busy: null }
+  };
+  var SLASH_COMMAND = /^\/[^\s/]*(?:\s|$)/;
+  function steerableText(text) {
+    const trimmed = String(text ?? "").trim();
+    return trimmed !== "" && !SLASH_COMMAND.test(trimmed);
+  }
+  function composerMode({ input = null, say = false, editing = false } = {}) {
+    if (input === "reply") return "question";
+    if (input === "review") return "result";
+    if (!say) return null;
+    return editing ? "editing" : "working";
+  }
+  function roundButton(mode, { empty = true, canStop = false, running = false, steerable = false, blocked = false } = {}) {
+    const row2 = COMPOSER_MODES[mode];
+    if (empty) return canStop && row2?.idle === "stop" ? "stop" : "send";
+    return row2?.busy === "redirect" && Boolean(running) && steerable && !blocked ? "redirect" : "send";
+  }
+  var queueButton = (round) => round === "redirect";
+  function steerButton(mode, { empty = true, running = false, steerable = true, blocked = false } = {}) {
+    return COMPOSER_MODES[mode]?.beside === "steer" && !empty && Boolean(running) && steerable && !blocked;
+  }
+
+  // src/lib/composer-keys.js
+  function keyAction(event, { mode, text = "", rows = [], editing = null, history = [], browsing = null, coarse = false, attached = false } = {}) {
+    if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return null;
+    if (event.key === "Escape") return null;
+    const chord = Boolean(event.metaKey || event.ctrlKey);
+    if (event.key === "Enter") {
+      if (event.shiftKey || event.altKey || coarse && !chord) return null;
+      if (event.repeat) return { do: "nothing" };
+      if (text.trim() || attached && !editing) return { do: "submit" };
+      const first = !chord && COMPOSER_MODES[mode]?.empty === "steer" ? rows.find((row2) => row2.can.includes("steer")) : null;
+      return first ? { do: "steer", row: first } : { do: "nothing" };
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown" || event.shiftKey || event.altKey || chord) return null;
+    const up = event.key === "ArrowUp";
+    if (editing) {
+      if (text !== editing.text) return null;
+      const editable2 = rows.filter((row2) => row2.can.includes("edit"));
+      const at = editable2.findIndex((row2) => row2.id === editing.id);
+      if (at === -1) return null;
+      if (up) return at > 0 ? { do: "edit", row: editable2[at - 1] } : { do: "nothing" };
+      return at < editable2.length - 1 ? { do: "edit", row: editable2[at + 1] } : { do: "cancel" };
+    }
+    if (browsing !== null && text === history[browsing]) {
+      if (up) return browsing > 0 ? { do: "recall", index: browsing - 1 } : { do: "nothing" };
+      return { do: "recall", index: browsing < history.length - 1 ? browsing + 1 : null };
+    }
+    if (!up || text !== "" || attached || !COMPOSER_MODES[mode] || mode === "question" || mode === "result") return null;
+    const editable = rows.filter((row2) => row2.can.includes("edit"));
+    if (editable.length) return { do: "edit", row: editable.at(-1) };
+    return history.length ? { do: "recall", index: history.length - 1 } : null;
+  }
+  function pressKey(event, state, actions) {
+    const action = keyAction(event, state);
+    if (!action) return false;
+    event.preventDefault();
+    if (action.do === "submit") actions[COMPOSER_MODES[state.mode].enter]();
+    else if (action.do !== "nothing") actions[action.do](action);
+    return true;
+  }
+  function sentBefore(chat, limit = Infinity) {
+    const said2 = (chat?.entries ?? []).filter((entry) => entry.kind === "user" && typeof entry.text === "string" && entry.text.trim());
+    return (chat?.truncated ? said2 : said2.slice(1)).map((entry) => entry.text).filter((text, at, all) => text.length <= limit && text !== all[at - 1]);
+  }
+
+  // src/lib/keeps-escape.js
+  var KEEPS_ESCAPE = "data-rk-keeps-escape";
+  var passed = /* @__PURE__ */ new WeakSet();
+  var composing = (event) => Boolean(event?.isComposing || event?.keyCode === 229);
+  function ownsEscape(event) {
+    const native = event?.nativeEvent ?? event;
+    if (native?.key !== "Escape" || composing(native)) return false;
+    return !native.defaultPrevented || passed.has(native);
+  }
+
+  // src/task-link/Attachments.jsx
+  var PICTURE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
+  var TEXT_PREVIEW = 256 * 1024;
+  var HOLDS = "rk-attachment-hold:";
+  var KEPT2 = "rk-task-draft:";
+  function useAttachmentHold(now, blobs, setBlobs) {
+    const [hold] = useState(() => `${HOLDS}${newKey()}`);
+    const held = useRef(now);
+    useEffect(() => {
+      store.write(hold, now.size ? [...now] : null);
+      const left = [...held.current].filter((id) => !now.has(id));
+      held.current = now;
+      if (!left.length) return;
+      const elsewhere = [...store.keys(KEPT2), ...store.keys(HOLDS)].filter((key) => key !== hold).map((key) => store.read(key));
+      const gone = unnamed(left, elsewhere);
+      if (gone.length) void bytes().drop(gone);
+      setBlobs((current) => new Map([...current].filter(([id]) => now.has(id))));
+    }, [hold, now, setBlobs]);
+    const copies = useRef(blobs);
+    copies.current = blobs;
+    useEffect(() => {
+      const clear = () => store.write(hold, null);
+      const hide = (event) => {
+        if (!event.persisted || [...held.current].every((id) => copies.current.has(id))) clear();
+      };
+      const restore = (event) => {
+        if (!event.persisted || !held.current.size) return;
+        store.write(hold, [...held.current]);
+        for (const id of held.current) {
+          const blob = copies.current.get(id);
+          if (blob) void bytes().put(id, blob);
+        }
+      };
+      window.addEventListener("pagehide", hide);
+      window.addEventListener("pageshow", restore);
+      return () => {
+        window.removeEventListener("pagehide", hide);
+        window.removeEventListener("pageshow", restore);
+        clear();
+      };
+    }, [hold]);
+  }
+  function Item({ icon: Icon, children, ...props }) {
+    return /* @__PURE__ */ jsxs(DropdownMenuItem, { className: "rk-attach-item", ...props, children: [
+      Icon ? /* @__PURE__ */ jsx(Icon, { "aria-hidden": true, className: "rk-attach-item-icon" }) : null,
+      /* @__PURE__ */ jsx("span", { children })
+    ] });
+  }
+  function AttachButton({ copy, disabled = false, onFiles, onPasteImage = null }) {
+    const files = useRef(null);
+    const images = useRef(null);
+    const picked2 = (event) => {
+      const chosen = [...event.target.files ?? []];
+      event.target.value = "";
+      if (chosen.length) onFiles(chosen);
+    };
+    return /* @__PURE__ */ jsxs("span", { className: "rk-attach", children: [
+      /* @__PURE__ */ jsxs(DropdownMenu, { children: [
+        /* @__PURE__ */ jsx(Tip, { label: copy.addContext, side: "top", children: /* @__PURE__ */ jsx(DropdownMenuTrigger, { asChild: true, disabled, children: /* @__PURE__ */ jsx("button", { "aria-label": copy.addContext, className: `rk-attach-btn ${GHOST_ICON_BTN ?? ""}`, disabled, onMouseDown: (event) => event.preventDefault(), type: "button", children: /* @__PURE__ */ jsx(Codicon, { name: "add", size: "0.875rem" }) }) }) }),
+        /* @__PURE__ */ jsxs(DropdownMenuContent, { align: "start", className: "rk-attach-menu", side: "top", sideOffset: 6, children: [
+          /* @__PURE__ */ jsx("div", { className: "rk-attach-label", children: copy.attachLabel }),
+          /* @__PURE__ */ jsx(Item, { icon: icons?.FileText, onSelect: () => files.current?.click(), children: copy.files }),
+          /* @__PURE__ */ jsx(Item, { icon: icons?.ImageIcon, onSelect: () => images.current?.click(), children: copy.images }),
+          onPasteImage && /* @__PURE__ */ jsx(Item, { icon: icons?.Clipboard, onSelect: () => void onPasteImage(), children: copy.pasteImage })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsx("input", { "aria-hidden": true, className: "rk-attach-input", "data-pick": "files", multiple: true, onChange: picked2, ref: files, tabIndex: -1, type: "file" }),
+      /* @__PURE__ */ jsx("input", { accept: PICTURE_TYPES, "aria-hidden": true, className: "rk-attach-input", "data-pick": "images", multiple: true, onChange: picked2, ref: images, tabIndex: -1, type: "file" })
+    ] });
+  }
+  function useClipboardRead() {
+    const able = typeof navigator !== "undefined" && typeof navigator.clipboard?.read === "function";
+    const [denied, setDenied] = useState(false);
+    useEffect(() => {
+      if (!able || typeof navigator.permissions?.query !== "function") return;
+      let live = true;
+      navigator.permissions.query({ name: "clipboard-read" }).then(
+        (status) => live && setDenied(status.state === "denied"),
+        () => {
+        }
+      );
+      return () => {
+        live = false;
+      };
+    }, [able]);
+    return able && !denied;
+  }
+  function useObjectUrl(blob) {
+    const [url, setUrl] = useState(null);
+    useEffect(() => {
+      if (!blob || typeof URL?.createObjectURL !== "function") return setUrl(null);
+      const made = URL.createObjectURL(blob);
+      setUrl(made);
+      return () => URL.revokeObjectURL(made);
+    }, [blob]);
+    return url;
+  }
+  function Tile({ blob, item }) {
+    const url = useObjectUrl(item.kind === "image" ? blob : null);
+    return /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-attachment-tile", children: url ? /* @__PURE__ */ jsx("img", { alt: "", className: "rk-attachment-thumb", src: url }) : /* @__PURE__ */ jsx(Codicon, { name: item.missing ? "warning" : item.kind === "image" ? "file-media" : "file", size: "0.875rem" }) });
+  }
+  var PDF_HEAD = "%PDF-";
+  var pdfNamed = (item) => item.kind === "file" && (item.type === "application/pdf" || /\.pdf$/i.test(item.name));
+  function usePreviewBody(item, blob, copy) {
+    const url = useObjectUrl(item && item.kind === "image" ? blob : null);
+    const [pdf, setPdf] = useState(null);
+    const pdfUrl = useObjectUrl(pdf || null);
+    useEffect(() => {
+      setPdf(null);
+      if (!item || !blob || !pdfNamed(item)) return;
+      let live = true;
+      blob.slice(0, PDF_HEAD.length).text().then(
+        (head) => live && setPdf(head === PDF_HEAD ? blob.slice(0, blob.size, "application/pdf") : false),
+        () => live && setPdf(false)
+      );
+      return () => {
+        live = false;
+      };
+    }, [item, blob]);
+    const [text, setText] = useState(null);
+    useEffect(() => {
+      setText(null);
+      if (!item || !blob || !textual(item)) return;
+      let live = true;
+      blob.slice(0, TEXT_PREVIEW).text().then(
+        (read) => live && setText({ kind: "text", text: read }),
+        () => live && setText({ kind: "notice", text: copy.previewUnavailable })
+      );
+      return () => {
+        live = false;
+      };
+    }, [item, blob, copy.previewUnavailable]);
+    if (!item) return null;
+    if (!blob) return { kind: "notice", text: copy.previewUnavailable };
+    if (item.kind === "image") return url ? { kind: "image", src: url, alt: item.name } : null;
+    if (pdfNamed(item)) return pdf === false ? { kind: "notice", text: copy.previewUnavailable } : pdfUrl ? { kind: "pdf", src: pdfUrl, title: item.name } : null;
+    return textual(item) ? text : { kind: "notice", text: copy.previewUnavailable };
+  }
+  function AttachmentPills({ blobs, copy, files, onRemove }) {
+    const [open, setOpen] = useState(null);
+    const previewId = useId();
+    const shown2 = files.find((item) => item.id === open) ?? null;
+    const body = usePreviewBody(shown2, shown2 ? blobs.get(shown2.id) ?? null : null, copy);
+    if (!files.length) return null;
+    return /* @__PURE__ */ jsxs("div", { className: "rk-attachments-wrap", children: [
+      /* @__PURE__ */ jsx("ul", { "aria-label": "Attachments", className: "rk-attachments", children: files.map((item) => /* @__PURE__ */ jsxs("li", { className: "rk-attachment", "data-kind": item.kind, "data-missing": item.missing || void 0, children: [
+        /* @__PURE__ */ jsxs(
+          "button",
+          {
+            "aria-controls": open === item.id ? previewId : void 0,
+            "aria-expanded": open === item.id,
+            "aria-label": copy.previewLabel(item.name),
+            className: "rk-attachment-pill",
+            onClick: () => setOpen((current) => current === item.id ? null : item.id),
+            onMouseDown: (event) => event.preventDefault(),
+            type: "button",
+            children: [
+              /* @__PURE__ */ jsx(Tile, { blob: blobs.get(item.id), item }),
+              /* @__PURE__ */ jsx("span", { className: "rk-attachment-name", children: item.name })
+            ]
+          }
+        ),
+        /* @__PURE__ */ jsx(
+          "button",
+          {
+            "aria-label": copy.removeAttachment(item.name),
+            className: "rk-attachment-remove",
+            onClick: () => {
+              if (open === item.id) setOpen(null);
+              onRemove(item);
+            },
+            onMouseDown: (event) => event.preventDefault(),
+            type: "button",
+            children: /* @__PURE__ */ jsx(Codicon, { name: "close", size: "0.625rem" })
+          }
+        )
+      ] }, item.id)) }),
+      shown2 && /* @__PURE__ */ jsx(FilePreview, { body, id: previewId, name: shown2.name })
+    ] });
+  }
+  var carriesFiles = (event) => [...event.dataTransfer?.types ?? []].includes("Files");
+  function useFileDrop(onFiles, enabled = true) {
+    const [over, setOver] = useState(false);
+    const depth = useRef(0);
+    useEffect(() => {
+      if (!enabled) {
+        depth.current = 0;
+        setOver(false);
+      }
+    }, [enabled]);
+    const handlers = {
+      onDragEnter: (event) => {
+        if (!enabled || !carriesFiles(event)) return;
+        event.preventDefault();
+        depth.current += 1;
+        setOver(true);
+      },
+      onDragOver: (event) => {
+        if (!enabled || !carriesFiles(event)) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      },
+      onDragLeave: (event) => {
+        if (!enabled || !carriesFiles(event)) return;
+        depth.current = Math.max(0, depth.current - 1);
+        if (!depth.current) setOver(false);
+      },
+      onDrop: (event) => {
+        if (!enabled || !carriesFiles(event)) return;
+        event.preventDefault();
+        depth.current = 0;
+        setOver(false);
+        const dropped = [...event.dataTransfer?.files ?? []];
+        if (dropped.length) onFiles(dropped);
+      }
+    };
+    return { over, handlers };
+  }
+  function DropSheet({ copy, over }) {
+    return /* @__PURE__ */ jsx("div", { "aria-hidden": true, className: "rk-drop-sheet", "data-over": over || void 0, children: /* @__PURE__ */ jsx("span", { className: "rk-drop-label", children: copy.dropFiles }) });
+  }
+
+  // src/lib/slash-commands.js
+  var SLASH_COMMAND_RE = /^\/[^\s/]*(?:\s|$)/;
+  var WITH_FILES = "Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.";
+  var UNKNOWN = (name) => `Unknown command: /${name} (use /help)`;
+  function slashQuery(text) {
+    const found = /^\/([^\s/]*)$/.exec(typeof text === "string" ? text : "");
+    return found ? found[1] : null;
+  }
+  function slashCommand(text) {
+    const typed = typeof text === "string" ? text.trim() : "";
+    if (!SLASH_COMMAND_RE.test(typed)) return null;
+    const name = /^\/([^\s/]*)/.exec(typed)[1];
+    return { name: name.toLowerCase(), words: typed.slice(name.length + 1).trim() };
+  }
+  function slashSubmit(text, { attached = 0 } = {}) {
+    const command = slashCommand(text);
+    if (!command) return null;
+    if (attached > 0) return { kind: "notice", text: WITH_FILES };
+    if (!command.name) return { kind: "notice", text: "Type a command after the slash." };
+    return { kind: "run", text: text.trim() };
+  }
+  var pruned = (skill) => skill.origin === "bundled" && !skill.usage;
+  function slashItems(menu, query = "") {
+    if (!menu) return [];
+    const q = String(query).toLowerCase();
+    const commands = (menu.commands ?? []).map((command) => ({ kind: "command", name: command.name, about: command.about ?? "", aliases: command.aliases ?? [], group: command.category || "Commands" }));
+    const skills = (menu.skills ?? []).map((skill) => ({ kind: "skill", name: skill.name, about: skill.about ?? "", aliases: [], group: "Skills", usage: skill.usage, origin: skill.origin }));
+    const row2 = ({ usage: _, origin: __, ...item }) => item;
+    if (!q) return [...commands, ...skills.filter((skill) => !pruned(skill))].map(row2);
+    const rank = (item) => {
+      const names = [item.name, ...item.aliases].map((name) => name.toLowerCase());
+      if (names.includes(q)) return 0;
+      if (names[0].startsWith(q)) return 1;
+      if (names.slice(1).some((name) => name.startsWith(q))) return 2;
+      if (names[0].includes(q)) return 3;
+      return null;
+    };
+    const ranked = (items, group) => items.map((item, at) => ({ item, at, rank: rank(item) })).filter((entry) => entry.rank !== null).sort((a, b) => a.rank - b.rank || a.at - b.at).map((entry) => row2({ ...entry.item, group }));
+    return [...ranked(commands, "Commands"), ...ranked(skills, "Skills")];
+  }
+  var fold = (name) => String(name).replace(/^\//, "").trimEnd().toLowerCase().replaceAll("_", "-");
+  function unlisted(menu) {
+    const listed2 = new Set([...(menu?.commands ?? []).flatMap((command) => [command.name, ...command.aliases ?? []]), ...(menu?.skills ?? []).map((skill) => skill.name)].map(fold));
+    return (menu?.known ?? []).filter((name) => !listed2.has(fold(name)));
+  }
+  function acceptIndex(query, items, active, explicit, known = []) {
+    if (explicit) return items[active] ? active : null;
+    const token = fold(query);
+    if (!token) return null;
+    const names = items.map((item) => fold(item.name));
+    const exact = names.indexOf(token);
+    if (exact >= 0) return exact;
+    const alias = items.findIndex((item) => (item.aliases ?? []).some((name) => fold(name) === token));
+    if (alias >= 0) return alias;
+    if (known.some((name) => fold(name) === token)) return null;
+    if (names[active]?.startsWith(token)) return active;
+    const hits = names.flatMap((name, at) => name.startsWith(token) ? [at] : []);
+    return hits.length === 1 ? hits[0] : null;
+  }
+  function acceptedBy(key, { query, items, active, explicit, known = [] }) {
+    if (key === "Tab") return items[active] ? active : null;
+    if (key === "Enter" || key === " " && query.trim()) return acceptIndex(query, items, active, explicit, known);
+    return null;
+  }
+  var completion = (item) => `/${item.name} `;
+  function helpText(menu) {
+    const sections = [];
+    for (const command of menu?.commands ?? []) {
+      const name = command.category || "Commands";
+      if (sections.at(-1)?.name !== name) sections.push({ name, rows: [] });
+      sections.at(-1).rows.push(`  ${`/${command.name}`.padEnd(18)} ${command.about ?? ""}`.trimEnd());
+    }
+    const body = sections.map((section) => [`${section.name}:`, ...section.rows].join("\n"));
+    const tail = [];
+    const skills = menu?.skills?.length ?? 0;
+    if (skills) tail.push(`${skills} skill commands available.`);
+    if (menu?.warning) tail.push(`warning: ${menu.warning}`);
+    if (tail.length) body.push(tail.join("\n"));
+    return body.join("\n\n") || "No commands available.";
+  }
+  var REFUSED2 = {
+    invalid: "That command can't run here.",
+    no_chat: "This task doesn't have a Hermes chat yet.",
+    moved: "This task has a different chat now. Nothing ran.",
+    closed: "This task is closed, so nothing was sent.",
+    gone: "This chat was deleted in Hermes.",
+    unavailable: "Couldn't reach Hermes. Nothing ran.",
+    unconfirmed: "Hermes didn't answer. It may have run.",
+    not_yet: "Hermes is still starting. Try again in a moment.",
+    full: "Hermes' queue is full. Nothing was sent.",
+    sign_in: "You were signed out.",
+    backend_missing: "Couldn't reach Hermes. Nothing ran."
+  };
+  function commandOutcome(response, error = null) {
+    if (error) {
+      const { reason: reason3, rejected } = linkFailure(error);
+      if (reason3 === "superseded") return null;
+      if (rejected && reason3 !== "sign_in") return { kind: "notice", text: REFUSED2.unavailable };
+      return { kind: "notice", text: reason3 === "sign_in" ? REFUSED2.sign_in : REFUSED2.unconfirmed };
+    }
+    if (response?.status === "ran") {
+      if (response.kind === "unknown") return { kind: "notice", text: UNKNOWN(response.command.slice(1)) };
+      return response.kind === "output" || response.kind === "popup" || response.kind === "hermes" ? { ...response, kind: response.kind } : { kind: "notice", text: REFUSED2.unavailable };
+    }
+    const reason2 = response?.status === "refused" ? response.reason : response?.status ?? "unavailable";
+    if (reason2 === "failed") return { kind: "notice", text: response.message || "Hermes couldn't run that command." };
+    if (reason2 === "conflict") return { kind: "notice", text: "That was sent once already with other words. Try again." };
+    return { kind: "notice", text: REFUSED2[reason2] ?? REFUSED2.unavailable };
+  }
+
+  // src/task-link/CommandAnswer.jsx
+  function CommandAnswer({ answer, onClose, onOpen = null, opening = false }) {
+    const elsewhere = answer.kind === "hermes";
+    const text = answer.text || (elsewhere ? onOpen ? "Runs in Hermes." : "Runs in Hermes. Type it in the task's chat there." : "");
+    return /* @__PURE__ */ jsxs("div", { className: "rk-command", "data-kind": answer.kind, role: "status", children: [
+      /* @__PURE__ */ jsxs("div", { className: "rk-command-head", children: [
+        /* @__PURE__ */ jsx("span", { className: "rk-command-name", children: answer.command }),
+        /* @__PURE__ */ jsxs("span", { className: "rk-command-actions", children: [
+          elsewhere && onOpen && /* @__PURE__ */ jsx(Button, { className: "rk-command-open", "data-act": "open-in-hermes", disabled: opening, onClick: onOpen, onMouseDown: (event) => event.preventDefault(), size: "xs", variant: "ghost", children: "Open in Hermes" }),
+          /* @__PURE__ */ jsx(Tip, { label: "Close", children: /* @__PURE__ */ jsx("button", { "aria-label": "Close", className: `rk-command-close ${GHOST_ICON_BTN ?? ""}`, onClick: onClose, onMouseDown: (event) => event.preventDefault(), type: "button", children: /* @__PURE__ */ jsx(Codicon, { name: "close", size: "0.75rem" }) }) })
+        ] })
+      ] }),
+      text && /* @__PURE__ */ jsx("pre", { className: "rk-command-text", children: text })
+    ] });
+  }
+
+  // src/task-link/CompletionDrawer.jsx
+  var ICONS2 = { command: "terminal", skill: "zap" };
+  function CompletionDrawer({ active, copy, id, items, keyed, onHover, onPick, phase }) {
+    const list2 = useRef(null);
+    useEffect(() => {
+      const box = list2.current;
+      const row2 = box?.querySelector(`[data-index="${active}"]`);
+      if (!keyed || !box || !row2) return;
+      if (active === 0) box.scrollTop = 0;
+      else if (row2.offsetTop < box.scrollTop) box.scrollTop = row2.offsetTop;
+      else if (row2.offsetTop + row2.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = row2.offsetTop + row2.offsetHeight - box.clientHeight;
+    }, [active, keyed]);
+    return /* @__PURE__ */ jsx("div", { "aria-label": "Commands", className: "rk-drawer", "data-slot": "composer-completion-drawer", id, onMouseDown: (event) => event.preventDefault(), ref: list2, role: "listbox", children: items.length === 0 ? phase === "loading" ? /* @__PURE__ */ jsxs("div", { className: "rk-drawer-empty", children: [
+      /* @__PURE__ */ jsx(Codicon, { name: "loading", size: "0.875rem", spinning: true }),
+      /* @__PURE__ */ jsx("span", { children: copy.lookupLoading })
+    ] }) : phase === "failed" ? /* @__PURE__ */ jsx("div", { className: "rk-drawer-empty", children: "Couldn't read this chat's commands." }) : /* @__PURE__ */ jsxs("div", { className: "rk-drawer-empty", "data-stack": "", children: [
+      /* @__PURE__ */ jsx("span", { className: "rk-drawer-empty-title", children: copy.lookupNoMatches }),
+      /* @__PURE__ */ jsxs("span", { children: [
+        copy.lookupTry,
+        " ",
+        /* @__PURE__ */ jsx("span", { className: "rk-drawer-mono", children: "/help" }),
+        "."
+      ] })
+    ] }) : items.map((item, index) => /* @__PURE__ */ jsxs(Fragment, { children: [
+      item.group !== items[index - 1]?.group && /* @__PURE__ */ jsx("div", { className: "rk-drawer-group", "data-first": index === 0 ? "" : void 0, role: "presentation", children: item.group }),
+      /* @__PURE__ */ jsx(Tip, { delayDuration: 400, label: item.about || void 0, side: "right", children: /* @__PURE__ */ jsxs(
+        "div",
+        {
+          "aria-selected": index === active,
+          className: "rk-drawer-row",
+          "data-highlighted": index === active ? "" : void 0,
+          "data-index": index,
+          id: `${id}-${index}`,
+          onClick: () => onPick(item),
+          onMouseEnter: () => index !== active && onHover(index),
+          role: "option",
+          children: [
+            /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-drawer-icon", "data-ref": item.kind, children: /* @__PURE__ */ jsx(Codicon, { name: ICONS2[item.kind] ?? "terminal", size: "0.875rem" }) }),
+            /* @__PURE__ */ jsxs("span", { className: "rk-drawer-name", children: [
+              "/",
+              item.name
+            ] }),
+            item.about && /* @__PURE__ */ jsx("span", { className: "rk-drawer-about", children: item.about })
+          ]
+        }
+      ) })
+    ] }, `${item.kind}:${item.name}`)) });
+  }
+
+  // src/lib/dictation.js
+  var RECORDING_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus", "audio/ogg", "audio/wav"];
+  var recordingType = (isSupported) => RECORDING_TYPES.find((type) => isSupported(type)) ?? "";
+  var LONGEST_TAKE = 120;
+  var takeSeconds = (seconds = LONGEST_TAKE) => Math.max(1, Math.min(Math.trunc(seconds) || LONGEST_TAKE, 600));
+  function elapsedLabel(seconds) {
+    const whole2 = Math.max(0, Math.floor(seconds || 0));
+    return `${Math.floor(whole2 / 60)}:${String(whole2 % 60).padStart(2, "0")}`;
+  }
+  var BAR_WEIGHTS = [0.5, 0.78, 1, 0.78, 0.5];
+  var barHeights = (level, active) => BAR_WEIGHTS.map((weight) => active ? 0.25 + Math.min(0.68, Math.max(0, Math.min(level || 0, 1)) * weight) : 0.25);
+  function levelOf(samples) {
+    if (!samples?.length) return 0;
+    let sum = 0;
+    for (const sample of samples) {
+      const centered = (sample - 128) / 128;
+      sum += centered * centered;
+    }
+    return Math.min(1, Math.sqrt(sum / samples.length) * 4);
+  }
+  function micProblem(error) {
+    const name = error?.name ?? "";
+    if (name === "NotAllowedError" || name === "SecurityError") return { key: "microphonePermissionDenied" };
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") return { key: "noMicrophone" };
+    if (name === "NotReadableError" || name === "TrackStartError") return { key: "microphoneInUse" };
+    if (name === "OverconstrainedError") return { key: "microphoneConstraintsUnsupported" };
+    if (name === "NotSupportedError") return { key: "microphoneUnsupported" };
+    if (typeof DOMException !== "undefined" && error instanceof DOMException) return { key: "microphoneStartFailed" };
+    if (error instanceof Error && error.message) return { message: error.message };
+    return { key: "microphoneStartFailed" };
+  }
+  function heard(answer, error = null) {
+    if (error) return { failed: null };
+    if (answer?.status === "ok") {
+      const words2 = typeof answer.transcript === "string" ? answer.transcript.trim() : "";
+      return words2 ? { words: words2 } : { silent: true };
+    }
+    if (answer?.status === "failed" || answer?.status === "too_large") return { failed: typeof answer.message === "string" ? answer.message : null };
+    if (answer?.status === "unavailable" && answer.message) return { failed: answer.message };
+    return { unavailable: true };
+  }
+  function withWords(text, words2) {
+    const base = text ?? "";
+    return `${base}${base && !base.endsWith("\n") ? "\n" : ""}${words2}`;
+  }
+  function micButton(phase, copy) {
+    if (phase === "recording") return { label: copy.stopDictation, glyph: "check", active: true, disabled: false };
+    if (phase === "transcribing") return { label: copy.transcribingDictation, glyph: "spinner", active: true, disabled: true };
+    return { label: copy.voiceDictation, glyph: "mic", active: phase === "opening", disabled: phase === "opening" };
+  }
+  var VOICE_ENGLISH = {
+    voiceDictation: "Voice dictation",
+    stopDictation: "Stop dictation",
+    transcribingDictation: "Transcribing dictation",
+    dictating: "Dictating",
+    transcribing: "Transcribing"
+  };
+  var VOICE_NOTICES = {
+    microphoneAccessDenied: "Microphone access denied.",
+    microphoneConstraintsUnsupported: "Microphone constraints are not supported by this device.",
+    microphoneInUse: "Microphone is already in use by another app.",
+    microphoneNeedsHttps: "The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.",
+    microphonePermissionDenied: "Microphone permission was denied.",
+    microphoneStartFailed: "Could not start microphone recording.",
+    microphoneUnsupported: "This runtime does not support microphone recording.",
+    noMicrophone: "No microphone was found.",
+    noSpeechDetected: "No speech detected",
+    recordingFailed: "Voice recording failed",
+    transcriptionFailed: "Voice transcription failed",
+    transcriptionUnavailable: "Voice transcription is not available yet.",
+    tryRecordingAgain: "Try recording again.",
+    unavailable: "Voice unavailable"
+  };
+
+  // src/task-link/Dictation.jsx
+  function useVoiceCopy() {
+    const { t } = useI18n();
+    const copy = {};
+    for (const [name, english] of Object.entries(VOICE_ENGLISH)) copy[name] = typeof t?.composer?.[name] === "string" ? t.composer[name] : english;
+    for (const [name, english] of Object.entries(VOICE_NOTICES)) copy[name] = typeof t?.notifications?.voice?.[name] === "string" ? t.notifications.voice[name] : english;
+    return copy;
+  }
+  function levelStore() {
+    const listeners = /* @__PURE__ */ new Set();
+    let value = 0;
+    return {
+      get: () => value,
+      set(next) {
+        if (next === value) return;
+        value = next;
+        for (const listener of listeners) listener(next);
+      },
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+    };
+  }
+  var recordingAs = (data, type) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(new Blob(data, { type }));
+  });
+  function useDictation({ api, dest, chat = null, target = null, onWords, onProblem, refocus }) {
+    const copy = useVoiceCopy();
+    const [phase, setPhase] = useState("idle");
+    const [ready, setReady] = useState(null);
+    const [seconds, setSeconds] = useState(0);
+    const [level] = useState(levelStore);
+    const take = useRef(null);
+    const said2 = useRef({ onWords, onProblem, refocus, copy, target });
+    said2.current = { onWords, onProblem, refocus, copy, target };
+    const asking = useRef(0);
+    const alive = useRef(true);
+    useEffect(() => () => void (alive.current = false), []);
+    const check = async () => {
+      const asked = ++asking.current;
+      let answer = null;
+      try {
+        answer = await api.get(voicePath(dest));
+      } catch {
+      }
+      const can = answer?.status === "ready";
+      if (alive.current && asked === asking.current) setReady(can);
+      return can;
+    };
+    useEffect(() => {
+      void check();
+    }, [dest.profile]);
+    const tell = (kind, title, message) => {
+      if (host?.notify) return void host.notify({ kind, title, ...message ? { message } : {} });
+      said2.current.onProblem?.(message ? `${title}. ${message}` : title);
+    };
+    const release = (now) => {
+      clearInterval(now.tick);
+      clearTimeout(now.cap);
+      cancelAnimationFrame(now.frame);
+      now.stream?.getTracks().forEach((track) => track.stop());
+      void now.context?.close?.().catch(() => {
+      });
+      if (now.recorder) now.recorder.ondataavailable = now.recorder.onerror = null;
+      level.set(0);
+    };
+    const finish = (now) => {
+      release(now);
+      if (take.current !== now) return;
+      take.current = null;
+      setPhase("idle");
+    };
+    const meter = (now) => {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return;
+      try {
+        const context = new Context();
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 512;
+        context.createMediaStreamSource(now.stream).connect(analyser);
+        const samples = new Uint8Array(analyser.fftSize);
+        now.context = context;
+        void context.resume?.().catch(() => {
+        });
+        const read = () => {
+          analyser.getByteTimeDomainData(samples);
+          level.set(levelOf(samples));
+          now.frame = requestAnimationFrame(read);
+        };
+        read();
+      } catch {
+      }
+    };
+    const start = async () => {
+      if (take.current) return;
+      const now = { data: [], target: said2.current.target };
+      take.current = now;
+      setPhase("opening");
+      const current = () => take.current === now;
+      try {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw { key: window.isSecureContext === false ? "microphoneNeedsHttps" : "microphoneUnsupported" };
+        const can = await check();
+        if (!current()) return;
+        if (!can) {
+          finish(now);
+          return tell("warning", said2.current.copy.unavailable, said2.current.copy.transcriptionUnavailable);
+        }
+        const permitted = await window.hermesDesktop?.requestMicrophoneAccess?.();
+        if (!current()) return;
+        if (permitted === false) throw { key: "microphoneAccessDenied" };
+        try {
+          now.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        } catch (error) {
+          throw micProblem(error);
+        }
+        if (!current()) return release(now);
+        const type = recordingType((type2) => MediaRecorder.isTypeSupported?.(type2) ?? false);
+        try {
+          now.recorder = new MediaRecorder(now.stream, type ? { mimeType: type } : void 0);
+        } catch (error) {
+          throw micProblem(error);
+        }
+        now.type = now.recorder.mimeType || type || "audio/webm";
+        now.recorder.ondataavailable = (event) => event.data?.size && now.data.push(event.data);
+        now.recorder.onerror = (event) => {
+          if (!current()) return;
+          const problem = micProblem(event.error);
+          finish(now);
+          tell("error", said2.current.copy.recordingFailed, problem.message ?? said2.current.copy[problem.key]);
+        };
+        meter(now);
+        try {
+          now.recorder.start();
+        } catch (error) {
+          throw micProblem(error);
+        }
+        const began = Date.now();
+        setSeconds(0);
+        setPhase("recording");
+        now.tick = setInterval(() => setSeconds((Date.now() - began) / 1e3), 250);
+        now.cap = setTimeout(() => void stop(), takeSeconds() * 1e3);
+      } catch (error) {
+        if (!current()) return;
+        finish(now);
+        const problem = error instanceof Error ? micProblem(error) : error;
+        tell("error", said2.current.copy.recordingFailed, problem?.message ?? said2.current.copy[problem?.key ?? "microphoneStartFailed"]);
+      }
+    };
+    const stop = async () => {
+      const now = take.current;
+      if (!now?.recorder || now.stopping) return;
+      now.stopping = true;
+      clearInterval(now.tick);
+      clearTimeout(now.cap);
+      await new Promise((resolve) => {
+        now.recorder.onstop = resolve;
+        if (now.recorder.state === "inactive") resolve();
+        else now.recorder.stop();
+      });
+      if (take.current !== now) return;
+      release(now);
+      if (!now.data.length) return finish(now);
+      setPhase("transcribing");
+      let answer = null;
+      let failure = null;
+      try {
+        const recording = await recordingAs(now.data, now.type);
+        if (take.current !== now) return;
+        answer = await api.post(transcribePath(dest), { data_url: recording, mime_type: now.type });
+      } catch (error) {
+        failure = error;
+      }
+      if (take.current !== now) return;
+      finish(now);
+      if (failure instanceof SupersededError || now.target !== said2.current.target) return;
+      const { copy: copy2 } = said2.current;
+      const outcome = heard(answer, failure);
+      if (outcome.words) said2.current.onWords(outcome.words);
+      else if (outcome.silent) tell("warning", copy2.noSpeechDetected, copy2.tryRecordingAgain);
+      else if (outcome.unavailable) {
+        tell("warning", copy2.unavailable, copy2.transcriptionUnavailable);
+        void check();
+      } else tell("error", copy2.transcriptionFailed, outcome.failed);
+      said2.current.refocus();
+    };
+    const cancel = () => {
+      const now = take.current;
+      if (!now) return;
+      finish(now);
+      if (now.recorder && now.recorder.state !== "inactive") {
+        try {
+          now.recorder.stop();
+        } catch {
+        }
+      }
+    };
+    useEffect(() => () => cancel(), []);
+    const chatSeen = useRef(chat);
+    useEffect(() => {
+      if (chat == null) return;
+      if (chatSeen.current != null && chatSeen.current !== chat) cancel();
+      chatSeen.current = chat;
+    }, [chat]);
+    useEffect(() => {
+      if (take.current && take.current.target !== target) cancel();
+    }, [target]);
+    const toggle = () => {
+      if (phase === "idle") void start();
+      else if (phase === "recording") void stop();
+    };
+    return { phase, ready, seconds, level, copy, toggle, cancel };
+  }
+  function MicButton({ dictation, disabled = false }) {
+    if (!dictation.ready && dictation.phase === "idle") return null;
+    const button = micButton(dictation.phase, dictation.copy);
+    return /* @__PURE__ */ jsx(Tip, { label: button.label, side: "top", children: /* @__PURE__ */ jsx(
+      "button",
+      {
+        "aria-label": button.label,
+        "aria-pressed": button.active,
+        className: `rk-mic ${GHOST_ICON_BTN ?? ""}`,
+        "data-active": button.active ? "" : void 0,
+        disabled: disabled || button.disabled,
+        onClick: dictation.toggle,
+        onMouseDown: (event) => event.preventDefault(),
+        type: "button",
+        children: /* @__PURE__ */ jsx(Codicon, { name: button.glyph === "spinner" ? "loading" : button.glyph, size: "0.875rem", spinning: button.glyph === "spinner" })
+      }
+    ) });
+  }
+  function LevelBars({ active, level }) {
+    const [now, setNow] = useState(level.get);
+    useEffect(() => level.subscribe(setNow), [level]);
+    return /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-voice-bars", "data-active": active ? "" : void 0, children: barHeights(now, active).map((height, at) => /* @__PURE__ */ jsx("span", { className: "rk-voice-bar", style: { height: `${height * 100}%` } }, at)) });
+  }
+  function VoiceStrip({ dictation }) {
+    if (dictation.phase !== "recording" && dictation.phase !== "transcribing") return null;
+    const recording = dictation.phase === "recording";
+    return /* @__PURE__ */ jsxs("div", { "aria-live": "polite", className: "rk-voice", "data-phase": dictation.phase, role: "status", children: [
+      /* @__PURE__ */ jsx("span", { className: "rk-voice-mark", children: recording ? /* @__PURE__ */ jsx(Codicon, { name: "mic", size: "0.75rem" }) : /* @__PURE__ */ jsx(Codicon, { name: "loading", size: "0.75rem", spinning: true }) }),
+      /* @__PURE__ */ jsxs("span", { className: "rk-voice-words", children: [
+        /* @__PURE__ */ jsx("span", { className: "rk-voice-title", children: recording ? dictation.copy.dictating : dictation.copy.transcribing }),
+        /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-voice-time", children: elapsedLabel(dictation.seconds) })
+      ] }),
+      /* @__PURE__ */ jsx(LevelBars, { active: recording, level: dictation.level })
+    ] });
+  }
+
+  // src/task-link/host-copy.js
+  var ENGLISH = {
+    queued: (count) => `${count} Queued`,
+    queueEdit: "Edit",
+    queueDelete: "Delete",
+    queueSteer: "Steer \u2014 redirect the live turn now",
+    queueExpand: "Expand",
+    queueCollapse: "Collapse",
+    editingInComposer: "Editing in composer",
+    editingQueuedInComposer: "Editing queued turn in composer",
+    queueMessage: "Queue message",
+    redirect: "Redirect the current run",
+    steer: "Steer the current run",
+    send: "Send",
+    stop: "Stop",
+    // The "+" menu, the pills over the field and the drop sheet (ticket 07).
+    attachLabel: "Attach",
+    files: "Files\u2026",
+    images: "Images\u2026",
+    pasteImage: "Paste image",
+    dropFiles: "Drop files to attach",
+    previewLabel: (label) => `Preview ${label}`,
+    previewUnavailable: "Preview unavailable",
+    removeAttachment: (label) => `Remove ${label}`,
+    lookupLoading: "Looking up\u2026",
+    lookupNoMatches: "No matches.",
+    lookupTry: "Try"
+  };
+  var DESKTOP = {
+    noClipboardImage: "No image found in clipboard",
+    clipboardPasteFailed: "Clipboard paste failed"
+  };
+  function useComposerCopy() {
+    const { t } = useI18n();
+    const copy = { cancel: t?.common?.cancel ?? "Cancel", save: t?.common?.save ?? "Save", addContext: "Add context" };
+    for (const [name, english] of Object.entries(ENGLISH)) {
+      const hosted = t?.composer?.[name];
+      copy[name] = typeof hosted === typeof english ? hosted : english;
+    }
+    for (const [name, english] of Object.entries(DESKTOP)) {
+      const hosted = t?.desktop?.[name];
+      copy[name] = typeof hosted === "string" ? hosted : english;
+    }
+    return copy;
+  }
+
+  // src/lib/mentions.js
+  var AT_WORD = /(?:^|\s)(@)([^\s@]*)$/;
+  var AT_QUOTED = /(?:^|\s)@((?:file|folder):)?(?:`([^`\n@]*)|"([^"\n@]*)|'([^'\n@]*))$/;
+  var QUOTES = ["`", '"', "'"];
+  var SCOPES = ["file", "folder", "url", "image", "tool", "git"];
+  var SCOPED = new RegExp(`^(${SCOPES.join("|")}):(.*)$`);
+  var KIND = /^@(file|folder|url|image|tool|git):(.*)$/s;
+  function mentionAt(text, caret) {
+    if (typeof text !== "string" || !Number.isInteger(caret)) return null;
+    const quoted = AT_QUOTED.exec(text.slice(0, caret));
+    if (quoted) {
+      const [, scoped2 = "", ...values] = quoted;
+      const at = values.findIndex((value2) => value2 !== void 0);
+      const value = values[at];
+      const length = 2 + scoped2.length + value.length;
+      return { start: caret - length, query: `${scoped2}${value}`, scope: scoped2 ? scoped2.slice(0, -1) : null, value, length, quote: QUOTES[at] };
+    }
+    const found = AT_WORD.exec(text.slice(0, caret));
+    if (!found) return null;
+    const query = found[2];
+    const scoped = SCOPED.exec(query);
+    return { start: caret - query.length - 1, query, scope: scoped ? scoped[1] : null, value: scoped ? scoped[2] : query, length: query.length + 1 };
+  }
+  var askedWord = (query) => SCOPES.includes(query) ? `@${query}:` : `@${query}`;
+  var STARTER_META = {
+    file: "Attach a file reference",
+    folder: "Attach a folder reference",
+    url: "Attach a URL reference",
+    image: "Attach an image reference",
+    tool: "Attach a tool reference",
+    git: "Attach git context"
+  };
+  function starters(query) {
+    const typed = (query ?? "").trim().toLowerCase();
+    return SCOPES.filter((kind) => !typed || kind.startsWith(typed)).map((kind) => ({ text: `@${kind}:`, display: `@${kind}:`, meta: STARTER_META[kind] }));
+  }
+  function shown(kind, value) {
+    if (kind === "url") {
+      try {
+        const { hostname, pathname, search } = new URL(value);
+        return `${hostname.replace(/^www\./i, "")}${`${pathname}${search}`.replace(/\/$/, "")}` || value;
+      } catch {
+        return value;
+      }
+    }
+    return value.replace(/^\.\//, "") || value;
+  }
+  function rowOf(item) {
+    const typed = KIND.exec(item.text);
+    if (typed) {
+      const [, kind2, value] = typed;
+      return { text: item.text, kind: kind2, value, display: value ? shown(kind2, value) : item.display || `@${kind2}:`, meta: item.meta || "" };
+    }
+    const kind = item.text.startsWith("@diff") ? "diff" : item.text.startsWith("@staged") ? "staged" : "other";
+    return { text: item.text, kind, value: "", display: item.display || item.text, meta: item.meta || "" };
+  }
+  var rowsFor = (query, items) => (items?.length ? items : starters(query)).map(rowOf);
+  function quotedValue(value) {
+    if (!/[\s()[\]{}<>"'`]/.test(value)) return value;
+    for (const quote of ["`", '"', "'"]) if (!value.includes(quote)) return `${quote}${value}${quote}`;
+    return value;
+  }
+  function referenceText(row2) {
+    const typed = KIND.exec(row2.text);
+    if (!typed || !typed[2]) return row2.text;
+    return `@${typed[1]}:${quotedValue(typed[2])}`;
+  }
+  var openQuote = (mention, path) => mention.quote && !path.includes(mention.quote) ? mention.quote : QUOTES.find((quote) => !path.includes(quote)) ?? "";
+  function picked(text, mention, row2, { into = false } = {}) {
+    const before = text.slice(0, mention.start);
+    const rest = text.slice(mention.start + mention.length);
+    if (into && row2.kind === "folder" && row2.value) {
+      const path = row2.value.endsWith("/") ? row2.value : `${row2.value}/`;
+      const quote = mention.quote || quotedValue(path) !== path ? openQuote(mention, path) : "";
+      const word2 = `@${mention.scope ? `${mention.scope}:` : ""}${quote}${path}`;
+      const suffix = mention.quote && rest.startsWith(mention.quote) ? quote + rest.slice(1) : rest;
+      return { text: `${before}${word2}${suffix}`, caret: before.length + word2.length, open: true };
+    }
+    const after = mention.quote && rest.startsWith(mention.quote) ? rest.slice(1) : rest;
+    const reference = referenceText(row2);
+    const open = reference.endsWith(":");
+    const word = open || /^\s/.test(after) ? reference : `${reference} `;
+    return { text: `${before}${word}${after}`, caret: before.length + word.length, open };
+  }
+  function climbed(text, mention) {
+    const scope = mention.scope ? `${mention.scope}:` : "";
+    if (mention.quote && !mention.value) return null;
+    if (!mention.value.includes("/") && !scope) return null;
+    const trimmed = mention.value.replace(/\/$/, "");
+    const parent = trimmed.slice(0, trimmed.lastIndexOf("/") + 1);
+    const word = `@${mention.value ? `${scope}${parent && mention.quote ? mention.quote : ""}${parent}` : ""}`;
+    const before = text.slice(0, mention.start);
+    return { text: `${before}${word}${text.slice(mention.start + mention.length)}`, caret: before.length + word.length };
+  }
+  function listKey(event, { rows = [], loading = false, atEnd = true } = {}) {
+    if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return null;
+    const chord = Boolean(event.metaKey || event.ctrlKey || event.altKey);
+    if (event.key === "Escape") return { do: "close" };
+    if (loading && (event.key === "Tab" && !chord && !event.shiftKey || event.key === "Enter" && !event.shiftKey && !event.altKey)) return { do: "wait" };
+    if (!rows.length) return null;
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !chord && !event.shiftKey) return { do: "move", by: event.key === "ArrowDown" ? 1 : -1 };
+    if (event.key === "Tab" && !chord && !event.shiftKey) return { do: "pick", into: true };
+    if (event.key === "Enter" && !event.shiftKey && !event.altKey) return { do: "pick", into: false };
+    if (event.key === "Backspace" && !event.metaKey && !event.altKey && atEnd) return { do: "climb" };
+    return null;
+  }
+  var moved = (active, by, count) => count ? ((active + by) % count + count) % count : 0;
+  var MENTION_ENGLISH = {
+    lookupLoading: "Looking up\u2026",
+    lookupNoMatches: "No matches.",
+    lookupTry: "Try",
+    lookupOr: "or"
+  };
+  var SCOPE_LABELS = { file: "Files", folder: "Folders", url: "Links", image: "Images", tool: "Tools", git: "Git" };
+  var KIND_ICONS = {
+    file: "file",
+    folder: "folder",
+    url: "globe",
+    image: "file-media",
+    tool: "tools",
+    git: "git-branch",
+    diff: "diff",
+    staged: "diff-added",
+    other: "symbol-misc"
+  };
+
+  // src/task-link/Mentions.jsx
+  var WAIT_MS = 60;
+  var lists = 0;
+  function useMentionCopy() {
+    const { t } = useI18n();
+    const copy = {};
+    for (const [name, english] of Object.entries(MENTION_ENGLISH)) copy[name] = typeof t?.composer?.[name] === "string" ? t.composer[name] : english;
+    return copy;
+  }
+  function useMentions({ api, dest, occurrence, chat = null, field, text, setText, enabled = true }) {
+    const copy = useMentionCopy();
+    const [id] = useState(() => `rk-mentions-${++lists}`);
+    const [caret, setCaret] = useState(null);
+    const [closed, setClosed] = useState(null);
+    const [active, setActive] = useState(0);
+    const [answers, setAnswers] = useState({});
+    const shown2 = useRef({ chat: null, start: null, rows: [] });
+    const nextCaret = useRef(null);
+    const mention = enabled && caret !== null ? mentionAt(text, caret) : null;
+    const key = mention && `${mention.start}:${mention.query}`;
+    const open = Boolean(mention) && closed !== key;
+    const path = open ? mentionsPath(dest, occurrence, askedWord(mention.query)) : null;
+    const asked = path === null ? null : `${chat ?? ""}|${path}`;
+    const answered = asked !== null && Object.hasOwn(answers, asked);
+    const loading = open && !answered;
+    if (open && answered) shown2.current = { chat, start: mention.start, rows: rowsFor(mention.query, answers[asked]) };
+    const rows = open && shown2.current.start === mention.start && shown2.current.chat === chat ? shown2.current.rows : [];
+    useEffect(() => {
+      if (!asked || answered) return;
+      let live = true;
+      const timer = setTimeout(async () => {
+        let items = [];
+        try {
+          const answer = await api.get(path);
+          items = answer?.status === "resolved" && Array.isArray(answer.items) ? answer.items : [];
+        } catch {
+        }
+        if (live) setAnswers((current) => ({ ...current, [asked]: items }));
+      }, WAIT_MS);
+      return () => {
+        live = false;
+        clearTimeout(timer);
+      };
+    }, [asked, answered]);
+    useEffect(() => setActive(0), [key]);
+    useEffect(() => {
+      if (closed !== null && caret !== null && !key) setClosed(null);
+    }, [closed, caret, key]);
+    const highlighted = Math.min(active, Math.max(0, rows.length - 1));
+    useLayoutEffect(() => {
+      if (nextCaret.current === null || !field.current) return;
+      field.current.setSelectionRange(nextCaret.current, nextCaret.current);
+      nextCaret.current = null;
+    });
+    const listRef = useRef(null);
+    useLayoutEffect(() => {
+      const list3 = listRef.current;
+      const row2 = list3?.querySelector("[data-highlighted]");
+      if (!row2) return;
+      if (row2.offsetTop < list3.scrollTop) list3.scrollTop = row2.offsetTop;
+      else if (row2.offsetTop + row2.offsetHeight > list3.scrollTop + list3.clientHeight) list3.scrollTop = row2.offsetTop + row2.offsetHeight - list3.clientHeight;
+    }, [highlighted, rows]);
+    const track = (element) => {
+      if (nextCaret.current !== null) return;
+      setCaret(element && element.selectionStart === element.selectionEnd ? element.selectionStart : null);
+    };
+    const apply = (next) => {
+      setText(next.text);
+      nextCaret.current = next.caret;
+      setCaret(next.caret);
+      const after = mentionAt(next.text, next.caret);
+      setClosed(next.open || !after ? null : `${after.start}:${after.query}`);
+    };
+    const pick = (row2, into = false) => {
+      if (!mention || !row2 || loading) return;
+      apply(picked(text, mention, row2, { into }));
+      field.current?.focus({ preventScroll: true });
+    };
+    const onKeyDown = (event) => {
+      if (!open) return false;
+      if (event.key === "Escape" && !ownsEscape(event)) return false;
+      const element = field.current;
+      const atEnd = Boolean(element) && element.selectionStart === element.selectionEnd && element.selectionStart === mention.start + mention.length;
+      const action = listKey(event, { rows, loading, atEnd });
+      if (!action) return false;
+      const up = action.do === "climb" ? climbed(text, mention) : null;
+      if (action.do === "climb" && !up) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      if (action.do === "move") setActive(moved(highlighted, action.by, rows.length));
+      else if (action.do === "pick") pick(rows[highlighted], action.into);
+      else if (action.do === "climb") apply({ ...up, open: true });
+      else if (action.do === "close") setClosed(key);
+      return true;
+    };
+    const optionId = (at) => `${id}-${at}`;
+    const fieldProps = {
+      onSelect: (event) => track(event.currentTarget),
+      onBlur: () => setCaret(null),
+      "aria-autocomplete": "list",
+      ...open ? { "aria-controls": id, ...rows.length ? { "aria-activedescendant": optionId(highlighted) } : {} } : {}
+    };
+    const list2 = open && /* @__PURE__ */ jsxs("div", { "aria-busy": loading ? "true" : void 0, "aria-label": "References", className: "rk-mentions", id, onMouseDown: (event) => event.preventDefault(), ref: listRef, role: "listbox", children: [
+      mention.scope && /* @__PURE__ */ jsx("div", { className: "rk-mentions-group", children: SCOPE_LABELS[mention.scope] }),
+      rows.length === 0 ? loading ? /* @__PURE__ */ jsxs("div", { className: "rk-mentions-wait", children: [
+        /* @__PURE__ */ jsx(Codicon, { name: "loading", size: "0.75rem", spinning: true }),
+        /* @__PURE__ */ jsx("span", { children: copy.lookupLoading })
+      ] }) : /* @__PURE__ */ jsxs("div", { className: "rk-mentions-empty", children: [
+        /* @__PURE__ */ jsx("p", { children: copy.lookupNoMatches }),
+        /* @__PURE__ */ jsxs("p", { children: [
+          copy.lookupTry,
+          " ",
+          /* @__PURE__ */ jsx("code", { children: "@file:" }),
+          " ",
+          copy.lookupOr,
+          " ",
+          /* @__PURE__ */ jsx("code", { children: "@folder:" }),
+          "."
+        ] })
+      ] }) : rows.map((row2, at) => /* @__PURE__ */ jsxs(
+        "button",
+        {
+          "aria-selected": at === highlighted,
+          className: "rk-mention",
+          "data-highlighted": at === highlighted ? "" : void 0,
+          "data-kind": row2.kind,
+          id: optionId(at),
+          onClick: () => pick(row2),
+          onMouseEnter: () => setActive(at),
+          role: "option",
+          tabIndex: -1,
+          type: "button",
+          children: [
+            /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-mention-icon", "data-ref": row2.kind, children: /* @__PURE__ */ jsx(Codicon, { name: KIND_ICONS[row2.kind] ?? KIND_ICONS.other, size: "0.875rem" }) }),
+            /* @__PURE__ */ jsx("span", { className: "rk-mention-name", children: row2.display }),
+            row2.meta && /* @__PURE__ */ jsx("span", { className: "rk-mention-meta", children: row2.meta })
+          ]
+        },
+        `${row2.text}|${at}`
+      ))
+    ] });
+    return { open, list: list2, onKeyDown, fieldProps, track };
+  }
+
+  // src/task-link/QueueSection.jsx
+  var long = (text) => text.length > 140 || text.includes("\n");
+  function RowButton({ act, children, keys = null, label, sub = null, ...props }) {
+    return /* @__PURE__ */ jsx(Tip, { label: /* @__PURE__ */ jsx(KeyTip, { keys, label, sub }), children: /* @__PURE__ */ jsx("button", { "aria-description": sub ?? void 0, "aria-label": label, className: "rk-queue-btn", "data-act": act, type: "button", ...props, children }) });
+  }
+  function QueueSection({ busy, copy, editing = null, keys = {}, notice = null, onEdit, onRemove, onRetry, onSteer, rows, states, steerCost }) {
+    const [open, setOpen] = useState(false);
+    const [expanded, setExpanded] = useState(() => /* @__PURE__ */ new Set());
+    const label = queueLabel2(rows, copy.queued);
+    const count = /* @__PURE__ */ jsx("p", { "aria-live": "polite", className: "rk-sr", role: "status", children: label });
+    if (!rows.length) return count;
+    const idOf = (row2) => row2.id ?? row2.key;
+    const toggle = (id) => setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+    const says = (row2) => notice && notice.id === idOf(row2) ? notice.text : row2.note ?? null;
+    const needsYou = (row2) => row2.can.includes("retry") || Boolean(says(row2));
+    const renderRow = (row2) => {
+      const id = idOf(row2);
+      const isEditing = editing !== null && editing === id;
+      const isExpanded = expanded.has(id);
+      const said2 = says(row2);
+      const state = states[row2.phase];
+      const waiting = busy.has(row2.id);
+      return /* @__PURE__ */ jsxs("li", { className: "rk-queue-row", "data-editing": isEditing ? "true" : void 0, "data-phase": row2.phase, children: [
+        /* @__PURE__ */ jsx("span", { className: "rk-queue-dismiss", children: row2.can.includes("remove") && /* @__PURE__ */ jsx(RowButton, { act: "remove", disabled: waiting, label: copy.queueDelete, onClick: () => onRemove(row2), children: /* @__PURE__ */ jsx(Codicon, { name: "close", size: "0.8rem" }) }) }),
+        /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-queue-glyph", children: /* @__PURE__ */ jsx(Codicon, { name: "comment", size: "0.8rem" }) }),
+        /* @__PURE__ */ jsxs("div", { className: "rk-queue-content", children: [
+          (row2.text || !row2.attachments?.length) && /* @__PURE__ */ jsx("p", { className: "rk-queue-text", "data-expanded": isExpanded ? "true" : void 0, children: row2.text }),
+          /* @__PURE__ */ jsx(AttachmentChips, { items: row2.attachments }),
+          (state || said2 || isEditing) && /* @__PURE__ */ jsxs("div", { className: "rk-queue-sub", children: [
+            state && /* @__PURE__ */ jsx("span", { "data-tone": row2.phase === "not_sent" ? "danger" : void 0, children: state }),
+            said2 && /* @__PURE__ */ jsx("span", { "data-tone": "danger", role: "alert", children: said2 }),
+            isEditing && /* @__PURE__ */ jsx("span", { className: "rk-queue-editing", children: copy.editingInComposer })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxs("div", { className: "rk-queue-actions", "data-shown": isEditing || needsYou(row2) ? "true" : void 0, children: [
+          long(row2.text) && /* @__PURE__ */ jsx(RowButton, { act: "expand", "aria-expanded": isExpanded, label: isExpanded ? copy.queueCollapse : copy.queueExpand, onClick: () => toggle(id), children: /* @__PURE__ */ jsx(Codicon, { className: "rk-queue-chevron", name: "chevron-down", size: "0.75rem" }) }),
+          row2.can.includes("retry") && /* @__PURE__ */ jsx("button", { className: "rk-queue-retry", "data-act": "retry", onClick: () => onRetry(row2), type: "button", children: "Retry" }),
+          onEdit && row2.can.includes("edit") && /* @__PURE__ */ jsx(RowButton, { act: "edit", disabled: waiting || editing !== null && !isEditing, keys: keys.edit === id ? ["\u2191"] : null, label: copy.queueEdit, onClick: () => onEdit(row2), children: /* @__PURE__ */ jsx(icons.Pencil, { className: "rk-queue-icon" }) }),
+          row2.can.includes("steer") && /* @__PURE__ */ jsx(RowButton, { act: "steer", disabled: waiting || isEditing, keys: keys.steer === id ? ["\u21B5"] : null, label: copy.queueSteer, onClick: () => onSteer(row2), sub: steerCost, children: /* @__PURE__ */ jsx(icons.SteeringWheel, { className: "rk-queue-icon" }) })
+        ] })
+      ] }, row2.key ?? row2.id);
+    };
+    const shown2 = open ? rows : rows.filter((row2) => needsYou(row2) || editing === idOf(row2));
+    return /* @__PURE__ */ jsxs(Fragment2, { children: [
+      count,
+      /* @__PURE__ */ jsxs("div", { className: "rk-queue", children: [
+        /* @__PURE__ */ jsxs("button", { "aria-expanded": open, className: "rk-queue-trigger", onClick: () => setOpen((was) => !was), type: "button", children: [
+          /* @__PURE__ */ jsx(DisclosureCaret, { className: "rk-queue-caret", open, size: "1em" }),
+          /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: "rk-queue-glyph", children: /* @__PURE__ */ jsx(Codicon, { name: "layers", size: "0.8rem" }) }),
+          /* @__PURE__ */ jsx("span", { className: "rk-queue-label", children: label })
+        ] }),
+        shown2.length > 0 && /* @__PURE__ */ jsx("ol", { "aria-label": "Waiting to send", className: "rk-queue-body", children: shown2.map(renderRow) })
+      ] })
+    ] });
+  }
+
+  // src/task-link/StopControl.jsx
+  var StopSlotContext = createContext(null);
+  var STOP_TIP = "Stop Hermes \xB7 the reminder stays open";
+
+  // src/task-link/useSlashMenu.js
+  var drawers = 0;
+  function useSlashMenu({ read, scope = null, text, enabled = true, onPick }) {
+    const query = enabled ? slashQuery(text) : null;
+    const [dismissed, setDismissed] = useState(null);
+    const open = query !== null && dismissed !== text;
+    const [list2, setList] = useState({ phase: "idle", menu: null, scope });
+    const [highlight, setHighlight] = useState({ query, index: 0, explicit: false, keyed: false });
+    const reads = useRef(0);
+    const mounted = useRef(true);
+    useEffect(() => () => void (mounted.current = false), []);
+    useEffect(() => {
+      if (!open) return;
+      const asked = ++reads.current;
+      setList((current) => ({ phase: "loading", menu: current.scope === scope ? current.menu : null, scope }));
+      Promise.resolve().then(read).then(
+        (answer) => answer?.status === "resolved" ? { phase: "ready", menu: answer.menu } : { phase: "failed" },
+        () => ({ phase: "failed" })
+      ).then((next) => {
+        if (!mounted.current || asked !== reads.current) return;
+        setList((current) => ({ phase: next.phase, menu: next.menu ?? current.menu, scope }));
+      });
+    }, [open, scope]);
+    const items = open ? slashItems(list2.menu, query) : [];
+    const known = unlisted(list2.menu);
+    const same = highlight.query === query;
+    const active = same ? Math.min(highlight.index, Math.max(items.length - 1, 0)) : 0;
+    const explicit = same && highlight.explicit;
+    const [id] = useState(() => `rk-slash-${++drawers}`);
+    const pick = (item) => onPick(completion(item));
+    const move = (by) => setHighlight({ query, index: (active + by + items.length) % items.length, explicit: true, keyed: true });
+    const onKeyDown = (event) => {
+      if (!open || event.nativeEvent?.isComposing || event.isComposing) return false;
+      const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && plain && items.length) {
+        event.preventDefault();
+        move(event.key === "ArrowDown" ? 1 : -1);
+        return true;
+      }
+      if (event.key === "Escape") {
+        if (!ownsEscape(event)) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissed(text);
+        return true;
+      }
+      if (!plain || !["Tab", "Enter", " "].includes(event.key)) return false;
+      const index = acceptedBy(event.key, { query, items, active, explicit, known });
+      if (index !== null) {
+        event.preventDefault();
+        pick(items[index]);
+        return true;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        return true;
+      }
+      return false;
+    };
+    return {
+      open,
+      drawer: open ? {
+        id,
+        items,
+        active,
+        keyed: same && highlight.keyed,
+        phase: list2.menu ? "ready" : list2.phase,
+        onHover: (index) => setHighlight({ query, index, explicit: false, keyed: false }),
+        onPick: pick
+      } : null,
+      // The box's own attributes while the drawer is open: the row the keys act on.
+      fieldProps: open ? { "aria-controls": id, "aria-activedescendant": items.length ? `${id}-${active}` : void 0 } : {},
+      onKeyDown,
+      /** Shut the drawer on this text (a command sent with it): an answer the box keeps it for shows. */
+      close: (on = text) => setDismissed(on)
+    };
+  }
+
+  // src/task-link/useTurnBlocked.js
+  var BLOCKED_MS = 4e3;
+  function useTurnBlocked(api, dest, occurrence, turn, asks = null) {
+    const [answer, setAnswer] = useState(null);
+    const order = useRef({ asked: 0, spoken: 0 });
+    useEffect(() => {
+      if (!turn) return void 0;
+      let live = true;
+      let out = false;
+      const ask = async () => {
+        if (out || document.visibilityState !== "visible") return;
+        out = true;
+        const mine = ++order.current.asked;
+        try {
+          const response = await api.get(blockedPath(dest, occurrence));
+          if (!live || response?.status !== "resolved" || mine <= order.current.spoken) return;
+          order.current.spoken = mine;
+          setAnswer({ turn: response.turn ?? null, blocked: response.blocked === true });
+        } catch {
+        } finally {
+          out = false;
+        }
+      };
+      void ask();
+      const timer = setInterval(ask, BLOCKED_MS);
+      return () => {
+        live = false;
+        clearInterval(timer);
+      };
+    }, [api, dest.owner, dest.link, dest.profile, occurrence, turn, asks]);
+    const heldOn = useCallback((waiting) => {
+      order.current.spoken = order.current.asked;
+      setAnswer({ turn: waiting, blocked: true });
+    }, []);
+    return [Boolean(turn) && answer?.turn === turn && answer.blocked, heldOn];
+  }
+
+  // src/task-link/ChatSay.jsx
+  var LIMIT = 4e3;
+  var Layers = icons?.Layers3 ?? null;
+  var STOP_GUARD_MS = 600;
+  var STEER_COST = "That turn's result will need a Retry.";
+  var UNSURE_EDIT = "The edit may not have saved. Save it again.";
+  var FILE_GONE = "A file in the box is gone. Remove it and add it again.";
+  var GONE = Symbol("gone");
+  var EDIT_COMMAND = "A waiting message can't become a command.";
+  var STOPPED = ["stopped", "already_stopped"];
+  var COMMAND = "command";
+  function ChatSay({ api, asked, autoFocus = false, beside = null, chat, chatId = null, dest, occurrence, onOpenChat = null, opening = false, pills = null, pinned = occurrence, taskId }) {
+    const copy = useComposerCopy();
+    const storageKey = draftKey(dest, occurrence, "say");
+    const [kept] = useState(() => {
+      const saved2 = store.read(storageKey);
+      const flight = restoredFlight(store.keys(flightKey(storageKey)).map((key) => store.read(key)), saved2, taskId);
+      return { saved: saved2, edit: flight?.edit ?? restoredEdit(saved2, taskId), parked: [...restoredParked(saved2, taskId), ...flight?.parked ?? []] };
+    });
+    const [text, setText] = useState(() => kept.edit?.said ?? kept.saved?.text ?? "");
+    const [outbox, setOutbox] = useState(() => restoredOutbox(kept.saved, taskId));
+    const [files, setFiles] = useState(() => kept.edit ? [] : restoredDraftFiles(kept.saved, taskId));
+    const [blobs, setBlobs] = useState(() => /* @__PURE__ */ new Map());
+    const [removing, setRemoving] = useState(() => /* @__PURE__ */ new Set());
+    const [removed, setRemoved] = useState([]);
+    const [steers, setSteers] = useState({});
+    const held = useRef({ turn: null, blocked: false, heldOn: () => {
+    } });
+    const [notice, setNotice] = useState(() => kept.edit?.unsure ? { id: kept.edit.id, text: UNSURE_EDIT } : null);
+    const [stopSlot, setStopSlot] = useState(null);
+    const [editing, setEditing] = useState(() => {
+      if (!kept.edit) return null;
+      const { said: _, ...open } = kept.edit;
+      return open;
+    });
+    const [parked, setParked] = useState(() => kept.parked);
+    const park = (was) => hasDraft(was) && setParked((current) => [...current, was]);
+    const restore = (was) => {
+      replace(was.text);
+      setFiles((current) => [...was.files, ...current]);
+    };
+    const [commanding, setCommanding] = useState(null);
+    const [answer, setAnswer] = useState(null);
+    const conversation = chat?.conversation ?? null;
+    const commandKey = `${storageKey}:command`;
+    const renamePrefix = `${commandKey}:rename:`;
+    const [browsing, setBrowsing] = useState(null);
+    const history = useMemo(() => sentBefore(chat, LIMIT), [chat]);
+    const field = useRef(null);
+    const refocus = () => field.current?.focus({ preventScroll: true });
+    const latest = useRef({ text, outbox, editing, parked, files, blobs, commanding, stopSlot });
+    latest.current = { text, outbox, editing, parked, files, blobs, commanding, stopSlot };
+    const shown2 = (over) => {
+      latest.current = { ...latest.current, ...over };
+    };
+    const alive = useRef(true);
+    useEffect(() => {
+      alive.current = true;
+      return () => {
+        alive.current = false;
+      };
+    }, []);
+    const line = useRef(Promise.resolve());
+    const [guarded, setGuarded] = useState(false);
+    const [untouched, setUntouched] = useState(false);
+    const guard = useRef(null);
+    useEffect(() => () => clearTimeout(guard.current), []);
+    const flying = useRef(kept.edit?.unsure ? flightKey(storageKey, kept.edit.key) : null);
+    const keep = (rows2 = latest.current.outbox, over = {}) => {
+      const now2 = { ...latest.current, ...over, taskId, rows: rows2 };
+      store.write(storageKey, keptSay(now2));
+      const flight = keptFlight(now2);
+      const entry = flight && flightKey(storageKey, flight.key);
+      if (flying.current && flying.current !== entry) store.write(flying.current, null);
+      if (entry && (flight.out || !store.read(entry))) store.write(entry, flight);
+      flying.current = entry;
+    };
+    useEffect(() => keep(outbox), [storageKey, text, editing, parked, outbox, files]);
+    useEffect(() => {
+      const ids = heldFiles(latest.current).map((item) => item.id);
+      if (!ids.length) return;
+      let live = true;
+      void Promise.all(ids.map((id) => bytes().get(id).catch(() => null))).then((found) => {
+        if (!live) return;
+        setBlobs((current) => new Map([...current, ...ids.flatMap((id, at) => found[at] ? [[id, found[at]]] : [])]));
+        const gone = new Set(ids.filter((_, at) => !found[at]));
+        if (!gone.size) return;
+        const flag = (list2) => list2.map((item) => gone.has(item.id) ? { ...item, missing: true } : item);
+        setFiles(flag);
+        setEditing((current) => current?.was.files.some((item) => gone.has(item.id)) ? { ...current, was: { ...current.was, files: flag(current.was.files) } } : current);
+        setParked((current) => current.map((draft) => ({ ...draft, files: flag(draft.files) })));
+      });
+      return () => {
+        live = false;
+      };
+    }, []);
+    const heldAttachments = useMemo(() => heldIds(heldFiles({ files, editing, parked }), outbox), [files, editing, parked, outbox]);
+    useAttachmentHold(heldAttachments, blobs, setBlobs);
+    const owed = useRef(/* @__PURE__ */ new Set());
+    useEffect(() => {
+      if (!chat || asked === void 0) return;
+      for (const row2 of steersOwed(latest.current.outbox, chat)) {
+        if (owed.current.has(row2.key)) continue;
+        owed.current.add(row2.key);
+        void steer(row2, { quietly: true });
+      }
+      setOutbox((current) => outboxAfter(current, chat, asked));
+      setSteers((current) => steersAfter(current, asked));
+    }, [chat, asked]);
+    useEffect(() => {
+      if (autoFocus) field.current?.focus({ preventScroll: true });
+    }, [autoFocus]);
+    const carriedBodies = async (carried) => {
+      const out = [];
+      for (const item of carried) {
+        const blob = latest.current.blobs.get(item.id) ?? await bytes().get(item.id).catch(() => null);
+        if (!blob) return GONE;
+        out.push({ kind: item.kind, name: item.name, data: await dataUrl(blob) });
+      }
+      return out;
+    };
+    const post = (key, said3, over = {}, how = {}, carried = []) => {
+      const current = latest.current.outbox;
+      const known = current.find((entry2) => entry2.key === key);
+      const entry = known ? { ...known, phase: "sending" } : { key, text: said3, phase: "sending", ...carried.length ? { files: carried } : {}, ...how };
+      const going = entry.files ?? [];
+      const steering = entry.steer ?? null;
+      const next = known ? outboxWith(current, key, { phase: "sending" }) : [...current, entry];
+      keep(next, over);
+      setOutbox(next);
+      line.current = line.current.then(async () => {
+        let outcome;
+        try {
+          const attachments = going.length ? await carriedBodies(going) : null;
+          outcome = attachments === GONE ? { phase: "not_sent", reason: "files_gone" } : sendOutcome(await api.post(messagesPath(dest, pinned), { ...sendBody(entry), ...attachments ? { attachments } : {} }));
+        } catch (error) {
+          outcome = sendOutcome(null, error);
+        }
+        setOutbox((rows2) => outboxWith(rows2, key, sendChange(outcome, mark())));
+        if (steering && outcome.phase === "sent" && alive.current && !owed.current.has(key)) {
+          owed.current.add(key);
+          await steer({ id: outcome.message.id, key, turn: steering.turn });
+        }
+      });
+    };
+    const said2 = text.trim() ? text : "";
+    const words2 = () => latest.current.text.trim() ? latest.current.text : "";
+    const attached = !editing && files.length > 0;
+    const locked = Boolean(commanding || editing?.busy || editing?.unsure);
+    const [editTranscript, setEditTranscript] = useState(null);
+    const dictation = useDictation({
+      api,
+      dest,
+      chat: chatId,
+      // The words are for the draft, or the waiting message open in the box: a take for an edit
+      // that ends (saved, dismissed, or Hermes started the message) is dropped with it.
+      target: editing?.id ?? null,
+      onWords: (words3) => {
+        if (latest.current.editing?.busy || latest.current.editing?.unsure) return;
+        if (latest.current.editing) return setEditTranscript({ id: latest.current.editing.id, words: words3 });
+        setUntouched(false);
+        setText((current) => withWords(current, words3));
+      },
+      onProblem: (text2) => setNotice({ id: "dictation", text: text2 }),
+      refocus
+    });
+    const mentions = useMentions({ api, dest, occurrence: pinned, chat: chatId, field, text, setText, enabled: !locked });
+    const dictating = dictation.phase !== "idle";
+    const replace = (value) => {
+      dictation.cancel();
+      setText(value);
+    };
+    const adding = useRef(Promise.resolve());
+    const reading = useRef(0);
+    const refused = useRef({ count: 0, text: null });
+    const [readingNow, setReadingNow] = useState(false);
+    const waiting = useRef(null);
+    const refuse = (text2) => {
+      refused.current = { count: refused.current.count + 1, text: text2 };
+      setNotice({ id: null, text: text2 });
+    };
+    const addFiles = (incoming) => {
+      setAnswer((current) => current?.kind === "hermes" ? null : current);
+      if (!reading.current) refused.current.text = null;
+      reading.current += 1;
+      setReadingNow(true);
+      adding.current = adding.current.then(async () => {
+        const given = await incoming;
+        const sniffed = Array.isArray(given) ? await Promise.all(given.map(async (file) => ({ file, picture: pictureOf(new Uint8Array(await file.slice(0, 16).arrayBuffer().catch(() => new ArrayBuffer(0)))) }))) : null;
+        if (!alive.current || latest.current.editing || latest.current.commanding) return;
+        if (!sniffed) return refuse(given.refusal);
+        const { take, refusal } = admit(latest.current.files, given);
+        const added = take.map((at) => {
+          const { file, picture } = sniffed[at];
+          return { id: newKey(), kind: picture ? "image" : "file", name: attachmentName(file.name, picture), size: file.size, type: picture?.type ?? file.type ?? "" };
+        });
+        for (const [at, item] of added.entries()) void bytes().put(item.id, sniffed[take[at]].file);
+        const fresh = new Map(latest.current.blobs);
+        added.forEach((item, at) => fresh.set(item.id, sniffed[take[at]].file));
+        latest.current = { ...latest.current, files: [...latest.current.files, ...added], blobs: fresh };
+        setBlobs(fresh);
+        setFiles(latest.current.files);
+        if (refusal) refuse(refusal);
+        else if (!refused.current.text) setNotice(null);
+        refocus();
+      }).catch(() => {
+      }).finally(() => {
+        reading.current -= 1;
+        if (!reading.current) setReadingNow(false);
+      });
+    };
+    const afterReads = (work, { guard: guard2 = true } = {}) => {
+      if (!reading.current) return work();
+      if (guard2 && waiting.current) return;
+      const pressed = { text: latest.current.text, refused: refused.current.count };
+      if (guard2) waiting.current = pressed;
+      adding.current = adding.current.then(() => {
+        if (waiting.current === pressed) waiting.current = null;
+        if (!alive.current) return;
+        if (!guard2) return work();
+        if (refused.current.count !== pressed.refused) return setNotice({ id: null, text: refused.current.text });
+        if (!latest.current.editing && latest.current.text === pressed.text) work();
+      });
+    };
+    const removeFile = (item) => {
+      setFiles((current) => current.filter((entry) => entry.id !== item.id));
+      setNotice((current) => current?.text === FILE_GONE ? null : current);
+      refocus();
+    };
+    const onPaste = (event) => {
+      if (latest.current.editing || latest.current.commanding) return;
+      const pictures = [...event.clipboardData?.items ?? []].filter((item) => item.kind === "file" && item.type.startsWith("image/")).map((item) => item.getAsFile()).filter(Boolean);
+      if (!pictures.length) return;
+      addFiles(pictures);
+      if (!event.clipboardData.getData("text").trim()) event.preventDefault();
+    };
+    const canReadClipboard = useClipboardRead();
+    const pasteImage = () => addFiles(
+      (async () => {
+        try {
+          for (const item of await navigator.clipboard.read()) {
+            const type = item.types.find((kind) => kind.startsWith("image/"));
+            if (type) return [new File([await item.getType(type)], "", { type })];
+          }
+          return { refusal: copy.noClipboardImage };
+        } catch {
+          return { refusal: copy.clipboardPasteFailed };
+        }
+      })()
+    );
+    const drop = useFileDrop(addFiles, !editing && !commanding);
+    const edit = (row2) => {
+      const open = latest.current.editing;
+      if (open?.busy) return;
+      setNotice(null);
+      const next = { id: row2.id, rowKey: row2.key, text: row2.text, was: open ? open.was : { text: latest.current.text, files: latest.current.files }, key: newKey() };
+      shown2({ editing: next, text: row2.text, files: [] });
+      setEditing(next);
+      replace(row2.text);
+      setFiles([]);
+      refocus();
+    };
+    const openEdit = (row2) => afterReads(() => edit(row2), { guard: false });
+    const release = () => {
+      if (flying.current && store.read(flying.current)?.out) flying.current = null;
+    };
+    const cancelEdit = () => {
+      const open = latest.current.editing;
+      if (!open || open.busy) return;
+      release();
+      restore(open.was);
+      setEditing(null);
+      refocus();
+    };
+    const saveEdit = async () => {
+      const open = latest.current.editing;
+      if (!open || open.busy || !said2 || said2.length > LIMIT) return;
+      refocus();
+      if (said2 === open.text) return cancelEdit();
+      if (slashCommand(said2)) return setNotice({ id: COMMAND, text: EDIT_COMMAND });
+      setNotice(null);
+      dictation.cancel();
+      setEditing({ ...open, busy: true });
+      keep(void 0, { editing: { ...open, busy: true } });
+      let outcome;
+      try {
+        outcome = editOutcome(await api.post(messagePath(dest, pinned, open.id), { action: "edit", key: open.key, text: said2 }));
+      } catch (error) {
+        outcome = editOutcome(null, error);
+      }
+      const entry = flightKey(storageKey, open.key);
+      store.write(entry, flightAfter(store.read(entry), outcome));
+      if (outcome.phase === "edited") {
+        setRemoved((current) => [...current, open.id]);
+        setOutbox((rows2) => [...rows2.filter((entry2) => entry2.key !== open.key), { key: open.key, text: said2, phase: "sent", message: outcome.message, answered: mark() }]);
+        restore(open.was);
+        setEditing(null);
+      } else if (outcome.phase === "not_confirmed") {
+        setEditing({ ...open, busy: false, unsure: true });
+        setNotice({ id: open.id, text: UNSURE_EDIT });
+      } else if (outcome.over) {
+        park(open.was);
+        setEditing(null);
+        if (outcome.gone) {
+          setRemoved((current) => [...current, open.id]);
+          if (open.rowKey) setOutbox((rows2) => outboxWith(rows2, open.rowKey, null));
+        }
+        if (outcome.steering) setSteers((current) => ({ ...current, [open.id]: { phase: "steering", answered: mark() } }));
+        setNotice({ id: open.id, text: outcome.notice });
+      } else {
+        setEditing({ ...open, busy: false, key: newKey() });
+        setNotice({ id: open.id, text: outcome.notice });
+      }
+    };
+    const empty = () => {
+      const waiting2 = latest.current.parked;
+      const back = reading.current ? { ...draftOf(""), parked: waiting2 } : { ...draftOf(""), ...waiting2.at(-1), parked: waiting2.slice(0, -1) };
+      shown2(back);
+      replace(back.text);
+      setParked(back.parked);
+      setFiles(back.files);
+      setBrowsing(null);
+      refocus();
+      return back;
+    };
+    const send = (how = {}) => {
+      const said3 = words2();
+      const carried = latest.current.files;
+      if (latest.current.commanding || !said3 && !carried.length || said3.length > LIMIT) return;
+      if (carried.some((item) => item.missing)) return setNotice({ id: null, text: FILE_GONE });
+      if ((how.redirect || how.steer) && (carried.length || slashCommand(said3) || reading.current || latest.current.editing)) return;
+      const command = slashSubmit(said3, { attached: carried.length });
+      if (!command) return post(newKey(), said3, empty(), how, carried);
+      slash.close(said3);
+      if (command.kind === "notice") return setNotice({ id: COMMAND, text: command.text, draft: said3, attached: Boolean(carried.length) });
+      void runCommand(command.text);
+    };
+    useEffect(() => {
+      if (notice?.draft !== void 0 && (notice.draft !== text || notice.attached !== attached)) setNotice(null);
+    }, [notice, text, attached]);
+    useEffect(() => {
+      const confirmed = ({ detail }) => {
+        const now2 = latest.current;
+        if (detail.storageKey !== storageKey || detail.pending.chat !== conversation || detail.pending.taskId !== taskId || now2.text !== detail.pending.draft || now2.editing || now2.commanding || now2.files.length || reading.current) return;
+        empty();
+      };
+      window.addEventListener("rk-stop-confirmed", confirmed);
+      return () => window.removeEventListener("rk-stop-confirmed", confirmed);
+    }, [storageKey, conversation, taskId]);
+    const runCommand = async (typed) => {
+      if (latest.current.commanding) return;
+      if (!conversation) return setNotice({ id: COMMAND, text: commandOutcome({ status: "refused", reason: "no_chat" }).text });
+      const rename = /^\/title[\s\u0085\u001c-\u001f]/i.test(typed);
+      const keys2 = rename ? [commandKey, ...store.keys(renamePrefix)] : [commandKey];
+      const kept2 = keys2.map((key) => store.read(key)).find((row2) => row2?.taskId === taskId && row2.chat === conversation && row2.text === typed);
+      const pending = { ...kept2 ?? { taskId, chat: conversation, text: typed, key: newKey(), turn: chat?.turn ?? null }, draft: latest.current.text };
+      if (rename) store.write(renamePrefix + pending.key, pending);
+      store.write(commandKey, pending);
+      setNotice(null);
+      setAnswer(null);
+      dictation.cancel();
+      setCommanding({ text: typed });
+      let outcome;
+      try {
+        outcome = commandOutcome(await api.post(chatCommandsPath(dest, pinned), { key: pending.key, text: typed, chat: pending.chat }));
+      } catch (error) {
+        outcome = commandOutcome(null, error);
+      }
+      if (!alive.current) return;
+      setCommanding(null);
+      if (outcome) answered(outcome, typed, pending);
+      refocus();
+    };
+    const settle = (pending, words3 = null, steering = false) => {
+      if (latest.current.text !== pending.draft || latest.current.files.length || reading.current) return;
+      const saved2 = store.read(storageKey);
+      if (saved2?.taskId !== taskId || saved2.text !== pending.draft || saved2.files?.length || saved2.edit) return;
+      const back = empty();
+      if (words3) post(pending.key, words3, back, { chat: pending.chat, ...steering ? { steer: { turn: pending.turn } } : {} });
+      else keep(void 0, back);
+      store.write(renamePrefix + pending.key, null);
+      if (store.read(commandKey)?.key === pending.key) store.write(commandKey, null);
+    };
+    const answered = (outcome, typed, pending) => {
+      const say = (text2) => setNotice({ id: COMMAND, text: text2 });
+      if (outcome.kind === "notice") return say(outcome.text);
+      if (outcome.kind === "output") {
+        setAnswer({ kind: "output", command: outcome.command, text: outcome.text });
+        return settle(pending);
+      }
+      if (outcome.kind === "hermes" || outcome.run === "pills" && !pills) {
+        return setAnswer({ kind: "hermes", command: outcome.command, text: outcome.text ?? null, typed, chat: pending.chat, draft: pending.draft });
+      }
+      if (outcome.run === "help") {
+        setAnswer({ kind: "output", command: outcome.command, text: helpText(outcome.menu) });
+        return settle(pending);
+      }
+      if (outcome.run === "pills") return say("Use the model and effort pills in the box.");
+      if (outcome.run === "stop") {
+        const slot = latest.current.stopSlot;
+        if (!slot || slot.busy) return say(slot ? "Already stopping." : "Nothing is running.");
+        return void Promise.resolve(slot.stop({ conversation: pending.chat })).then((verdict) => {
+          if (!STOPPED.includes(verdict)) return;
+          if (alive.current) return settle(pending);
+          const saved2 = store.read(storageKey);
+          if (store.read(commandKey)?.key !== pending.key || saved2?.taskId !== taskId || saved2.text !== pending.draft || saved2.files?.length || saved2.edit) return;
+          const parked2 = saved2.parked ?? [];
+          store.write(storageKey, keptSay({ ...saved2, ...draftOf(parked2.at(-1)), parked: parked2.slice(0, -1) }));
+          store.write(commandKey, null);
+          window.dispatchEvent(new window.CustomEvent("rk-stop-confirmed", { detail: { storageKey, pending } }));
+        });
+      }
+      if (outcome.words) return settle(pending, outcome.words, outcome.run === "steer");
+      say(`Type a message after ${outcome.command}.`);
+    };
+    useEffect(() => {
+      if (answer?.kind === "hermes" && text !== answer.draft) setAnswer(null);
+    }, [text, answer]);
+    const steerTyped = () => {
+      const turn = chat?.turn ?? null;
+      afterReads(() => {
+        if (latest.current.editing || slashCommand(latest.current.text) || latest.current.files.length) return;
+        send({ steer: { turn } });
+      });
+    };
+    const actions = {
+      queue: () => afterReads(() => send()),
+      // Into the turn the chat read shows running now (chat.turn), never one that started after.
+      redirect: () => send({ redirect: { turn: chat?.turn ?? null } }),
+      save: () => void saveEdit(),
+      steer: ({ row: row2 }) => void steer(row2),
+      edit: ({ row: row2 }) => openEdit(row2),
+      cancel: () => cancelEdit(),
+      recall: ({ index }) => {
+        setBrowsing(index);
+        replace(index === null ? "" : history[index]);
+      }
+    };
+    const submit = (name = COMPOSER_MODES[latest.current.editing ? "editing" : "working"].enter) => {
+      const open = latest.current.editing;
+      const said3 = words2();
+      if (!said3 && (open || !latest.current.files.length && !reading.current) || said3.length > LIMIT || open?.busy || latest.current.commanding) return false;
+      actions[name]();
+      return true;
+    };
+    const waits = guarded && untouched;
+    const clickSend = (name) => {
+      if (waits || !submit(name)) return;
+      clearTimeout(guard.current);
+      setGuarded(true);
+      setUntouched(true);
+      guard.current = setTimeout(() => setGuarded(false), STOP_GUARD_MS);
+    };
+    const onEscape = (event) => {
+      if (!(editing || dictating) || !ownsEscape(event)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      if (dictating) dictation.cancel();
+      else cancelEdit();
+    };
+    const remove = async (row2) => {
+      if (latest.current.editing?.id === row2.id) cancelEdit();
+      refocus();
+      if (!row2.id) return setOutbox((rows2) => outboxWith(rows2, row2.key, null));
+      setNotice(null);
+      setRemoving((current) => new Set(current).add(row2.id));
+      let answer2 = null;
+      try {
+        answer2 = await api.post(messagePath(dest, pinned, row2.id), { action: "remove" });
+      } catch (error) {
+        answer2 = { status: classifyLinkError(error) };
+      }
+      setRemoving((current) => {
+        const next = new Set(current);
+        next.delete(row2.id);
+        return next;
+      });
+      if (answer2?.status === "removed" || answer2?.reason === "gone") {
+        setRemoved((current) => [...current, row2.id]);
+        if (row2.key) setOutbox((rows2) => outboxWith(rows2, row2.key, null));
+      } else if (answer2?.reason === "steering") {
+        setSteers((current) => ({ ...current, [row2.id]: { phase: "steering", answered: mark() } }));
+        setNotice({ id: row2.id, text: "Hermes is already taking that message into this turn." });
+      } else setNotice({ id: row2.id, text: answer2?.status === "sign_in" ? "You were signed out." : "Couldn't remove it. Try again." });
+    };
+    const steer = async (row2, { quietly = false } = {}) => {
+      if (!quietly) refocus();
+      if (held.current.blocked && row2.turn && row2.turn === held.current.turn) {
+        setNotice({ id: row2.id, text: steerOutcome({ status: "refused", reason: "waiting" }).notice });
+        return;
+      }
+      if (!quietly) setNotice(null);
+      setSteers((current) => ({ ...current, [row2.id]: { phase: "steering" } }));
+      let outcome;
+      try {
+        const answer2 = await api.post(messagePath(dest, pinned, row2.id), steerBody(row2, newKey()));
+        outcome = steerOutcome(answer2);
+        if (answer2?.reason === "waiting" && row2.turn) held.current.heldOn(row2.turn);
+      } catch (error) {
+        outcome = steerOutcome(null, error);
+      }
+      setSteers(({ [row2.id]: _, ...rest }) => outcome.phase ? { ...rest, [row2.id]: { phase: outcome.phase, can: outcome.can, turn: outcome.turn, answered: mark() } } : rest);
+      if (outcome.gone) {
+        setRemoved((current) => [...current, row2.id]);
+        if (row2.key) setOutbox((rows2) => outboxWith(rows2, row2.key, null));
+      }
+      if (outcome.notice) setNotice({ id: row2.id, text: outcome.notice });
+    };
+    const retry = (row2) => {
+      post(row2.key, row2.text);
+      refocus();
+    };
+    const rows = queueRows(chat?.queue, outbox, removed, steers);
+    const openRow = editing && rows.find((row2) => row2.id === editing.id);
+    useEffect(() => {
+      if (!editTranscript) return;
+      setEditTranscript(null);
+      if (openRow?.id !== editTranscript.id || editing?.busy || editing?.unsure) return;
+      setUntouched(false);
+      setText((current) => withWords(current, editTranscript.words));
+    }, [editTranscript, openRow?.id, editing]);
+    const saved = Boolean(editing) && rows.some((row2) => row2.key === editing.key);
+    useEffect(() => {
+      if (!editing || editing.busy || openRow || asked === void 0) return;
+      if (saved) {
+        release();
+        restore(editing.was);
+        setNotice((current) => current?.id === editing.id ? null : current);
+        return setEditing(null);
+      }
+      if (editing.unsure) return;
+      if (latest.current.text === editing.text) restore(editing.was);
+      else {
+        park(editing.was);
+        setNotice({ id: editing.id, text: "That message is no longer waiting." });
+      }
+      setEditing(null);
+    }, [editing, saved, openRow?.id, asked]);
+    useEffect(() => {
+      if (editing || text !== "" || files.length || !parked.length || readingNow || reading.current) return;
+      restore(parked.at(-1));
+      setParked(parked.slice(0, -1));
+    }, [editing, text, files, parked, readingNow]);
+    const now = editing ? "editing" : "working";
+    const table2 = COMPOSER_MODES[now];
+    const filled = attached || readingNow && !editing;
+    const steerable = !filled && !slashCommand(said2) && steerableText(said2);
+    const named = chat?.running && chat?.turn ? chat.turn : null;
+    const couldSteer = table2.beside === "steer" && steerable || rows.some((row2) => row2.can.includes("steer")) || outbox.some((entry) => entry.steer && entry.phase === "sending");
+    const [blocked, heldOn] = useTurnBlocked(api, dest, pinned, couldSteer ? named : null, table2.beside === "steer" && steerable);
+    held.current = { turn: named, blocked, heldOn };
+    const round = roundButton(now, { empty: !said2 && !filled, canStop: Boolean(stopSlot), running: Boolean(named), steerable, blocked });
+    const steerShown = steerButton(now, { empty: !said2 && !filled, running: chat?.running, steerable, blocked });
+    const offered = blocked ? rows.map((row2) => row2.can.includes("steer") ? { ...row2, can: row2.can.filter((can) => can !== "steer") } : row2) : rows;
+    const reach = offered.filter((row2) => !removing.has(row2.id));
+    const slash = useSlashMenu({
+      read: () => conversation ? api.get(chatCommandsPath(dest, pinned, conversation)) : null,
+      scope: conversation,
+      text,
+      enabled: !editing && !commanding && !mentions.open,
+      onPick: (value) => {
+        setText(value);
+        setUntouched(false);
+        setBrowsing(null);
+      }
+    });
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && dictating) return onEscape(event);
+      if (mentions.onKeyDown(event) || slash.onKeyDown(event)) return;
+      void pressKey(event, { mode: now, text, rows: reach, editing, history, browsing, coarse: coarsePointer(), attached: filled || !editing && reading.current > 0 }, actions);
+    };
+    const onChange = (event) => {
+      mentions.track(event.target);
+      setUntouched(false);
+      setText(event.target.value);
+    };
+    const blank = text === "" && !editing && !filled;
+    const keys = {
+      edit: blank ? reach.findLast((row2) => row2.can.includes("edit"))?.id ?? null : null,
+      steer: blank && table2.empty === "steer" ? reach.find((row2) => row2.can.includes("steer"))?.id ?? null : null
+    };
+    const onRow = Boolean(notice) && rows.some((row2) => (row2.id ?? row2.key) === notice.id);
+    return /* @__PURE__ */ jsxs("section", { "aria-label": "Message Hermes", className: "rk-composer-wrap rk-say", onKeyDown: onEscape, ...drop.handlers, ...editing || slash.open || dictating || mentions.open ? { [KEEPS_ESCAPE]: "" } : {}, children: [
+      beside && /* @__PURE__ */ jsx(StopSlotContext.Provider, { value: setStopSlot, children: /* @__PURE__ */ jsx("div", { className: "rk-say-beside", children: beside }) }),
+      notice && !onRow && /* @__PURE__ */ jsx("p", { className: "rk-composer-note", "data-tone": "danger", role: "alert", children: notice.text }),
+      answer && /* @__PURE__ */ jsx(CommandAnswer, { answer, onClose: () => setAnswer(null), onOpen: answer.kind === "hermes" && onOpenChat ? () => onOpenChat(answer.typed, answer.chat) : null, opening }),
+      /* @__PURE__ */ jsxs("div", { className: "rk-say-dock", children: [
+        /* @__PURE__ */ jsx(
+          QueueSection,
+          {
+            busy: removing,
+            copy,
+            editing: editing?.id ?? null,
+            keys,
+            notice,
+            onEdit: openEdit,
+            onRemove: (row2) => void remove(row2),
+            onRetry: retry,
+            onSteer: (row2) => void steer(row2),
+            rows: offered,
+            states: ROW_STATES,
+            steerCost: STEER_COST
+          }
+        ),
+        /* @__PURE__ */ jsxs(
+          ComposerField,
+          {
+            above: /* @__PURE__ */ jsxs(Fragment2, { children: [
+              mentions.list,
+              /* @__PURE__ */ jsx(VoiceStrip, { dictation }),
+              editing ? /* @__PURE__ */ jsx(EditBanner, { busy: editing.busy, canSave: Boolean(said2), copy, onCancel: cancelEdit, onSave: () => void submit() }) : /* @__PURE__ */ jsx(AttachmentPills, { blobs, copy, files, onRemove: removeFile })
+            ] }),
+            drawer: slash.drawer && /* @__PURE__ */ jsx(CompletionDrawer, { copy, ...slash.drawer }),
+            field,
+            fieldProps: { ...mentions.fieldProps, ...slash.fieldProps },
+            label: table2.label,
+            leading: /* @__PURE__ */ jsx(AttachButton, { copy, disabled: Boolean(editing || commanding), onFiles: addFiles, onPasteImage: canReadClipboard ? pasteImage : null }),
+            maxLength: LIMIT,
+            onChange,
+            onKeyDown,
+            onPaste,
+            placeholder: table2.placeholder,
+            readOnly: locked,
+            value: text,
+            children: [
+              pills,
+              /* @__PURE__ */ jsx(MicButton, { dictation, disabled: locked }),
+              steerShown && /* @__PURE__ */ jsx(Tip, { label: copy.steer, side: "top", children: /* @__PURE__ */ jsx("button", { "aria-label": copy.steer, className: `rk-steer ${GHOST_ICON_BTN ?? ""}`, disabled: said2.length > LIMIT, onClick: steerTyped, onMouseDown: (event) => event.preventDefault(), type: "button", children: /* @__PURE__ */ jsx(Codicon, { name: "debug-step-over", size: "0.875rem" }) }) }),
+              queueButton(round) && /* @__PURE__ */ jsx(Tip, { label: /* @__PURE__ */ jsx(KeyTip, { keys: ["\u21B5"], label: copy.queueMessage }), side: "top", children: /* @__PURE__ */ jsx("button", { "aria-label": copy.queueMessage, className: `rk-queue-send ${GHOST_ICON_BTN ?? ""}`, disabled: said2.length > LIMIT || waits, onClick: () => clickSend("queue"), onMouseDown: (event) => event.preventDefault(), type: "button", children: Layers ? /* @__PURE__ */ jsx(Layers, { "aria-hidden": true }) : /* @__PURE__ */ jsx(Codicon, { name: "layers", size: "0.875rem" }) }) }),
+              round === "stop" ? /* @__PURE__ */ jsx(RoundButton, { disabled: stopSlot.busy || guarded, kind: "stop", label: stopSlot.busy ? "Stopping\u2026" : copy.stop, onClick: () => void stopSlot.stop(), spinning: stopSlot.busy, tip: STOP_TIP }) : round === "redirect" ? /* @__PURE__ */ jsx(RoundButton, { disabled: said2.length > LIMIT || waits, label: copy.redirect, onClick: () => clickSend("redirect") }) : /* @__PURE__ */ jsx(RoundButton, { disabled: !said2 && !filled || Boolean(editing?.busy || commanding) || waits, keys: ["\u21B5"], label: copy[table2.send], onClick: () => clickSend(), spinning: Boolean(editing?.busy || commanding) })
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsx(DropSheet, { copy, over: drop.over })
     ] });
   }
 
@@ -2493,7 +5762,8 @@
   flex-direction: column;
   gap: 0.25rem;
 }
-.rk-msg:focus {
+.rk-msg:focus,
+.rk-thread:focus {
   outline: none;
 }
 /* A small muted "Hermes \xB7 time" / "You \xB7 time" above each turn, aligned with its message. */
@@ -2518,6 +5788,16 @@
 .rk-msg-prose .aui-md,
 .rk-msg-prose .aui-md :where(p, li) {
   color: inherit;
+}
+/* A link takes the plugin's link ink. The host's own is not checked against this surface: 1.35:1
+   in Cyberpunk light, under 3.3:1 in four more light looks. */
+.rk-msg-prose .aui-md a {
+  color: var(--rk-agent-text);
+}
+/* A table's cells break between words only, so a table wider than the message scrolls sideways in
+   its own box. The prose rule above would split its words to squeeze it in. */
+.rk-msg-prose :where(th, td) {
+  overflow-wrap: normal;
 }
 /* A partial result (#173): the words of a run that ended before finishing, boxed apart from an
    answer. The head and the prose share the content slot's indent, so the text stays in line. */
@@ -2621,8 +5901,8 @@
   color: var(--rk-text-secondary);
 }
 
-/* Composer: core's chat bar (rounded-2xl surface, stroke-secondary border, card fill, 2.375rem
-   row, 1.625rem round send button with arrow-up). */
+/* Composer: core's chat bar (rounded-2xl surface, stroke-secondary border, the host's composer
+   fill, its round primary button with arrow-up or the stop square). */
 .rk-composer-wrap {
   display: flex;
   flex-direction: column;
@@ -2660,6 +5940,224 @@
 }
 .rk-composer-note[data-tone='danger'] {
   color: var(--rk-danger-text);
+}
+/* Message Hermes (task chat parity): what waits sits on the composer's surface right above it,
+   oldest first, a few rows before it scrolls. The board's footer sits above both: its Stop is the
+   box's round button (StopControl.jsx), so only what else it says shows (why a Stop failed). */
+.rk-say-beside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.rk-say-beside .rk-agent-actions:empty,
+.rk-say-beside:not(:has(> :not(.rk-agent-actions:empty))) {
+  display: none;
+}
+.rk-say-dock {
+  display: flex;
+  flex-direction: column;
+}
+/* What waits, as the regular chat composer shows its queue (the host's status stack: its card,
+   header and row grid, apps/desktop/src/components/chat/status-stack.css). The card sits on the
+   box, inset from its sides, open at the bottom, on the composer's own fill. */
+.rk-queue {
+  --rk-queue-x: 0.75rem;
+  --rk-queue-icon: 0.8rem;
+  --rk-queue-gap: 0.375rem;
+  display: flex;
+  max-height: min(40vh, 14rem);
+  flex-direction: column;
+  overflow: hidden;
+  margin: 0 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-bottom: 0;
+  border-radius: var(--radius-2xl, 0.3rem) var(--radius-2xl, 0.3rem) 0 0;
+  background: var(--rk-composer-fill);
+}
+.rk-queue-trigger {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--rk-queue-gap);
+  border: 0;
+  background: transparent;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  text-align: left;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+}
+.rk-queue-trigger:hover {
+  color: var(--rk-text-primary);
+}
+.rk-queue-trigger:focus-visible,
+.rk-queue-btn:focus-visible,
+.rk-queue-retry:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-queue-caret {
+  flex-shrink: 0;
+}
+.rk-queue-glyph {
+  display: flex;
+  width: var(--rk-queue-icon);
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--rk-text-tertiary);
+}
+.rk-queue-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-queue-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rk-queue-row {
+  display: grid;
+  grid-template-columns: var(--rk-queue-x) var(--rk-queue-icon) minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--rk-queue-gap);
+  padding: 0.25rem 0.625rem 0.25rem 0.75rem;
+}
+.rk-queue-row:last-child {
+  padding-bottom: 0.375rem;
+}
+.rk-queue-row:hover {
+  background: var(--ui-row-hover-background);
+}
+/* The row open in the box: the host's inset ring in the composer's ring color. */
+.rk-queue-row[data-editing='true'] {
+  background: var(--ui-row-hover-background);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dt-composer-ring, var(--foreground)) 40%, transparent);
+}
+.rk-queue-dismiss {
+  display: flex;
+  height: 1rem;
+  justify-content: center;
+}
+.rk-queue-content {
+  min-width: 0;
+}
+.rk-queue-text {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 0.73rem;
+  line-height: 1rem;
+  overflow-wrap: break-word;
+  color: var(--rk-text-primary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.rk-queue-text[data-expanded='true'] {
+  display: block;
+  max-height: 10rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  white-space: pre-wrap;
+}
+.rk-queue-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.375rem;
+  margin-top: 0.125rem;
+  font-size: 0.64rem;
+  line-height: 0.875rem;
+  color: var(--rk-text-secondary);
+}
+.rk-queue-sub [data-tone='danger'] {
+  color: var(--rk-danger-text);
+}
+/* The host mixes its ring color into the muted ink here; the bounded primary ink keeps it legible
+   on every theme. */
+.rk-queue-editing {
+  color: var(--rk-text-primary);
+}
+/* A row's Edit and Steer show while the pointer is on the row or the keyboard is in it; a row
+   that needs the person (Retry) or is open in the box keeps them. */
+.rk-queue-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.125rem;
+  opacity: 0;
+}
+.rk-queue-row:hover .rk-queue-actions,
+.rk-queue-row:focus-within .rk-queue-actions,
+.rk-queue-actions[data-shown='true'] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .rk-queue-actions {
+    opacity: 1;
+  }
+}
+.rk-queue-btn {
+  display: inline-grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  place-items: center;
+  margin-top: -0.125rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+}
+.rk-queue-dismiss .rk-queue-btn {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+}
+.rk-queue-btn:hover:not(:disabled) {
+  background: var(--ui-control-hover-background);
+  color: var(--rk-text-primary);
+}
+.rk-queue-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.rk-queue-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.rk-queue-btn[aria-expanded='true'] .rk-queue-chevron {
+  transform: rotate(180deg);
+}
+.rk-queue-retry {
+  height: 1.25rem;
+  margin-top: -0.125rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0 0.375rem;
+  font: inherit;
+  font-size: 0.66rem;
+  color: var(--rk-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.rk-queue-retry:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 /* Result files (ticket 172): the files a result handed back, just above Accept. The list scrolls
    past a few rows and an open preview past a third of the window, so the composer stays in view. */
@@ -2758,31 +6256,107 @@
   margin: 0 auto;
   object-fit: contain;
 }
+.rk-file-pdf {
+  display: block;
+  width: 100%;
+  height: min(30vh, 16rem);
+  border: 0;
+}
 .rk-file-wait {
   margin: 0;
   font-size: 0.75rem;
   color: var(--rk-text-secondary);
 }
-/* The send button keeps the same gap to the top, bottom and right edge of the box. With one line
-   of text it sits on that line's centre; a taller line (a bigger Chat Text Size) pushes it in by
-   --rk-send-inset on the bottom and right alike. Longer text grows the box upward and the button
-   stays on the last line. */
+/* A file a chat message names (task-chat-parity ticket 03): its preview opens under the message,
+   as wide as the thread, in the result files' box. */
+.rk-msg-file {
+  align-self: stretch;
+  margin-top: 0.375rem;
+}
+/* The regular chat composer's surface (ticket 05), from the host's own measures: its radius, its
+   pad (--composer-surface-pad-*), its row gap, its field heights and its fill, painted by the
+   host's backing layer (composerInputBacking reads --composer-fill). The border is the host's too:
+   the secondary stroke at rest and the composer ring while the caret is in the field, never the
+   blue focus ring (#237). The host draws both from a rule on its own element, so they are
+   repeated here.
+   The round button keeps the same gap to the top, bottom and right edge of the box (#238). With
+   one line of text it sits on that line's centre; a taller line (a bigger Chat Text Size) pushes
+   it in by --rk-send-inset on the bottom and right alike. Longer text grows the box upward and
+   the button stays on the last line. */
 .rk-composer {
   --rk-field-font: var(--conversation-text-font-size);
-  --rk-send-inset: max(0px, calc((var(--rk-field-font) * 1.375 + 0.5rem - 1.625rem) / 2));
+  --rk-pad-y: var(--composer-surface-pad-y, 0.3125rem);
+  --rk-control: var(--composer-control-primary-size, 1.625rem);
+  --rk-send-inset: max(0px, calc((var(--rk-field-font) * 1.5 + 0.5rem - var(--rk-control)) / 2));
+  --composer-fill: var(--rk-composer-fill);
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: var(--composer-row-gap, 0.25rem);
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-2xl, 0.3rem);
+  padding: var(--rk-pad-y) calc(var(--rk-pad-y) + var(--rk-send-inset)) var(--rk-pad-y) calc(var(--composer-surface-pad-x, 0.5rem) + 0.125rem);
+}
+.rk-composer:has(.rk-composer-field:focus-visible) {
+  border-color: var(--dt-composer-ring, var(--foreground));
+}
+/* A waiting message open in the box: the host's edit strip (QueuedEditBanner) over the field,
+   with its Cancel and Save at the host's size. */
+.rk-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--dt-composer-ring, var(--foreground)) 32%, transparent);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--ui-row-hover-background);
+  padding: 0.25rem 0.5rem;
+}
+.rk-edit-label {
+  min-width: 0;
+  font-size: 0.7rem;
+  line-height: 1rem;
+  color: var(--rk-text-secondary);
+}
+.rk-edit-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.25rem;
+}
+.rk-edit-banner .rk-edit-btn {
+  height: 1.5rem;
+  min-height: 0;
+  border-radius: 0.375rem;
+  padding: 0 0.5rem;
+  font-size: 0.68rem;
+}
+.rk-edit-banner .rk-edit-btn[data-act='cancel-edit'] {
+  color: var(--rk-text-primary);
+}
+/* Words on their way to Hermes are not typed over. */
+.rk-composer-field:read-only {
+  color: var(--rk-text-secondary);
+}
+.rk-composer-row {
   display: flex;
   align-items: flex-end;
-  gap: 0.25rem;
-  border: 1px solid var(--ui-stroke-secondary);
-  border-radius: 0.3rem;
-  background: var(--rk-composer-fill);
-  padding: 0.375rem calc(0.375rem + var(--rk-send-inset)) 0.375rem 0.625rem;
+  gap: var(--composer-control-gap, 0.25rem);
+}
+.rk-composer-controls {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: var(--composer-control-gap, 0.25rem);
+  margin-bottom: var(--rk-send-inset);
 }
 .rk-composer-field {
   min-width: 0;
   flex: 1;
-  min-height: 1.625rem;
-  max-height: 9.375rem;
+  min-height: var(--composer-input-min-height, 1.625rem);
+  max-height: var(--composer-input-max-height, 9.375rem);
   field-sizing: content;
   resize: none;
   border: 0;
@@ -2790,7 +6364,7 @@
   padding: 0.25rem 0.25rem 0.25rem 0;
   font: inherit;
   font-size: var(--rk-field-font);
-  line-height: 1.375;
+  line-height: 1.5;
   color: var(--rk-text-primary);
   outline: none;
 }
@@ -2799,32 +6373,647 @@
 .rk-composer-field::placeholder {
   color: var(--rk-text-tertiary);
 }
+/* The round button is the host's (PRIMARY_ICON_BTN): its size, fill, hover and the faded fill
+   while there is nothing to send. Only what that class leaves to the host's Button is set here.
+   The browser page has no host classes: dashboard.css paints the same button there. */
 .rk-send {
   display: inline-grid;
-  width: 1.625rem;
-  height: 1.625rem;
   flex-shrink: 0;
   place-items: center;
-  margin-bottom: var(--rk-send-inset);
   border: 0;
-  border-radius: 999px;
-  padding: 0;
-  background: var(--foreground);
-  color: var(--dt-background);
   cursor: pointer;
 }
-.rk-send:hover:not(:disabled) {
-  background: var(--rk-send-hover);
-}
-/* Core's send button (PRIMARY_ICON_BTN): faded while there is nothing to send. Core's voice button
-   takes that slot in an empty composer; this composer has no voice, so it shows the send state. */
 .rk-send:disabled {
   cursor: default;
-  background: var(--rk-send-disabled);
 }
 .rk-send:focus-visible {
   outline: 2px solid var(--rk-focus);
   outline-offset: 2px;
+}
+/* The regular chat's model and effort pills (ticket 06), first in the box's controls: the host's
+   composer pills (ModelPill, ReasoningPill) at its sizes, in the bounded inks. The model pill
+   gives way first: its name truncates, and under the compact width it is the chevron alone. */
+.rk-chat-pills {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: var(--composer-control-gap, 0.25rem);
+}
+.rk-chat-pill {
+  display: inline-flex;
+  height: var(--composer-control-size, 1.5rem);
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: 0.25rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1rem;
+  color: var(--rk-text-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rk-chat-pill[data-pill='effort'] {
+  flex-shrink: 0;
+}
+.rk-chat-pill[data-compact] {
+  width: var(--composer-control-size, 1.5rem);
+  flex-shrink: 0;
+  justify-content: center;
+  padding: 0;
+}
+.rk-chat-pill:hover:not(:disabled),
+.rk-chat-pill[data-state='open'] {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-chat-pill:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+.rk-chat-pill:focus-visible,
+.rk-steer:focus-visible,
+.rk-queue-send:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rk-pill-caret {
+  width: 0.625rem;
+  height: 0.625rem;
+  flex-shrink: 0;
+  opacity: 0.5;
+}
+.rk-pill-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+.rk-pill-wait {
+  flex-shrink: 0;
+  opacity: 0.5;
+}
+/* The effort menu: the host's options rows (ModelOptionsContent) at its width. A row keeps the
+   host's own ink; the marked level shows its check. */
+.rk-effort-menu {
+  width: 13rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0;
+}
+.rk-effort-label {
+  padding: 0.25rem 0.625rem 0.125rem;
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rk-text-secondary);
+}
+.rk-effort-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+}
+.rk-effort-switch {
+  margin-left: auto;
+}
+/* The host's Refresh models row (dropdownMenuRow). */
+.rk-model-menu .rk-model-refresh {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+}
+/* The model menu's rows the host draws in its faint ink (--ui-text-tertiary): its search hint and
+   its footer (Refresh models, then Add custom model and Edit models), made readable as any Hermes
+   control on a plugin surface is (theme/controls.css); Everforest light drew them at 2.21:1. A
+   highlighted row takes the host's highlight there, and Add custom model keeps the host's full ink
+   while a name is typed for it. */
+:where(.rk-model-menu)
+  :where(.rk-model-refresh, .rk-model-refresh ~ [data-slot='dropdown-menu-item']:not([class~='text-foreground']), [data-slot='dropdown-menu-search'] input) {
+  --rk-host-ink: var(--ui-text-tertiary);
+}
+:where(.rk-model-menu) :where(.rk-model-refresh, .rk-model-refresh ~ [data-slot='dropdown-menu-item']:not([class~='text-foreground'])),
+:where(.rk-model-menu) :where([data-slot='dropdown-menu-search'] input)::placeholder {
+  color: var(--rk-readable);
+}
+.rk-effort-rule {
+  margin: 0.25rem 0;
+  background: var(--ui-stroke-tertiary, var(--ui-stroke-secondary));
+}
+.rk-effort-check {
+  display: inline-grid;
+  margin-left: auto;
+  padding-left: 0.5rem;
+  place-items: center;
+  color: transparent;
+}
+.rk-effort-check[data-on] {
+  color: currentColor;
+}
+/* Steer and Queue, left of the round button while Hermes works and the box has words: the
+   host's ghost icon buttons at the control size. Queue shows while the round button redirects. */
+.rk-steer,
+.rk-queue-send {
+  display: inline-grid;
+  width: var(--composer-control-size, 1.5rem);
+  height: var(--composer-control-size, 1.5rem);
+  flex-shrink: 0;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-steer:hover:not(:disabled),
+.rk-queue-send:hover:not(:disabled) {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-steer:disabled,
+.rk-queue-send:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+/* Files and pictures in Message Hermes (ticket 07), from the regular chat's own measures
+   (context-menu.tsx, attachments.tsx, chat-drop-overlay.tsx): the "+" ghost button left of the
+   field, on the first line as the host keeps it; the Attach menu at the host's width; a pill per
+   file over the field, its Remove on hover or keyboard focus; and the sheet a drag of files shows
+   over the box. A pill whose bytes are gone takes the danger border. */
+.rk-say,
+.rk-reply {
+  position: relative;
+}
+.rk-composer[data-leading] {
+  padding-left: var(--rk-pad-y);
+}
+.rk-composer-leading {
+  display: flex;
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: max(0px, calc((var(--rk-field-font) * 1.5 + 0.5rem - var(--composer-control-size, 1.5rem)) / 2));
+}
+.rk-attach-btn {
+  display: inline-grid;
+  width: var(--composer-control-size, 1.5rem);
+  height: var(--composer-control-size, 1.5rem);
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-attach-btn:hover:not(:disabled),
+.rk-attach-btn[data-state='open'] {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-attach-btn:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+.rk-attach-btn:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 1px;
+}
+.rk-attach-input {
+  display: none;
+}
+.rk-attach-menu {
+  width: 15rem;
+  max-width: calc(100vw - 1rem);
+}
+.rk-attach-label {
+  padding: 0.125rem 0.5rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-secondary);
+}
+.rk-attach-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+.rk-attach-item-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+}
+.rk-attachments-wrap {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.rk-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0.25rem 0.25rem 0;
+  list-style: none;
+}
+.rk-attachment {
+  position: relative;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.rk-attachment-pill {
+  display: flex;
+  max-width: 14rem;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 1rem;
+  background: var(--rk-fill-soft);
+  padding: 0.25rem 0.5rem 0.25rem 0.25rem;
+  color: var(--rk-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.rk-attachment-pill:hover,
+.rk-attachment-pill[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--rk-accent-mark) 45%, var(--ui-stroke-secondary));
+}
+.rk-attachment-pill:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 1px;
+}
+.rk-attachment[data-missing] .rk-attachment-pill {
+  border-color: color-mix(in srgb, var(--rk-danger-text) 55%, transparent);
+}
+.rk-attachment[data-missing] .rk-attachment-tile {
+  color: var(--rk-danger-text);
+}
+.rk-attachment-tile {
+  display: inline-grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 0.5rem;
+  background: var(--rk-fill-soft);
+  color: var(--rk-text-secondary);
+}
+.rk-attachment-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.rk-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-attachment-remove {
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
+  place-items: center;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 999px;
+  background: var(--ui-surface-background, var(--dt-card));
+  padding: 0;
+  color: var(--rk-text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.rk-attachment:hover .rk-attachment-remove,
+.rk-attachment-remove:focus-visible,
+.rk-attachment:focus-within .rk-attachment-remove {
+  opacity: 1;
+}
+.rk-attachment-remove:hover {
+  color: var(--rk-text-primary);
+}
+.rk-attachment-remove:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: 1px;
+}
+@media (hover: none), (pointer: coarse) {
+  .rk-attachment {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+  }
+  .rk-attachment-pill {
+    min-width: 0;
+  }
+  .rk-attachment-remove {
+    position: static;
+    flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    opacity: 1;
+  }
+}
+/* What went with a message, in the queue and the chat: a quiet chip per file. */
+.rk-attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.rk-msg-you .rk-attachment-chips {
+  justify-content: flex-end;
+  max-width: 75%;
+}
+/* A kept reply's files over the field (ticket 11): fixed, so chips where the pills would be. */
+.rk-composer > .rk-attachment-chips {
+  margin: 0;
+  padding: 0.25rem 0.25rem 0;
+}
+.rk-attachment-chip {
+  display: inline-flex;
+  max-width: 12rem;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--ui-stroke-tertiary);
+  border-radius: 999px;
+  padding: 0.0625rem 0.5rem 0.0625rem 0.375rem;
+  color: var(--rk-text-secondary);
+}
+.rk-attachment-chip .rk-attachment-name {
+  font-size: 0.68rem;
+}
+.rk-drop-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border: 1px dashed color-mix(in srgb, var(--dt-composer-ring, var(--foreground)) 55%, transparent);
+  border-radius: var(--radius-2xl, 0.75rem);
+  background: color-mix(in srgb, var(--dt-card) 82%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.rk-drop-sheet[data-over] {
+  opacity: 1;
+}
+.rk-drop-label {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .rk-drop-sheet,
+  .rk-attachment-remove {
+    transition: none;
+  }
+}
+
+/* The host's Queue icon at its small size (iconSize.sm, 14px). */
+.rk-queue-send svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+/* The host's stop glyph: a filled rounded square in the button's own ink. */
+.rk-stop-square {
+  display: block;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 0.1875rem;
+  background: currentColor;
+}
+/* Dictation (ticket 10), as the regular chat's voice controls: the mic is the host's ghost icon
+   button at the control size, held in the primary tint while it records (ACTIVE_ICON_BTN); its
+   stop glyph is .rk-stop-square's. */
+.rk-mic {
+  display: inline-grid;
+  width: var(--composer-control-size, 1.5rem);
+  height: var(--composer-control-size, 1.5rem);
+  flex-shrink: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-mic:hover:not(:disabled) {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-mic[data-active] {
+  background: color-mix(in srgb, var(--dt-primary) 14%, transparent);
+  color: var(--rk-text-primary);
+}
+.rk-mic:disabled {
+  color: var(--rk-text-quaternary);
+  cursor: default;
+}
+.rk-mic:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+/* The strip over the field while the mic is on (the host's VoiceActivity): a dot, what is
+   happening, the time and five bars that follow the voice. */
+.rk-voice {
+  display: flex;
+  height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-xl, 0.75rem);
+  background: var(--ui-row-hover-background);
+  padding: 0 0.625rem 0 0.375rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--rk-text-secondary);
+}
+.rk-voice-mark {
+  display: inline-grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--dt-primary) 14%, transparent);
+  color: var(--rk-text-primary);
+}
+.rk-voice-words {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.rk-voice-title {
+  overflow: hidden;
+  font-weight: 500;
+  color: var(--rk-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-voice-time {
+  flex-shrink: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--rk-text-tertiary);
+}
+.rk-voice-bars {
+  display: flex;
+  height: 1rem;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.1875rem;
+}
+.rk-voice-bar {
+  width: 0.1875rem;
+  border-radius: 9999px;
+  background: var(--rk-text-secondary);
+}
+/* The \`@\` list (ticket 10), as the regular chat's completion drawer: a card just over the box, inset
+   from its left, with a row per reference (its kind's icon, its name and where it is). */
+.rk-mentions {
+  position: absolute;
+  bottom: 100%;
+  left: 0.5rem;
+  z-index: 5;
+  width: 20rem;
+  max-width: calc(100% - 1rem);
+  max-height: min(22rem, calc(100vh - 8rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 0.25rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-2xl, 1rem);
+  background: color-mix(in srgb, var(--dt-card) 96%, transparent);
+  box-shadow: var(--shadow-nous, none);
+  padding: 0.25rem;
+  font-size: var(--conversation-tool-font-size, 0.75rem);
+  color: var(--rk-text-primary);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.rk-mentions-group {
+  padding: 0.125rem 0.5rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-secondary);
+}
+.rk-mentions-wait,
+.rk-mentions-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  color: var(--rk-text-secondary);
+}
+.rk-mentions-empty {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+}
+.rk-mentions-empty code {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--rk-text-primary);
+}
+.rk-mention {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: default;
+}
+.rk-mention:hover,
+.rk-mention[data-highlighted] {
+  --rk-host-fill: var(--ui-bg-tertiary);
+  background: var(--rk-host-fill);
+}
+/* An earlier word's rows while the word's own are on their way: none can be taken. */
+.rk-mentions[aria-busy='true'] .rk-mention {
+  cursor: progress;
+}
+.rk-mention-icon {
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--ref-color, var(--rk-text-secondary));
+}
+.rk-mention-name {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  font-weight: 500;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rk-mention-meta {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rk-text-tertiary);
+}
+/* A tooltip that names its key, as the host's do: the name, the key beside it, and a second line
+   where the control costs something. */
+.rk-key-tip {
+  display: inline-flex;
+  max-width: 16rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+}
+.rk-key-tip-sub {
+  flex-basis: 100%;
 }
 /* Quick replies (#171): a question's choices as numbered rows on the composer's own surface, like
    the question pickers in T3 Code and Claude Code. "Type your own" swaps in the composer. */
@@ -3107,6 +7296,19 @@
 .rk-shine {
   color: var(--rk-text-tertiary);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .rk-voice-bar {
+    transition: height 80ms linear;
+  }
+  .rk-voice-bars:not([data-active]) .rk-voice-bar {
+    animation: rk-voice-wait 1.2s ease-in-out infinite alternate;
+  }
+}
+@keyframes rk-voice-wait {
+  to {
+    opacity: 0.4;
+  }
+}
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .rk-shine {
     background-image:
@@ -3134,29 +7336,184 @@
       0 0;
   }
 }
+/* The slash drawer (ticket 08): the regular chat composer's completion drawer
+   (completion-drawer.tsx, trigger-popover.tsx): a glassy card floating off the box's top edge,
+   inset from its left, over what waits above it. Group headers are small capitals; a row is an
+   icon in its kind's color, the name, and the description in the faint ink. */
+.rk-drawer {
+  position: absolute;
+  bottom: calc(100% + 0.25rem);
+  left: 0.5rem;
+  z-index: 50;
+  width: 20rem;
+  max-width: calc(100% - 1rem);
+  max-height: min(22rem, calc(100vh - 8rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-2xl, 1rem);
+  background: color-mix(in srgb, var(--dt-card) 72%, transparent);
+  -webkit-backdrop-filter: blur(0.75rem) saturate(1.12);
+  backdrop-filter: blur(0.75rem) saturate(1.12);
+  box-shadow: var(--shadow-nous);
+  padding: 0.25rem;
+  font-size: var(--conversation-tool-font-size, 0.8125rem);
+  color: var(--rk-text-primary);
+}
+.rk-drawer-group {
+  user-select: none;
+  padding: 0.5rem 0.5rem 0.125rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--rk-text-tertiary);
+}
+.rk-drawer-group[data-first] {
+  padding-top: 0.125rem;
+}
+.rk-drawer-row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: var(--radius-md, 0.375rem);
+  padding: 0.25rem 0.5rem;
+  cursor: default;
+  user-select: none;
+  text-align: left;
+}
+.rk-drawer-row:hover,
+.rk-drawer-row[data-highlighted] {
+  --rk-host-fill: var(--ui-bg-tertiary);
+  background: var(--rk-host-fill);
+}
+.rk-drawer-icon {
+  display: grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+  /* The host's reference colors: commands act (accent), skills change things (warm). */
+  color: color-mix(in srgb, var(--ui-accent) 82%, var(--rk-text-primary));
+}
+.rk-drawer-icon[data-ref='skill'] {
+  color: color-mix(in srgb, var(--ui-warm, var(--ui-accent)) 82%, var(--rk-text-primary));
+}
+.rk-drawer-name,
+.rk-drawer-about {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25rem;
+}
+.rk-drawer-name {
+  flex-shrink: 1;
+  font-weight: 500;
+  color: var(--rk-text-primary);
+}
+.rk-drawer-about {
+  flex: 1;
+  color: var(--rk-text-tertiary);
+}
+.rk-drawer-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  color: var(--rk-text-tertiary);
+}
+.rk-drawer-empty[data-stack] {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+}
+.rk-drawer-empty-title {
+  color: var(--rk-text-secondary);
+}
+.rk-drawer-mono {
+  font-family: var(--font-mono);
+  color: var(--rk-text-secondary);
+}
+/* What a slash command answered, right above the box until the next command or Close: the
+   regular chat prints it in its transcript in its mono face. */
+.rk-command {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0 0.5rem 0.375rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--rk-composer-fill);
+  padding: 0.25rem 0.25rem 0.375rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+.rk-command-head {
+  display: flex;
+  min-height: 1.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.rk-command-name {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--rk-text-primary);
+}
+.rk-command-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.rk-command-close {
+  display: inline-grid;
+  width: 1.375rem;
+  height: 1.375rem;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md, 0.375rem);
+  background: transparent;
+  padding: 0;
+  color: var(--rk-text-tertiary);
+  cursor: pointer;
+}
+.rk-command-close:hover {
+  background: var(--chrome-action-hover);
+  color: var(--rk-text-primary);
+}
+.rk-command-close:focus-visible {
+  outline: 2px solid var(--rk-focus);
+  outline-offset: -2px;
+}
+.rk-command-text {
+  max-height: min(30vh, 14rem);
+  overflow: auto;
+  margin: 0;
+  padding-right: 0.375rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--rk-text-secondary);
+}
+.rk-command[data-kind='hermes'] .rk-command-text {
+  font-family: inherit;
+}
 `;
 
   // src/task-link/TaskPanel.jsx
   defineStyles(task_link_default);
-  var store = {
-    read(key) {
-      try {
-        return JSON.parse(localStorage.getItem(key) || "null");
-      } catch {
-        return null;
-      }
-    },
-    write(key, value) {
-      try {
-        if (value) localStorage.setItem(key, JSON.stringify(value));
-        else localStorage.removeItem(key);
-      } catch {
-      }
-    }
-  };
-  var newKey = () => globalThis.crypto?.randomUUID?.() ?? `rk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  function useThreadScroll(body, key, count, sent, finished) {
-    const state = useRef({ opened: false, count: 0, sent: null, atBottom: true });
+  function useThreadScroll(body, key, latest, sent, finished2) {
+    const state = useRef(null);
+    useLayoutEffect(() => {
+      state.current = { opened: false, latest: null, sent: null, following: true, range: null };
+      setBehind(false);
+    }, [key]);
+    const sizes = useRef(null);
     const [behind, setBehind] = useState(false);
     const scroller = useCallback(() => {
       for (let node = body.current; node && node !== document.body; node = node.parentElement) {
@@ -3165,69 +7522,111 @@
       }
       return document.scrollingElement;
     }, [body]);
+    const mark2 = useCallback((el) => {
+      const current = state.current;
+      current.range = el.scrollHeight - el.clientHeight;
+      current.following = current.range - el.scrollTop <= FOLLOW_PX;
+      if (current.following) setBehind(false);
+    }, []);
     const toBottom = useCallback(() => {
       const el = scroller();
-      if (el) el.scrollTop = el.scrollHeight;
-      state.current.atBottom = true;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+        state.current.range = el.scrollHeight - el.clientHeight;
+      }
+      state.current.following = true;
       setBehind(false);
     }, [scroller]);
+    const settle = useCallback((scrolled) => {
+      const el = scroller();
+      const current = state.current;
+      if (!el || !current.opened) return;
+      const range = el.scrollHeight - el.clientHeight;
+      const next = followPlan({ following: current.following, range, last: current.range, gap: range - el.scrollTop, scrolled });
+      current.range = range;
+      current.following = next.following;
+      if (next.pin) el.scrollTop = el.scrollHeight;
+      if (next.following) setBehind(false);
+      if (!scrolled) return;
+      session.write(key, next.following ? "end" : Math.round(el.scrollTop));
+      session.write(`${key}:latest`, current.latest);
+    }, [key, scroller]);
+    const watch = useCallback(() => {
+      const watcher = sizes.current;
+      if (!watcher || !body.current) return;
+      for (const node of body.current.children) {
+        if (watcher.seen.has(node)) continue;
+        watcher.seen.add(node);
+        watcher.observer.observe(node);
+      }
+    }, [body]);
     useEffect(() => {
       if (!body.current) return void 0;
       const el = scroller();
       const target = el === document.scrollingElement ? window : el;
-      const onScroll = () => {
-        const now = scroller();
-        if (!now) return;
-        state.current.atBottom = now.scrollHeight - now.scrollTop - now.clientHeight <= FOLLOW_PX;
-        if (state.current.atBottom) setBehind(false);
-        session.write(key, now.scrollTop);
-        session.write(`${key}:rows`, state.current.count);
-      };
+      const onScroll = () => settle(true);
       target.addEventListener("scroll", onScroll, { passive: true });
-      return () => target.removeEventListener("scroll", onScroll);
-    }, [body, key, scroller]);
+      const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => settle(false)) : null;
+      for (const node of /* @__PURE__ */ new Set([el, body.current, body.current.parentElement])) if (node && observer) observer.observe(node);
+      sizes.current = observer ? { observer, seen: /* @__PURE__ */ new WeakSet() } : null;
+      watch();
+      return () => {
+        target.removeEventListener("scroll", onScroll);
+        observer?.disconnect();
+        sizes.current = null;
+      };
+    }, [body, scroller, settle, watch]);
     useLayoutEffect(() => {
+      watch();
       const el = scroller();
       const current = state.current;
-      if (!el || !count) return;
+      if (!el || !latest) return;
+      const at = current.opened || session.read(`${key}:latest`) !== latest ? null : session.read(key);
+      const saved = at == null || at === "end" ? at : Number(at);
       const plan = scrollPlan({
         opened: current.opened,
-        // A place saved earlier holds only while the thread is the one you left: with a new question
-        // or result since, the task opens at the newest message instead.
-        saved: current.opened || session.read(`${key}:rows`) !== count ? null : session.read(key),
+        saved,
         sent: Boolean(sent) && sent !== current.sent,
-        grew: count > current.count,
-        atBottom: current.atBottom,
-        finished
+        newer: latest !== current.latest,
+        following: current.following,
+        finished: finished2
       });
       current.opened = true;
-      current.count = count;
+      current.latest = latest;
       current.sent = sent;
-      if (plan === "bottom") toBottom();
-      else if (plan === "top") el.scrollTop = 0;
-      else if (plan === "restore") {
-        el.scrollTop = session.read(key);
-        current.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
-      } else if (plan === "behind") setBehind(true);
+      if (plan === "bottom" || saved === "end") toBottom();
+      else if (plan === "top" || plan === "restore") {
+        el.scrollTop = plan === "top" ? 0 : saved;
+        mark2(el);
+      } else if (plan === "behind") {
+        session.write(key, Math.round(el.scrollTop));
+        session.write(`${key}:latest`, latest);
+        setBehind(true);
+      }
     });
-    return { behind, jump: toBottom };
+    const jump = () => {
+      toBottom();
+      session.write(key, "end");
+      session.write(`${key}:latest`, state.current.latest);
+    };
+    return { behind, jump };
   }
   var session = {
     read(key) {
       try {
-        const value = sessionStorage.getItem(key);
-        return value == null ? null : Number(value);
+        return sessionStorage.getItem(key);
       } catch {
         return null;
       }
     },
     write(key, value) {
       try {
-        sessionStorage.setItem(key, String(Math.round(value)));
+        sessionStorage.setItem(key, String(value));
       } catch {
       }
     }
   };
+  var SETTLED_READS = 5;
   var PROBLEM_PILLS = {
     sign_in: ["Sign in needed", "muted"],
     wrong_owner: ["Different Hermes", "muted"],
@@ -3244,10 +7643,11 @@
     }
     return null;
   }
-  function TaskConversation({ api, autoFocus, canOpenChat = false, dest, details, earlier = false, footer, headActions = null, hold = null, hostState = null, knownLabels = null, occurrenceRows = null, meta, onClose, onOccurrence, onOpen, onSignIn, onTitle, openFile = null, paused = null, pill, previous = null, queuedLabel, recovery = null, repeating = true, title, upcoming = null }) {
+  function TaskConversation({ api, autoFocus, canOpenChat = false, composerPills: Pills = null, dest, details, earlier = false, footer, headActions = null, hold = null, hostState = null, knownLabels = null, occurrenceRows = null, meta, onClose, onOccurrence, onOpen, onSignIn, onTitle, openFile = null, paused = null, pill, previous = null, queuedLabel, recovery = null, repeating = true, title, upcoming = null }) {
     const { load, attention, refresh, setOccurrence } = useTaskLink(dest, api, onTitle, recovery?.row);
     const view = load.view;
-    const acceptance = useAcceptance(api, refresh);
+    const reread = () => refresh({ of: load.occurrence });
+    const acceptance = useAcceptance(api, reread);
     const receipt = acceptance.forTask(view?.taskId);
     const fetchedLabels = useOccurrenceLabels(api, view, earlier);
     const labels = pickerLabels(knownLabels ? { ...knownLabels, ...fetchedLabels } : fetchedLabels, view);
@@ -3257,7 +7657,12 @@
     const rec = useTaskRecovery(recovery, view);
     const queuedText = queuedLabel ?? (!footer && !onClose ? browserQueuedLabel(view, { recoveryRow: recovery?.row ?? null, occurrenceRows }) ?? void 0 : void 0);
     const boardQueued = !rec && Boolean(queuedText) && (view?.state === "ready" || view?.state === "paused");
-    const behind = !rec && !pill ? hostBehind(view, hostState) : null;
+    const rowRefused = recovery?.row?.accept_refused ?? null;
+    const shownRefusal = view?.state === "result" ? currentRefusal(view.resultRun, rowRefused, attention.entry?.accept_refused, attention.occurrence?.refused) : null;
+    const refusalUnknown = mode === "review" && !shownRefusal && (attention.failed || attention.readFor !== resultKey(view));
+    const staleBoard = Boolean(view && rowRefused) && !(view.state === "result" && currentRefusal(view.resultRun, rowRefused));
+    const boardPill = staleBoard ? null : pill;
+    const behind = !rec && !boardPill ? hostBehind(view, hostState) : null;
     const askedHost = useRef(null);
     useEffect(() => {
       if (!behind) return;
@@ -3270,7 +7675,8 @@
     const live = view ? liveActivity(view, { queued: boardQueued, queuedLabel: queuedText, pausedLabel: paused, boardFooter: Boolean(footer || onClose) }) : null;
     const browserHold = Boolean(held?.blocks) && !footer && !onClose;
     const liveLine = held ?? (rec ? rec.notice : paused && view?.state === "stopped" ? { kind: "notice", label: paused, since: null } : live);
-    const [sent, setSent] = useState(null);
+    const [sentTo, setSent] = useState(null);
+    const sent = sentTo && sentTo.scope === sentScope(view) ? sentTo : null;
     const chatVersion = view ? `${view.taskId}:${view.state}:${view.attempts.length}:${view.comments.length}:${view.resultRun ?? ""}` : null;
     const chatOccurrence = view ? view.selectedOccurrence === view.currentOccurrence ? null : view.selectedOccurrence : dest.occurrence ?? null;
     const chatRead = useTaskChat(
@@ -3282,6 +7688,7 @@
       view?.taskId ?? null
     );
     const readChat = view && chatRead.chat?.taskId === view.taskId ? chatRead.chat : null;
+    const chatFiles = useMemo(() => ({ api, dest, occurrence: chatOccurrence, openFile }), [api, dest, chatOccurrence, openFile]);
     const [standIn, setStandIn] = useState(null);
     const onRecord = Boolean(view) && standIn === chatRead.key;
     const changedAt = useRef(0);
@@ -3299,19 +7706,20 @@
     useEffect(() => setUnfolded(/* @__PURE__ */ new Set()), [newestTurn, chatRead.key]);
     const stops = { verified: new Set((view?.attempts ?? []).filter((attempt) => attempt.stopProgress === "verified" && attempt.request).map((attempt) => attempt.request)), latest: view?.attempts?.[0]?.stopProgress ?? null };
     const partial = chat ? partialResultId(view.attempts, chat.entries, { running: chat.running }) : null;
-    const chatRows = chat ? withBoard(foldRows(chat.entries, { running: chat.running, expanded: unfolded, stops }).map((row) => row.id === partial ? { ...row, partial: true } : row), threadOf(view).filter((item) => item.board).map((item) => ({ ...item, accepted: item.board === "accepted" })), resultTexts(view)) : null;
+    const chatRows = chat ? withBoard(foldRows(chat.entries, { running: chat.running, expanded: unfolded, stops }).map((row2) => row2.id === partial ? { ...row2, partial: true } : row2), threadOf(view).filter((item) => item.board).map((item) => ({ ...item, accepted: item.board === "accepted" })), resultTexts(view)) : null;
     const toggleFold = useCallback((id) => setUnfolded((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     }), []);
-    const resultReady = mode === "review" && !(recovery?.row?.accept_refused ?? attention.occurrence?.refused) && !(receipt?.phase === "failed" && receipt.refused);
+    const resultReady = refusalUnknown ? null : mode === "review" && !shownRefusal && !(receipt?.phase === "failed" && receipt.refused);
     const thread = !view ? [] : chat ? chatThread(chat.entries, { resultReady }) : historyFor(threadOf(view), rec);
     const pending = pendingReply(sent, thread);
     const body = useRef(null);
     const [detailsOpen, setDetailsOpen] = useState(false);
-    const rows = (chatRows ? chatRows.filter((row) => !row.folded).length : thread.length) + (pending ? 1 : 0) + (receipt ? 1 : 0);
+    const shownRows = chatRows ? chatRows.filter((row2) => !row2.folded) : thread;
+    const extraRows = (pending ? 1 : 0) + (receipt ? 1 : 0);
     const chatSettled = Boolean(chat) && !chat.running && (chat.entries.at(-1)?.at ?? 0) >= (liveLine?.since ?? Infinity);
     const shownLive = liveLine?.kind === "working" && (chat?.running || chatSettled || stops.latest === "stopping" && chat?.entries?.length) ? null : liveLine;
     const wasRunning = useRef(false);
@@ -3319,6 +7727,16 @@
       if (wasRunning.current && readChat && !readChat.running) void refresh({ quiet: true });
       wasRunning.current = Boolean(readChat?.running);
     }, [readChat?.running]);
+    const settledPast = useRef({ since: null, reads: 0 });
+    const workingPast = view?.state === "active" && chatSettled;
+    useEffect(() => {
+      if (!workingPast) return;
+      const since = liveLine?.since ?? null;
+      if (settledPast.current.since !== since) settledPast.current = { since, reads: 0 };
+      if (settledPast.current.reads >= SETTLED_READS) return;
+      settledPast.current.reads += 1;
+      void refresh({ quiet: true });
+    }, [workingPast, chatRead.asked]);
     const waitingForChat = Boolean(view) && !onRecord && (chatRead.phase === "loading" || chatRead.phase === "failed" || Boolean(chatRead.chat) && !readChat);
     useEffect(() => {
       if (!waitingForChat) return void 0;
@@ -3326,12 +7744,10 @@
       return () => clearTimeout(timer);
     }, [waitingForChat, chatRead.key]);
     const threadShown = !waitingForChat;
-    const scroll = useThreadScroll(body, scrollKey(dest, view?.selectedOccurrence ?? null), view ? rows : 0, receipt ? `receipt:${receipt.phase}` : sent, !mode);
-    const occurrenceRefused = attention.occurrence?.refused ?? null;
-    const refusedRow = view?.state === "result" ? recovery?.row?.accept_refused ?? occurrenceRefused : null;
-    const refusal = receipt?.phase === "failed" && receipt.refused ? receipt.message : refusedRow?.reason ?? null;
-    const refusedPill = acceptRefusedPill(refusedRow ?? (view?.state === "result" && receipt?.phase === "failed" && receipt.refused ? { reason: receipt.message } : null));
-    const retryRec = refusal && refusedRow ? { action: "retry", control: "retry", runId: refusedRow.run_id, row: recovery?.row ?? null, occurrenceKey: recovery?.row ? null : attention.occurrence?.key ?? null, occupied: false } : null;
+    const scroll = useThreadScroll(body, scrollKey(dest, view?.selectedOccurrence ?? null), view && threadShown && shownRows.length + extraRows ? threadLatest(shownRows, extraRows) : null, receipt ? `receipt:${receipt.phase}` : sent, !mode && view?.state !== "active");
+    const refusal = receipt?.phase === "failed" && receipt.refused ? receipt.message : shownRefusal?.reason ?? null;
+    const refusedPill = acceptRefusedPill(shownRefusal ?? (view?.state === "result" && receipt?.phase === "failed" && receipt.refused ? { reason: receipt.message } : null));
+    const retryRec = refusal && shownRefusal ? { action: "retry", control: "retry", runId: shownRefusal.run_id, row: recovery?.row ?? null, occurrenceKey: recovery?.row ? null : attention.occurrence?.key ?? null, occupied: false } : null;
     const receiptLine = !receipt && refusal ? /* @__PURE__ */ jsx("div", { className: "rk-tl-notice", role: "status", children: /* @__PURE__ */ jsx("span", { children: refusal }) }) : receipt && (receipt.phase === "failed" ? /* @__PURE__ */ jsx("div", { className: "rk-tl-notice", role: "alert", children: /* @__PURE__ */ jsx("span", { children: receipt.message }) }) : /* @__PURE__ */ jsx("div", { role: "status", children: /* @__PURE__ */ jsx(ActivityLine, { glyph: receipt.phase === "confirmed" ? "check" : void 0, label: receipt.message }) }));
     const choose = (id) => {
       const next = id === view?.currentOccurrence ? null : id;
@@ -3350,13 +7766,13 @@
     const shownFor = useRef(openFor);
     shownFor.current = openFor;
     useEffect(() => setOpenNotice(null), [openFor]);
-    const openChat = async () => {
+    const openChat = async (draft = null, expect = null) => {
       const asked = openFor;
       setOpening(true);
       setOpenNotice(null);
       let notice = null;
       try {
-        notice = await onOpen({ shown: view?.selectedOccurrence ?? null, chatOccurrence, taskId: view?.taskId ?? null });
+        notice = await onOpen({ shown: view?.selectedOccurrence ?? null, chatOccurrence, taskId: view?.taskId ?? null, draft, expect });
       } finally {
         if (mounted.current) {
           setOpening(false);
@@ -3367,6 +7783,18 @@
     const ask = partial && onOpen && canOpenChat && chat.session ? () => void openChat() : null;
     const chatMissing = Boolean(view) && chatRead.missing && chatRead.chat === null;
     const openButton = onOpen && (dest.url || canOpenChat && (readChat?.session || chatMissing)) ? /* @__PURE__ */ jsx(Button, { className: "rk-tl-open", disabled: opening, onClick: () => void openChat(), size: "xs", variant: "ghost", children: "Open in Hermes" }) : null;
+    const chatLanded = chatRead.phase === "ready";
+    const say = Boolean(view) && !mode && !view.historical && view.actions.includes("say") && !(chatLanded && !chatRead.chat) && !held?.blocks && !rec;
+    const boardFoot = !mode && Boolean(footer || recovery);
+    const boardActions = /* @__PURE__ */ jsx(TaskViewContext.Provider, { value: view, children: /* @__PURE__ */ jsx(AskForChangesContext.Provider, { value: ask, children: footer }) });
+    const pinned = view ? view.occurrences.length ? view.selectedOccurrence : chatOccurrence : null;
+    const pills = Pills && view && readChat ? /* @__PURE__ */ jsx(Pills, { api, chat: readChat.session ?? null, dest, occurrence: pinned, running: Boolean(readChat.running) }, view.taskId) : null;
+    const openWith = onOpen && (dest.url || canOpenChat) ? (draft, expect) => void openChat(draft, expect) : null;
+    const sayBox = say ? /* @__PURE__ */ jsx(ChatSay, { api, asked: chatLanded ? chatRead.asked : void 0, autoFocus, beside: boardFoot ? boardActions : null, chat: readChat, chatId: readChat?.id ?? null, dest, occurrence: chatOccurrence, onOpenChat: openWith, opening, pills, pinned, taskId: view.taskId }, view.taskId) : null;
+    const statePill = receipt?.phase === "saving" || receipt?.phase === "confirmed" && mode ? /* @__PURE__ */ jsx(StatusPill, { label: "Accepted", tone: "done" }) : refusedPill ? /* @__PURE__ */ jsx(StatusPill, { ...refusedPill }) : rec ? /* @__PURE__ */ jsx(RecoveryPill, { rec }) : boardPill ?? (browserHold ? /* @__PURE__ */ jsx(StatusPill, { label: held.pill, tone: held.kind === "held" ? "attention" : "muted" }) : boardQueued ? /* @__PURE__ */ jsx(StatusPill, { label: queuedText, tone: "agent" }) : behind ? /* @__PURE__ */ jsx(StatusPill, { ...stateInfo(behind) }) : pillFor(load));
+    const lastPill = useRef(null);
+    if (!refusalUnknown) lastPill.current = { taskId: view?.taskId ?? null, pill: statePill };
+    const headerPill = refusalUnknown ? lastPill.current?.taskId === view.taskId ? lastPill.current.pill : boardPill : statePill;
     const end = headActions || openButton ? /* @__PURE__ */ jsxs(Fragment2, { children: [
       headActions,
       openButton
@@ -3398,7 +7826,7 @@
             )
           ] }) : null,
           onClose,
-          pill: receipt?.phase === "saving" || receipt?.phase === "confirmed" && mode ? /* @__PURE__ */ jsx(StatusPill, { label: "Accepted", tone: "done" }) : refusedPill ? /* @__PURE__ */ jsx(StatusPill, { ...refusedPill }) : rec ? /* @__PURE__ */ jsx(RecoveryPill, { rec }) : pill ?? (browserHold ? /* @__PURE__ */ jsx(StatusPill, { label: held.pill, tone: held.kind === "held" ? "attention" : "muted" }) : boardQueued ? /* @__PURE__ */ jsx(StatusPill, { label: queuedText, tone: "agent" }) : behind ? /* @__PURE__ */ jsx(StatusPill, { ...stateInfo(behind) }) : pillFor(load)),
+          pill: headerPill,
           title
         }
       ),
@@ -3411,19 +7839,19 @@
         ] }),
         load.phase === "loading" && /* @__PURE__ */ jsx("div", { className: "rk-tl-loading", children: /* @__PURE__ */ jsx(Loader, { className: "rk-tl-loader", label: "Loading task" }) }),
         load.phase === "problem" && /* @__PURE__ */ jsx(LinkProblem, { kind: load.problem, onRetry: () => void refresh(), onSignIn }),
-        view && previous && /* @__PURE__ */ jsx(EarlierRun, { api, dest, previous }),
+        view && previous && /* @__PURE__ */ jsx(EarlierRun, { api, dest, openFile, previous }),
         view && (view.historical || earlier ? (
           // An earlier occurrence's run, grouped under its date by one hairline, then the one shown.
           /* @__PURE__ */ jsxs(Fragment2, { children: [
             /* @__PURE__ */ jsxs("section", { "aria-label": earlierLabel(labels[view.selectedOccurrence]?.date ?? (typeof earlier === "string" ? earlier : null), repeating), className: "rk-tl-history", children: [
               /* @__PURE__ */ jsx(ActivityLine, { glyph: "calendar", label: earlierLabel(labels[view.selectedOccurrence]?.date ?? (typeof earlier === "string" ? earlier : null), repeating) }),
-              threadShown && /* @__PURE__ */ jsx(Thread, { chat: chatRows, items: thread, live: shownLive, onToggle: toggleFold, pending, skew: chat?.skew }),
+              threadShown && /* @__PURE__ */ jsx(Thread, { chat: chatRows, files: chatFiles, items: thread, live: shownLive, onToggle: toggleFold, pending, skew: chat?.skew }),
               receiptLine
             ] }),
             upcoming && /* @__PURE__ */ jsx(ActivityLine, { glyph: "circle-large-outline", label: upcoming })
           ] })
         ) : /* @__PURE__ */ jsxs(Fragment2, { children: [
-          threadShown && /* @__PURE__ */ jsx(Thread, { chat: chatRows, items: thread, live: shownLive, onToggle: toggleFold, pending, skew: chat?.skew }),
+          threadShown && /* @__PURE__ */ jsx(Thread, { chat: chatRows, files: chatFiles, items: thread, live: shownLive, onToggle: toggleFold, pending, skew: chat?.skew }),
           /* @__PURE__ */ jsx(Arrival, { items: thread, ready: resultReady, scope: view ? scrollKey(dest, view.selectedOccurrence ?? null) : null }),
           receiptLine,
           upcoming && /* @__PURE__ */ jsx(ActivityLine, { glyph: "circle-large-outline", label: upcoming })
@@ -3436,8 +7864,9 @@
         held.kind === "held" ? " Stop it in Hermes on your Mac." : inputMode(view) === "reply" ? " You can reply once it's back." : ""
       ] }) }),
       heldOnBoard && !browserHold && !footer && !onClose && /* @__PURE__ */ jsx("div", { className: "rk-task-foot", children: /* @__PURE__ */ jsx("p", { className: "rk-composer-note", role: "note", children: "This one needs an answer on the board in Hermes on your Mac." }) }),
-      !mode && (footer || recovery) && /* @__PURE__ */ jsxs("div", { className: "rk-task-foot rk-tl-board-foot", children: [
-        /* @__PURE__ */ jsx(TaskViewContext.Provider, { value: view, children: /* @__PURE__ */ jsx(AskForChangesContext.Provider, { value: ask, children: footer }) }),
+      sayBox && !boardFoot && /* @__PURE__ */ jsx("div", { className: "rk-task-foot", children: sayBox }),
+      boardFoot && /* @__PURE__ */ jsxs("div", { className: "rk-task-foot rk-tl-board-foot", children: [
+        sayBox ?? boardActions,
         recovery && !mode && /* @__PURE__ */ jsx(
           RecoveryActions,
           {
@@ -3462,26 +7891,32 @@
             api,
             attention,
             autoFocus,
+            carryFrom: draftKey(dest, chatOccurrence, "say"),
             dest,
             mode,
-            onRefresh: refresh,
+            onRefresh: reread,
             openFile,
             accepting: receipt?.phase === "saving" || receipt?.phase === "confirmed",
             refused: Boolean(refusal),
-            catchingUp: chatBehind,
+            catchingUp: chatBehind || refusalUnknown,
             retry: retryRec,
-            onRetried: () => acceptance.clear(view.taskId),
+            onRetried: () => {
+              acceptance.clear(view.taskId);
+              window.dispatchEvent(new CustomEvent("rk:attention-refresh"));
+              window.dispatchEvent(new CustomEvent("rk:task-changed"));
+            },
             onAccept: () => acceptance.accept(view.taskId, {
               task: recovery?.row,
               occurrence: attention.occurrence,
               occurrenceTaskId: attention.entry?.task_id,
               shown: view.resultRun
             }),
-            onSent: (what, text) => {
+            onSent: (what, text, files) => {
               acceptance.clear(view.taskId);
-              setSent(sentReply(text, thread));
+              setSent({ ...sentReply(text, thread, files), scope: sentScope(view) });
             },
             onSignIn,
+            pills,
             view
           },
           `${view.selectedOccurrence}:${mode}`
@@ -3489,43 +7924,65 @@
       ] })
     ] });
   }
-  function Thread({ chat = null, items, live, onToggle, pending, skew }) {
+  function Thread({ chat = null, files = null, items, live, onToggle, pending, skew }) {
     if (!(chat ? chat.length : items.length) && !live && !pending) return /* @__PURE__ */ jsx(ActivityLine, { label: "Nothing here yet" });
-    return /* @__PURE__ */ jsxs("ol", { className: "rk-thread", children: [
-      chat && /* @__PURE__ */ jsx(ChatRows, { board: (row) => /* @__PURE__ */ jsx(ActivityLine, { at: row.at, glyph: row.glyph, label: row.label, meta: row.meta }), onToggle, rows: chat, skew }),
+    return /* @__PURE__ */ jsxs("ol", { className: "rk-thread", tabIndex: -1, children: [
+      chat && /* @__PURE__ */ jsx(ChatRows, { board: (row2) => /* @__PURE__ */ jsx(ActivityLine, { at: row2.at, glyph: row2.glyph, label: row2.label, meta: row2.meta }), files, onToggle, rows: chat, skew }),
       !chat && items.map(
-        (item, index) => item.type === "activity" ? /* @__PURE__ */ jsx("li", { children: /* @__PURE__ */ jsx(ActivityLine, { at: item.at, glyph: item.glyph, label: item.label, meta: item.meta }) }, index) : item.type === "you" ? /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-you", tabIndex: -1, children: [
-          /* @__PURE__ */ jsx(TurnLabel, { at: item.at, who: item.asks === "changes" ? "You \xB7 Asked for changes" : "You" }),
-          /* @__PURE__ */ jsx("div", { className: "rk-user-bubble", children: /* @__PURE__ */ jsx(MessageTextContent, { media: false, text: item.text }) })
-        ] }, index) : /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-hermes", "data-current": item.current || void 0, "data-from": item.type, children: [
-          /* @__PURE__ */ jsx(TurnLabel, { at: item.at, who: item.type === "comment" ? "Comment" : ROUND[item.round] ?? "Hermes" }),
-          /* @__PURE__ */ jsx("div", { className: "rk-msg-prose", "data-slot": "aui_assistant-message-content", children: /* @__PURE__ */ jsx(MessageTextContent, { text: item.text }) })
-        ] }, index)
+        (item, index) => item.type === "activity" ? /* @__PURE__ */ jsx("li", { children: /* @__PURE__ */ jsx(ActivityLine, { at: item.at, glyph: item.glyph, label: item.label, meta: item.meta }) }, index) : /* @__PURE__ */ jsx(RecordMessage, { files, item }, index)
       ),
       pending && /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-you", "data-pending": "true", children: [
         /* @__PURE__ */ jsx("div", { className: "rk-msg-label", children: "You \xB7 Sending" }),
-        /* @__PURE__ */ jsx("div", { className: "rk-user-bubble", children: /* @__PURE__ */ jsx(MessageTextContent, { media: false, text: pending }) })
+        (pending.text || !pending.attachments.length) && /* @__PURE__ */ jsx("div", { className: "rk-user-bubble", children: /* @__PURE__ */ jsx(MessageTextContent, { media: false, previewOnly: true, text: pending.text }) }),
+        /* @__PURE__ */ jsx(AttachmentChips, { items: pending.attachments })
       ] }),
       live && /* @__PURE__ */ jsx("li", { children: /* @__PURE__ */ jsx(LiveActivity, { live }) })
     ] });
   }
-  function EarlierRun({ api, dest, previous }) {
-    const [view, setView] = useState(null);
+  function RecordMessage({ files, item }) {
+    const said2 = item.said ?? null;
+    const named = useMessageFiles(said2 ? { id: said2.id, text: said2.text, files: said2.files, inert: said2.inert } : { id: "record", text: item.text, inert: true }, said2 ? files : null);
+    if (item.type === "you") {
+      return /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-you", ref: named.ref, tabIndex: -1, ...named.on, children: [
+        /* @__PURE__ */ jsx(TurnLabel, { at: item.at, who: item.asks === "changes" ? "You \xB7 Asked for changes" : "You" }),
+        (item.text || !item.attachments?.length) && /* @__PURE__ */ jsx("div", { className: "rk-user-bubble", children: /* @__PURE__ */ jsx(MessageTextContent, { media: false, previewOnly: named.inert, text: named.text }) }),
+        /* @__PURE__ */ jsx(AttachmentChips, { items: item.attachments }),
+        named.preview
+      ] });
+    }
+    return /* @__PURE__ */ jsxs("li", { className: "rk-msg rk-msg-hermes", "data-current": item.current || void 0, "data-from": item.type, ref: named.ref, ...named.on, children: [
+      /* @__PURE__ */ jsx(TurnLabel, { at: item.at, who: item.type === "comment" ? "Comment" : ROUND[item.round] ?? "Hermes" }),
+      /* @__PURE__ */ jsxs("div", { className: "rk-msg-prose", "data-slot": "aui_assistant-message-content", children: [
+        /* @__PURE__ */ jsx(MessageTextContent, { previewOnly: named.inert, text: named.text }),
+        named.preview
+      ] })
+    ] });
+  }
+  function EarlierRun({ api, dest, openFile, previous }) {
+    const [run, setRun] = useState(null);
     useEffect(() => {
       let live = true;
-      api.get(resolverPath(dest, previous.key)).then((response) => {
-        const read = taskView(response);
-        if (live && read.kind === "resolved") setView(read);
+      let timer = null;
+      const late = new Promise((resolve) => {
+        timer = setTimeout(resolve, CONTROLS_WAIT_MS, null);
+      });
+      const chat = Promise.race([api.get(chatPath(dest, previous.key)).catch(() => null), late]);
+      Promise.all([api.get(resolverPath(dest, previous.key)), chat]).then(([response, said2]) => {
+        const view = taskView(response);
+        if (live && view.kind === "resolved") setRun({ view, entries: chatOf(said2, view.taskId)?.entries ?? null });
       }).catch(() => {
       });
       return () => {
         live = false;
+        clearTimeout(timer);
       };
     }, [api, dest, previous.key]);
-    if (!view) return null;
+    const files = useMemo(() => ({ api, dest, occurrence: previous.key, openFile }), [api, dest, previous.key, openFile]);
+    const items = useMemo(() => run ? recordFiles(threadOf(run.view), run.entries) : null, [run]);
+    if (!run) return null;
     return /* @__PURE__ */ jsxs("section", { "aria-label": `Earlier run \xB7 ${previous.date}`, className: "rk-tl-history", children: [
       /* @__PURE__ */ jsx(ActivityLine, { glyph: "calendar", label: `Earlier run \xB7 ${previous.date}` }),
-      /* @__PURE__ */ jsx(Thread, { items: threadOf(view), live: liveActivity(view) })
+      /* @__PURE__ */ jsx(Thread, { files, items, live: liveActivity(run.view) })
     ] });
   }
   function ActivityLine({ at, glyph, label, live = false, meta }) {
@@ -3537,11 +7994,11 @@
     ] });
   }
   function Arrival({ items, ready, scope }) {
-    const seen = useRef({ scope: null, count: 0, ready: false });
+    const seen = useRef({ scope: null, count: 0, ready: null });
     const [said2, setSaid] = useState("");
     useEffect(() => {
       const was = seen.current;
-      seen.current = { scope, count: items.length, ready };
+      seen.current = { scope, count: items.length, ready: ready ?? (was.scope === scope && was.ready != null ? false : null) };
       const line = arrivalLine(was, { scope, count: items.length, items, ready });
       if (line != null) setSaid(line);
     }, [scope, items.length, ready]);
@@ -3623,13 +8080,40 @@
       /* @__PURE__ */ jsx(Codicon, { name: "chevron-down", size: "0.7rem" })
     ] });
   }
-  function Composer({ api, attention, autoFocus, dest, mode, onRefresh, onSent, onSignIn, openFile, view, accepting, catchingUp = false, onAccept, onRetried, refused = false, retry = null }) {
+  var FILE_GONE2 = "A file in the box is gone. Remove it and add it again.";
+  var notAdded = (name) => `${attachmentName(name)} couldn't be added.`;
+  var REPLY_GONE = "That reply's file is gone. Your draft is kept.";
+  var CHANGED = "The task changed. Your draft is kept.";
+  var draftOf2 = (saved) => saved?.text || saved?.files?.length ? { text: saved.text ?? "", ...saved.files?.length ? { files: saved.files } : {} } : null;
+  var receiptOf = (saved) => {
+    if (!saved?.key) return null;
+    const sentFiles = restoredFiles(saved.sentFiles);
+    return { key: saved.key, token: saved.token, text: saved.sent ?? saved.text, ...sentFiles.length ? { files: sentFiles } : {}, ...saved.choice ? { choice: true } : {}, seen: saved.seen ?? 0 };
+  };
+  var idsOf = (files) => (files ?? []).map((item) => item.id).join("\n");
+  var sameDraft2 = (draft, sent) => String(draft?.text ?? "").trim() === sent.text && idsOf(draft?.files) === idsOf(sent.files);
+  var sentScope = (view) => view ? `${view.taskId}:${view.selectedOccurrence ?? ""}` : null;
+  function Composer({ api, attention, autoFocus, carryFrom = null, dest, mode, onRefresh, onSent, onSignIn, openFile, pills = null, view, accepting, catchingUp = false, onAccept, onRetried, refused = false, retry = null }) {
     const storageKey = draftKey(dest, view.selectedOccurrence, mode);
-    const [text, setText] = useState(() => store.read(storageKey)?.text ?? "");
-    const [submission, setSubmission] = useState(() => {
-      const saved = store.read(storageKey);
-      return saved?.key ? { key: saved.key, token: saved.token, text: saved.sent ?? saved.text, seen: saved.seen ?? 0 } : null;
+    const [carried] = useState(() => {
+      const own = store.read(storageKey);
+      if (!carryFrom || own?.text || own?.files?.length) return null;
+      const said2 = store.read(carryFrom);
+      return said2?.taskId === view.taskId && (said2.text?.trim() || said2.files?.length) ? { text: said2.text ?? "", files: restoredFiles(said2.files) } : null;
     });
+    const [held, setHeld] = useState(() => carried !== null && Boolean(store.read(storageKey)?.key));
+    const [text, setText] = useState(() => carried !== null && !held ? carried.text : store.read(storageKey)?.text ?? "");
+    const [files, setFiles] = useState(() => carried && !held ? carried.files : restoredFiles(store.read(storageKey)?.files));
+    const [blobs, setBlobs] = useState(() => /* @__PURE__ */ new Map());
+    const [reading, setReading] = useState(0);
+    const [lent, setLent] = useState(carried !== null && !held);
+    const take = () => {
+      if (!lent) return;
+      setLent(false);
+      const said2 = store.read(carryFrom);
+      if (said2?.taskId === view.taskId && said2.text === text && idsOf(said2.files) === idsOf(files)) store.write(carryFrom, said2.rows?.length || said2.edit || said2.parked?.length ? { ...said2, text: "", files: void 0 } : null);
+    };
+    const [submission, setSubmission] = useState(() => receiptOf(store.read(storageKey)));
     const [sending, setSending] = useState(null);
     const [notice, setNotice] = useState(null);
     const field = useRef(null);
@@ -3637,64 +8121,201 @@
     const canAccept = mode === "review" && view.actions.includes("accept") && !(dest.occurrence && attention.loading);
     const replaying = Boolean(submission?.key && submission.token === attention.token);
     const reply = mode === "reply";
-    const action = reply ? "reply" : "request_changes";
-    const shown = replaying ? submission.text : text;
-    const empty = !shown.trim();
+    const boxMode = composerMode({ input: mode });
+    const table2 = COMPOSER_MODES[boxMode];
+    const copy = useComposerCopy();
+    const shown2 = replaying ? submission.text : text;
+    const shownFiles = replaying ? submission.files ?? [] : files;
+    const empty = !shown2.trim() && !shownFiles.length;
     const [typingFor, setTypingFor] = useState(null);
     const typing = Boolean(typingFor) && typingFor === attention.token;
-    const [picked, setPicked] = useState(null);
+    const [picked2, setPicked] = useState(null);
     const [answered, setAnswered] = useState(null);
     const picker = quickPicker({
       choices: reply ? offeredChoices(attention.entry) : null,
       typing,
-      draft: text,
+      draft: lent ? "" : text,
+      attached: files.length > 0,
       replay: replaying ? submission.text : null,
-      picked: picked?.token === attention.token ? picked.text : null,
+      picked: picked2?.token === attention.token ? picked2.text : null,
       sending: Boolean(sending),
       sent: Boolean(answered) && answered === attention.token,
       failed: Boolean(notice),
       ready: Boolean(ready)
     });
     const boxShown = !picker || picker.own.open;
+    const adopted = useRef(null);
     useEffect(() => {
-      const settled = settledSubmission(submission, attention.token, text, threadOf(view));
+      const taken = adopted.current?.key && adopted.current.key === submission?.key ? adopted.current : null;
+      if (taken && attention.token === submission.token) taken.seen = true;
+      const settled = !sending && (!taken || taken.seen) && settledSubmission(submission, attention.token, text, threadOf(view), files);
       if (!settled) return;
-      setSubmission(null);
-      if (settled.clear) setText("");
-    }, [submission, attention.token, text, view]);
+      settle(submission.key, (saved) => settled.clear && !submission.choice && sameDraft2(saved, submission));
+    }, [submission, attention.token, text, view, files, sending]);
+    useEffect(() => {
+      if (!held || submission) return;
+      setHeld(false);
+      if (text || files.length) return;
+      setText(carried.text);
+      setFiles(carried.files);
+      setLent(true);
+    }, [held, submission, text, carried, files]);
     useEffect(() => {
       if (autoFocus || typing) field.current?.focus({ preventScroll: true });
     }, [autoFocus, typing]);
+    const kept = (own, sub, borrowed = lent) => {
+      const draft = borrowed ? [] : restoredFiles(files);
+      const saved = sub ? { key: sub.key, token: sub.token, sent: sub.text, ...sub.files?.length ? { sentFiles: sub.files } : {}, ...sub.choice ? { choice: true } : {}, seen: sub.seen ?? 0 } : {};
+      return own || sub || draft.length ? { text: own, ...draft.length ? { files: draft } : {}, ...saved } : null;
+    };
     useEffect(() => {
-      const saved = submission ? { key: submission.key, token: submission.token, sent: submission.text, seen: submission.seen ?? 0 } : {};
-      store.write(storageKey, text || submission ? { text, ...saved } : null);
-    }, [storageKey, text, submission]);
-    const send = async (what, said2 = text) => {
+      store.write(storageKey, kept(lent ? "" : text, submission));
+      for (const item of files) unsaved.current.delete(item.id);
+    }, [storageKey, text, submission, lent, files]);
+    const settle = (key, clear) => {
+      const saved = store.read(storageKey);
+      const left = saved?.key === key ? clear(saved) ? null : draftOf2(saved) : saved;
+      if (saved?.key === key) store.write(storageKey, left);
+      adopted.current = left?.key ? { key: left.key, previousToken: attention.token, seen: false } : null;
+      setSubmission(receiptOf(left));
+      if (!latest.current.lent || left?.text || left?.files?.length) setFiles((current) => idsOf(current) === idsOf(left?.files) ? current : restoredFiles(left?.files));
+      if (left?.text || left?.files?.length || !latest.current.lent) {
+        setLent(false);
+        setText(left?.text ?? "");
+      }
+      return left;
+    };
+    useEffect(() => {
+      const ids = [...heldIds(files, submission ? [submission] : [])];
+      if (!ids.length) return;
+      let live = true;
+      void Promise.all(ids.map((id) => bytes().get(id).catch(() => null))).then((found) => {
+        if (!live) return;
+        setBlobs((current) => new Map([...current, ...ids.flatMap((id, at) => found[at] ? [[id, found[at]]] : [])]));
+        const gone = new Set(ids.filter((_, at) => !found[at]));
+        if (gone.size) setFiles((current) => current.map((item) => gone.has(item.id) ? { ...item, missing: true } : item));
+      });
+      return () => {
+        live = false;
+      };
+    }, []);
+    const heldAttachments = useMemo(() => heldIds(files, submission ? [submission] : []), [files, submission]);
+    useAttachmentHold(heldAttachments, blobs, setBlobs);
+    const latest = useRef(null);
+    latest.current = { files, blobs, text: lent ? "" : text, lent };
+    const adding = useRef(Promise.resolve());
+    const open = useRef(true);
+    const unsaved = useRef(/* @__PURE__ */ new Set());
+    useEffect(() => {
+      open.current = true;
+      return () => {
+        open.current = false;
+        if (unsaved.current.size) void bytes().drop([...unsaved.current]);
+      };
+    }, []);
+    const reads = useRef(0);
+    const readFor = (change) => {
+      reads.current += change;
+      setReading(reads.current);
+    };
+    const refuse = (text2) => {
+      if (!open.current) return;
+      setQueued(null);
+      setNotice({ tone: "danger", text: text2 });
+    };
+    const addFiles = (incoming) => {
+      take();
+      readFor(1);
+      adding.current = adding.current.then(async () => {
+        if (!open.current) return;
+        const sniffed = await Promise.all(
+          incoming.map(async (file) => {
+            try {
+              return { file, picture: pictureOf(new Uint8Array(await file.slice(0, 16).arrayBuffer())) };
+            } catch {
+              return { file, unreadable: true };
+            }
+          })
+        );
+        if (!open.current) return;
+        const readable = sniffed.filter((entry) => !entry.unreadable);
+        const { take: taken, refusal } = admit(latest.current.files, readable.map((entry) => entry.file));
+        const added = taken.map((at) => {
+          const { file, picture } = readable[at];
+          return { item: { id: newKey(), kind: picture ? "image" : "file", name: attachmentName(file.name, picture), size: file.size, type: picture?.type ?? file.type ?? "" }, file };
+        });
+        const wrote = await Promise.allSettled(added.map(({ item, file }) => bytes().put(item.id, file)));
+        const stored2 = added.filter((_, at) => wrote[at].status === "fulfilled");
+        if (!open.current) {
+          if (stored2.length) void bytes().drop(stored2.map(({ item }) => item.id));
+          return;
+        }
+        stored2.forEach(({ item }) => unsaved.current.add(item.id));
+        const fresh = new Map(latest.current.blobs);
+        stored2.forEach(({ item, file }) => fresh.set(item.id, file));
+        latest.current = { ...latest.current, files: [...latest.current.files, ...stored2.map(({ item }) => item)], blobs: fresh };
+        setBlobs(fresh);
+        setFiles(latest.current.files);
+        const lost = sniffed.find((entry) => entry.unreadable)?.file ?? added.find((_, at) => wrote[at].status === "rejected")?.file;
+        if (refusal || lost) refuse(refusal ?? notAdded(lost.name));
+        field.current?.focus({ preventScroll: true });
+      }).catch(() => refuse(notAdded(incoming[0]?.name))).finally(() => readFor(-1));
+    };
+    const removeFile = (item) => {
+      take();
+      setFiles((current) => current.filter((entry) => entry.id !== item.id));
+      setNotice((current) => current?.text === FILE_GONE2 ? null : current);
+      field.current?.focus({ preventScroll: true });
+    };
+    const bodiesOf = async (going) => {
+      const out = [];
+      const gone = /* @__PURE__ */ new Set();
+      for (const item of going) {
+        const blob = latest.current.blobs.get(item.id) ?? await bytes().get(item.id).catch(() => null);
+        const data = blob ? await dataUrl(blob).catch(() => null) : null;
+        if (data) out.push({ kind: item.kind, name: item.name, data });
+        else gone.add(item.id);
+      }
+      return gone.size ? { gone } : { attachments: out };
+    };
+    const send = async (what, choice = null) => {
       if (sending || accepting) return;
       if (what === "accept") return catchingUp ? void 0 : onAccept();
+      const taken = adopted.current;
+      if (taken && taken.key === submission?.key && !taken.seen && attention.token === taken.previousToken && attention.token !== submission.token) {
+        return setNotice({ tone: "danger", text: CHANGED });
+      }
       setNotice(null);
+      const going = choice === null && !replaying ? files : [];
+      const aside = replaying ? Boolean(submission.choice) : choice !== null;
+      if (going.some((item) => item.missing)) return setNotice({ tone: "danger", text: FILE_GONE2 });
       setSending(what);
-      const made = nextSubmission(submission, attention.token, said2, newKey);
-      const payload = { ...made, seen: made.seen ?? sentReply(made.text, threadOf(view)).seen };
+      const said2 = choice ?? text;
+      const boxed = choice === null && !replaying;
+      if (boxed) take();
+      const made = nextSubmission(submission, attention.token, said2, newKey, going);
+      const carried2 = made.files?.length ? await bodiesOf(made.files) : { attachments: null };
+      if (carried2.gone) {
+        const left = made === submission ? settle(made.key, () => false) : { files };
+        setFiles((current) => current.map((item) => carried2.gone.has(item.id) ? { ...item, missing: true } : item));
+        setSending(null);
+        return setNotice({ tone: "danger", text: (left?.files ?? []).some((item) => carried2.gone.has(item.id)) ? FILE_GONE2 : REPLY_GONE });
+      }
+      const payload = { ...made, ...aside ? { choice: true } : {}, seen: made.seen ?? sentReply(made.text, threadOf(view), made.files).seen };
       setSubmission(payload);
-      store.write(storageKey, { text, key: payload.key, token: payload.token, sent: payload.text, seen: payload.seen });
+      store.write(storageKey, kept(lent && !boxed ? "" : text, payload, lent && !boxed));
       try {
         const response = await api.post("/attention/submissions", {
           key: payload.key,
           task_id: view.taskId,
           token: payload.token,
           action: what,
-          text: payload.text
+          text: payload.text,
+          ...carried2.attachments ? { attachments: carried2.attachments } : {}
         });
         const outcome = submissionOutcome(response, what, view.taskId);
-        if (!outcome.keepDraft) {
-          setText("");
-          setSubmission(null);
-          store.write(storageKey, null);
-        } else if (!outcome.sameKey) {
-          setSubmission(null);
-        }
-        if (outcome.kind === "sent") onSent(what, payload?.text ?? "");
+        if (!outcome.sameKey) settle(payload.key, (saved) => !outcome.keepDraft && !aside && [saved, latest.current].every((draft) => sameDraft2(draft, payload)));
+        if (outcome.kind === "sent") onSent(what, payload?.text ?? "", payload.files ?? []);
         if (outcome.kind === "sent" || outcome.kind === "already") setAnswered(payload.token);
         if (outcome.reread) {
           window.dispatchEvent(new CustomEvent("rk:attention-refresh"));
@@ -3714,30 +8335,64 @@
         setSending(null);
       }
     };
+    const actions = { reply: (choice = null) => void send("reply", choice), changes: () => void send("request_changes") };
     const submit = () => {
-      if (!empty && ready && !sending && !accepting) void send(action);
+      if (!ready || sending || accepting) return;
+      if (reads.current) return hold();
+      if (!empty) actions[table2.enter]();
     };
     const pick = (index) => {
       if (!ready || sending || accepting) return;
       const choice = picker.rows[index].text;
       setPicked({ token: attention.token, text: choice });
-      void send(action, choice);
+      actions.reply(choice);
     };
-    const [queued, setQueued] = useState(false);
+    const [queued, setQueued] = useState(null);
+    const hold = () => setQueued({ token: attention.token, taskId: view.taskId });
     useEffect(() => {
-      if (!queued || !ready || sending || accepting) return;
-      setQueued(false);
-      if (!empty) void send(action);
-    }, [queued, ready]);
-    const onKeyDown = (event) => {
-      if (event.key !== "Enter" || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-      if (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches) return;
-      event.preventDefault();
-      if (!ready && attention.loading && !empty) setQueued(true);
+      if (!queued) return;
+      if (queued.token && queued.token !== attention.token || queued.taskId !== view.taskId) {
+        setQueued(null);
+        return setNotice({ tone: "danger", text: CHANGED });
+      }
+      if (!ready || sending || accepting || reads.current) return;
+      setQueued(null);
+      submit();
+    }, [queued, ready, reading, attention.token, view.taskId]);
+    const enter = () => {
+      if (!ready && attention.loading && (!empty || reading)) hold();
       else submit();
     };
+    const onKeyDown = (event) => void pressKey(event, { mode: boxMode, text: shown2, coarse: coarsePointer(), attached: shownFiles.length > 0 || reading > 0 }, { reply: enter, changes: enter });
     const signInFirst = Boolean(notice?.signIn && onSignIn);
-    return /* @__PURE__ */ jsxs("section", { "aria-label": reply ? "Reply" : "Review", className: "rk-composer-wrap", children: [
+    const attachable = boxShown && !replaying && !sending && !accepting;
+    const onPaste = (event) => {
+      if (!attachable) return;
+      const pictures = [...event.clipboardData?.items ?? []].filter((item) => item.kind === "file" && item.type.startsWith("image/")).map((item) => item.getAsFile()).filter(Boolean);
+      if (!pictures.length) return;
+      addFiles(pictures);
+      if (!event.clipboardData.getData("text").trim()) event.preventDefault();
+    };
+    const canReadClipboard = useClipboardRead();
+    const pasteImage = async () => {
+      readFor(1);
+      try {
+        for (const item of await navigator.clipboard.read()) {
+          const type = item.types.find((kind) => kind.startsWith("image/"));
+          if (!type) continue;
+          const picture = await item.getType(type);
+          if (open.current) addFiles([new File([picture], "", { type })]);
+          return;
+        }
+        refuse(copy.noClipboardImage);
+      } catch {
+        refuse(copy.clipboardPasteFailed);
+      } finally {
+        readFor(-1);
+      }
+    };
+    const drop = useFileDrop(addFiles, attachable);
+    return /* @__PURE__ */ jsxs("section", { "aria-label": reply ? "Reply" : "Review", className: "rk-composer-wrap rk-reply", ...drop.handlers, children: [
       canAccept && /* @__PURE__ */ jsx(ResultFiles, { api, attention: attention.entry?.attention, openFile, resultRun: view.resultRun, taskId: view.taskId }, `${view.taskId}:${attention.entry?.attention?.run_id}`),
       canAccept && !refused && /* @__PURE__ */ jsx("div", { className: "rk-review-actions", children: /* @__PURE__ */ jsx(Button, { className: "rk-accept", disabled: Boolean(sending || accepting || catchingUp), onClick: () => void send("accept"), size: "sm", children: accepting ? "Accepted" : "Accept" }) }),
       canAccept && refused && retry && /* @__PURE__ */ jsx("div", { className: "rk-review-actions", children: /* @__PURE__ */ jsx(RecoveryActions, { api, onDone: () => {
@@ -3752,37 +8407,43 @@
       !notice && !ready && !attention.loading && /* @__PURE__ */ jsx("p", { className: "rk-composer-note", children: attention.available ? "Hermes is still saving this. You can reply in a moment." : attention.failed ? "Couldn't load the reply controls. Trying again shortly." : "Replies aren't set up on this Hermes yet." }),
       picker && /* @__PURE__ */ jsx(QuickReplies, { onOwn: () => setTypingFor(attention.token), onPick: pick, picker, sending: Boolean(sending) }),
       signInFirst && !boxShown && /* @__PURE__ */ jsx("div", { className: "rk-review-actions", children: /* @__PURE__ */ jsx(Button, { onClick: onSignIn, size: "sm", children: "Sign in to send" }) }),
-      /* @__PURE__ */ jsxs("div", { className: "rk-composer", "data-busy": sending ? "true" : void 0, hidden: !boxShown, children: [
-        /* @__PURE__ */ jsx(
-          "textarea",
-          {
-            "aria-label": reply ? "Your reply" : "What should change",
-            className: "rk-composer-field",
-            disabled: Boolean(accepting),
-            onChange: (event) => {
-              setQueued(false);
-              setText(event.target.value);
-            },
-            onKeyDown,
-            placeholder: reply ? "Reply to Hermes" : "Ask for changes",
-            readOnly: replaying || Boolean(sending),
-            ref: field,
-            rows: 1,
-            value: shown
-          }
-        ),
-        signInFirst ? /* @__PURE__ */ jsx(Button, { onClick: onSignIn, size: "sm", children: "Sign in to send" }) : /* @__PURE__ */ jsx(
-          "button",
-          {
-            "aria-label": reply ? "Send reply" : "Send changes",
-            className: "rk-send",
-            disabled: empty || !ready || Boolean(sending || accepting),
-            onClick: submit,
-            type: "button",
-            children: /* @__PURE__ */ jsx(Codicon, { name: sending || queued ? "loading" : "arrow-up", size: "0.875rem", spinning: Boolean(sending || queued) })
-          }
-        )
-      ] })
+      /* @__PURE__ */ jsxs(
+        ComposerField,
+        {
+          above: replaying ? /* @__PURE__ */ jsx(AttachmentChips, { items: shownFiles }) : /* @__PURE__ */ jsx(AttachmentPills, { blobs, copy, files, onRemove: removeFile }),
+          busy: Boolean(sending),
+          disabled: Boolean(accepting),
+          field,
+          hidden: !boxShown,
+          label: table2.label,
+          leading: /* @__PURE__ */ jsx(AttachButton, { copy, disabled: !attachable, onFiles: addFiles, onPasteImage: canReadClipboard ? pasteImage : null }),
+          onChange: (event) => {
+            setQueued(null);
+            take();
+            setText(event.target.value);
+          },
+          onKeyDown,
+          onPaste,
+          placeholder: table2.placeholder,
+          readOnly: replaying || Boolean(sending),
+          value: shown2,
+          children: [
+            !signInFirst && pills,
+            signInFirst ? /* @__PURE__ */ jsx(Button, { onClick: onSignIn, size: "sm", children: "Sign in to send" }) : /* @__PURE__ */ jsx(
+              RoundButton,
+              {
+                disabled: empty || !ready || Boolean(sending || accepting),
+                keys: ["\u21B5"],
+                label: reply ? "Send reply" : "Send changes",
+                onClick: submit,
+                spinning: Boolean(sending || queued),
+                tip: copy[table2.send]
+              }
+            )
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsx(DropSheet, { copy, over: drop.over })
     ] });
   }
 
@@ -3853,8 +8514,8 @@
     const api = useMemo(() => dest ? dashboardApi(dest.profile) : null, [dest?.profile]);
     const feed = usePolledRecovery(api);
     const rows = dest ? (feed.feed?.tasks ?? []).filter((task) => task?.destination?.link_id === dest.link && task.destination.owner_id === dest.owner && !task.scope) : [];
-    const row = rows.find((task) => !task.storage_key) ?? rows.at(-1) ?? null;
-    const recovery = useMemo(() => row ? { row, refresh: feed.refresh } : null, [row, feed.refresh]);
+    const row2 = rows.find((task) => !task.storage_key) ?? rows.at(-1) ?? null;
+    const recovery = useMemo(() => row2 ? { row: row2, refresh: feed.refresh } : null, [row2, feed.refresh]);
     useEffect(() => {
       const follow = () => setHref(window.location.href);
       window.addEventListener("popstate", follow);
@@ -3877,13 +8538,13 @@
       {
         api,
         dest,
-        hostState: row?.state ?? null,
+        hostState: row2?.state ?? null,
         occurrenceRows: feed.occurrences,
         onOccurrence,
         onSignIn: signIn,
         onTitle: setTitle,
         recovery,
-        repeating: !row,
+        repeating: !row2,
         title: heading
       },
       `${dest.owner}/${dest.link}/${dest.profile}`

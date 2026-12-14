@@ -115,6 +115,66 @@ test('waiting tasks: every required action, requests oldest first, matched to a 
   assert.equal(needsYouCount({ status: 'setup_required' }), 0)
 })
 
+test('a result that becomes held after "Result ready" went out is announced again, as held (Sol round 3, T11)', () => {
+  const why = 'You steered a message in while Hermes was working, so its result may not cover it. Retry to get a result that does.'
+  const plain = { ...task('t1', 'review', 'o1:5', { title: 'Paint the fence', payload: { summary: 'Painted it blue.' } }), state: 'result' }
+  const held = { ...plain, required_action: 'retry', accept_refused: { reason: why, kind: 'retry', run_id: 4 } }
+  const result = event(5, 't1', 'result', 'o1:5', { summary: 'Painted it blue.' })
+  const became = { ...event(6, 't1', 'result_held', 'o1:5:held'), result: 'o1:5', reason: why }
+  const first = consumeFeed({ cursor: 4, seen: [] }, feed([result], [plain]))
+  assert.deepEqual(first.notify.map(e => e.token), ['o1:5'])
+  assert.equal(notificationFor(first.notify, feed([result], [plain])).title, 'Result ready · Paint the fence')
+  // The result's token was consumed; the held event is its own, and says what the card says.
+  const read = feed([became], [held])
+  const second = consumeFeed(first.state, read)
+  assert.deepEqual(second.notify.map(e => e.token), ['o1:5:held'])
+  const note = notificationFor(second.notify, read)
+  assert.deepEqual([note.title, note.body, note.taskId, note.count], ['Needs a retry · Paint the fence', why, 't1', 1])
+  // It carries the result it is about, so a toast kept waiting is shown only for that result.
+  assert.equal(note.held, 'o1:5')
+  assert.deepEqual(consumeFeed(second.state, read).notify, [])
+  // Held from its first read: both events arrive at once and it is one notification, not two.
+  const both = consumeFeed({ cursor: 4, seen: [] }, feed([result, became], [held]))
+  assert.deepEqual(both.notify.map(e => e.token), ['o1:5'])
+  const arrived = notificationFor(both.notify, feed([result, became], [held]))
+  assert.deepEqual([arrived.title, arrived.held], ['Needs a retry · Paint the fence', 'o1:5'])
+  // Quiet once the result it was about is gone (Retry was pressed, a new result came) or no longer held.
+  assert.deepEqual(consumeFeed(first.state, feed([became], [{ ...plain, attention: { ...plain.attention, token: 'o1:9' } }])).notify, [])
+  assert.deepEqual(consumeFeed(first.state, feed([became], [plain])).notify, [])
+})
+
+test('a result held for Retry is named as its card names it, with its reason, in the menu and the notification', () => {
+  const why = 'You steered a message in while Hermes was working, so its result may not cover it. Retry to get a result that does.'
+  const held = { ...task('t1', 'retry', 'o1:5', { title: 'Paint the fence', payload: { summary: 'Painted it blue.' } }), state: 'result', accept_refused: { reason: why, kind: 'retry', run_id: 4 } }
+  const read = feed([event(5, 't1', 'result', 'o1:5', { summary: 'Painted it blue.' })], [held])
+  const [entry] = waitingTasks(read)
+  assert.deepEqual([entry.label, entry.short, entry.reason], ['Needs a retry', 'Needs a retry', why])
+  assert.deepEqual(waitingGroups([entry]).map(group => group.label), ['Needs a retry'])
+  // Never "Result ready": Accept is not offered, and the summary is not what the person must know.
+  const note = notificationFor(read.events, read)
+  assert.deepEqual([note.title, note.body], ['Needs a retry · Paint the fence', why])
+  // A newer message outran the result: the card's other name for it.
+  const stale = { ...held, accept_refused: { reason: 'Hermes answered a newer message after this result.', kind: 'stale' } }
+  assert.deepEqual([waitingTasks(feed([], [stale]))[0].label, waitingTasks(feed([], [stale]))[0].reason], ['New message since', stale.accept_refused.reason])
+  assert.equal(notificationFor(read.events, feed(read.events, [stale])).title, 'New message since · Paint the fence')
+  // An ordinary result and an ordinary failed attempt keep their names, and carry no reason.
+  const plain = feed(read.events, [{ ...task('t1', 'review', 'o1:5', { title: 'Paint the fence' }), state: 'result' }, { ...task('t2', 'retry', null), state: 'failed' }], 5, 2)
+  assert.deepEqual(waitingTasks(plain).map(w => [w.label, w.reason ?? null]), [['Result ready', null], ['Stopped before finishing', null]])
+  assert.equal(notificationFor(read.events, plain).title, 'Result ready · Paint the fence')
+})
+
+test('a notification says a formatted result in plain words, without its Markdown marks', () => {
+  const read = feed([], [task('t2', 'review', 'o2:2', { title: 'Compare paints' })])
+  const summary = '## Paint comparison\n\nI compared **three** paints.\n\n- Harbor Coat\n- Northline\n\n| Brand | Price |\n| --- | --- |\n| Everdry | $55 |'
+  assert.equal(notificationFor([event(2, 't2', 'result', 'o2:2', { summary })], read).body, 'Paint comparison I compared three paints. Harbor Coat Northline Brand Price Everdry $55')
+})
+
+test('a notification reads a result cut inside a link from the whole result, as its words', () => {
+  const full = `[The paint guide](https://example.com/${'a'.repeat(420)}) has the numbers.`
+  const read = feed([], [task('t2', 'review', 'o2:2', { title: 'Compare paints', summary: full })])
+  assert.equal(notificationFor([event(2, 't2', 'result', 'o2:2', { summary: full.slice(0, 400) })], read).body, 'The paint guide has the numbers.')
+})
+
 test('one event is named; several become one notification that opens the oldest', () => {
   const read = feed([], [task('t1', 'reply', 'o1:1', { title: 'Choose a color' }), task('t2', 'review', 'o2:2', { title: 'Write the flyer' })])
   const one = notificationFor([event(1, 't1', 'question', 'o1:1', { reason: 'Blue or green?' })], read)
@@ -123,7 +183,8 @@ test('one event is named; several become one notification that opens the oldest'
   assert.equal(result.title, 'Result ready · Write the flyer')
   assert.equal(result.body, 'Made it blue.')
   const both = notificationFor([event(1, 't1', 'question', 'o1:1'), event(2, 't2', 'result', 'o2:2')], read)
-  assert.deepEqual(both, { title: '2 tasks need you', body: 'Choose a color, Write the flyer', taskId: 't1', occurrenceId: null, count: 2 })
+  // It names every task it covers, so a toast for it can take the place of each one's older toast.
+  assert.deepEqual(both, { title: '2 tasks need you', body: 'Choose a color, Write the flyer', taskId: 't1', taskIds: ['t1', 't2'], occurrenceId: null, count: 2 })
   assert.equal(notificationFor([], read), null)
 })
 
@@ -312,6 +373,12 @@ test('a toast held while a dialog was open shows afterwards only if its task sti
   assert.equal(stillNeedsYou({ taskId: 'gone', count: 1 }, feed), false)
   assert.equal(stillNeedsYou({ taskId: 'a', count: 2 }, feed), true)
   assert.equal(stillNeedsYou(null, feed), false)
+  // One about a held result waits for that result only (Sol round 4, T19).
+  const held = { taskId: 'a', count: 1, held: 'oa:5' }
+  const holding = { task_id: 'a', required_action: 'retry', accept_refused: { kind: 'retry' }, attention: { token: 'oa:5' } }
+  assert.equal(stillNeedsYou(held, { tasks: [holding] }), true)
+  assert.equal(stillNeedsYou(held, { tasks: [{ ...holding, accept_refused: null, attention: null }] }), false)
+  assert.equal(stillNeedsYou(held, { tasks: [{ ...holding, attention: { token: 'oa:9' } }] }), false)
 })
 
 test('a toast is dropped for the task on screen, held over any other dialog, shown otherwise', async () => {

@@ -9,9 +9,21 @@ const POLL_MS = 15_000
 export const CONTROLS_WAIT_MS = 1_000
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 
+/** The result a task read shows, so an /attention answer can say which result it was read for. */
+export const resultKey = view => `${view.taskId}:${view.resultRun ?? ''}`
+
 /** Reads and polls one destination. Late answers (a newer read started) are dropped. */
 export function useTaskLink(dest, api, onTitle, knownTask) {
   const [occurrence, setOccurrence] = useState(dest.occurrence ?? null)
+  // The occurrence last chosen, from the moment it is chosen: a refresh for another one (a box on
+  // screen until the chosen one is read asks for one) reads nothing and supersedes nothing. of: the
+  // occurrence a refresh is for (a send's reread names the one on screen); one no longer chosen
+  // reads nothing either.
+  const chosen = useRef(occurrence)
+  const choose = useCallback(next => {
+    chosen.current = next
+    setOccurrence(next)
+  }, [])
   const [load, setLoad] = useState({ phase: 'loading', view: null, problem: null })
   // Until GET /attention answers, the reply controls are loading, not unavailable.
   const [attention, setAttention] = useState({ available: false, token: null, loading: true })
@@ -22,8 +34,8 @@ export function useTaskLink(dest, api, onTitle, knownTask) {
   const taskId = useRef(null)
 
   const refresh = useCallback(
-    async ({ quiet = false } = {}) => {
-      if (quiet && inFlight.current) return
+    async ({ quiet = false, of = occurrence } = {}) => {
+      if (occurrence !== chosen.current || of !== occurrence || (quiet && inFlight.current)) return
       const mine = ++generation.current
       inFlight.current = true
       if (!quiet) setLoad(current => ({ ...current, phase: current.view ? 'refreshing' : 'loading' }))
@@ -37,7 +49,7 @@ export function useTaskLink(dest, api, onTitle, knownTask) {
         }
         onTitle?.(response.title ?? null)
         taskId.current = view.taskId
-        const shown = { phase: 'ready', view, problem: null, readAt: CLOCK.format(new Date()) }
+        const shown = { phase: 'ready', view, occurrence, problem: null, readAt: CLOCK.format(new Date()) }
         if (!inputMode(view)) {
           setLoad(shown)
           return
@@ -54,7 +66,9 @@ export function useTaskLink(dest, api, onTitle, knownTask) {
         clearTimeout(timer)
         if (mine !== generation.current) return
         setLoad(shown)
-        const controls = early ?? (await reading)
+        // Tagged with the result it was read for: until the feed answered for the result on screen,
+        // nobody knows whether that one is held (TaskPanel.jsx, refusalUnknown).
+        const controls = { ...(early ?? (await reading)), readFor: resultKey(view) }
         if (mine === generation.current) setAttention(controls)
       } catch (error) {
         if (mine !== generation.current) return
@@ -98,5 +112,5 @@ export function useTaskLink(dest, api, onTitle, knownTask) {
     }
   }, [refresh])
 
-  return { load, attention, refresh, setOccurrence }
+  return { load, attention, refresh, setOccurrence: choose }
 }

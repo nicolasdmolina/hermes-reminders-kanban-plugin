@@ -9,7 +9,7 @@ import { Button, Codicon, Tip } from '@hermes/plugin-sdk'
 import { useLayoutEffect, useRef, useState } from 'react'
 
 import { usePreferences } from '../api/preferences.js'
-import { AgentStatus } from '../delegation/Agent.jsx'
+import { AgentModel, AgentStatus } from '../delegation/Agent.jsx'
 import { WaitTime } from '../delegation/WaitTime.jsx'
 import { CardNotice } from '../editor/Editor.jsx'
 
@@ -357,6 +357,8 @@ function Card({ card, col, dim, dragging, editor, now, onOpen, row, showList, sn
             </span>
             {completed && <span>{completed}</span>}
             {doneOccurrence && <span className="rk-due">{doneOccurrence}</span>}
+            {/* A task Hermes finished on a model picked for it still says which. */}
+            <AgentModel agent={status} />
           </>
         ) : (
           <>

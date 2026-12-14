@@ -27,7 +27,7 @@ For a repeating reminder, you can delegate one occurrence or every due occurrenc
 
 ## Install on your Mac
 
-Use macOS 14 or later, Hermes Desktop with Hermes 0.23.3 or later, and Apple's Xcode Command Line Tools. Open Terminal to install the plugin from the [Hermes Marketplace](https://hermes-agent.nousresearch.com/marketplace/reminders-kanban).
+Use macOS 14 or later, Hermes Desktop with Hermes 0.23.6 or later, and Apple's Xcode Command Line Tools. Open Terminal to install the plugin from the [Hermes Marketplace](https://hermes-agent.nousresearch.com/marketplace/reminders-kanban).
 
 ```sh
 hermes plugins install reminders-kanban --enable
@@ -37,10 +37,10 @@ hermes plugins doctor reminders-kanban
 <details>
 <summary>Install from a clean Git checkout</summary>
 
-These commands fetch the beta.6 source and install the built plugin on your Mac.
+These commands fetch the beta.7 source and install the built plugin on your Mac.
 
 ```sh
-git clone --branch v0.1.0-beta.6 --depth 1 https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin.git
+git clone --branch v0.1.0-beta.7 --depth 1 https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin.git
 cd hermes-reminders-kanban-plugin
 hermes plugins install "file://$PWD#plugin" --ref "$(git rev-parse HEAD)" --enable
 hermes plugins doctor reminders-kanban
@@ -57,6 +57,10 @@ In Hermes Desktop, open **Capabilities > Plugins** and enable **Reminders Kanban
 Open **Pickup** on the board to choose which Mac starts new cards, which lists it picks up from, and how many tasks it runs at once. Under **New tasks**, choose a model and reasoning level or keep your Hermes profile’s defaults. Each Mac saves its own choices. Work already underway stays in its original chat on the Mac that started it.
 
 Delegated titles, notes, and replies go to the model provider for that chat. Each task runs in its own Hermes chat. The plugin checks the profile’s unattended approval settings before sending a turn. Keep the gateway running for background work. Turning pickup off stops new automatic starts.
+
+Files and pictures you attach go to the task’s Hermes chat and may reach its model provider. If you dictate a reply, Hermes sends the recording to the speech service selected in your profile. That service may run locally or online.
+
+While Hermes works, you can queue a message or steer the current reply from the card. Open the full chat to continue in the same conversation.
 
 The board reads the task’s chat history from the Hermes profile. When a task hands back a local file, the plugin records its path. Opening a preview reads that file on the Mac that ran the task and serves it through the profile’s dashboard.
 

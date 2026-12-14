@@ -96,6 +96,22 @@ def validate(patch):
     return out
 
 
+def task_launch(choice):
+    """One task's own model, as Delegate sent it: ``{"model", "provider"}`` plus ``reasoning``
+    when the person picked a level for this task (None = Hermes' default for that model).
+    Raises ``Invalid``."""
+    wrong = Invalid("launch must be {model, provider} with an optional reasoning")
+    if not (isinstance(choice, dict) and choice.get("model")
+            and set(choice) <= {"model", "provider", "reasoning"}):
+        raise wrong
+    out = validate({"model": {k: choice[k] for k in ("model", "provider") if k in choice}})["model"]
+    if not out["provider"]:
+        raise wrong
+    if "reasoning" in choice:
+        out.update(validate({"reasoning": choice["reasoning"]}))
+    return out
+
+
 def save(home, patch, *, board_lists=None):
     """Merge ``patch`` into the saved settings and return them. Raises ``Invalid`` and
     ``OSError`` (nothing is written then)."""
@@ -133,18 +149,54 @@ def _route_options(home, provider):
         reset_hermes_home_override(token)
 
 
+def default_level(home):
+    """Hermes' own level for a chat that names none: the profile's ``agent.reasoning_effort``,
+    read the way Desktop's composer reads it (``false``, which YAML's ``off`` and ``no`` are too,
+    ``"false"`` and ``"disabled"`` are thinking off). None when it names none of Hermes' levels or
+    this Hermes cannot say."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    except ImportError:
+        return None
+    token = set_hermes_home_override(home)
+    try:
+        agent = load_config_readonly().get("agent")
+    except Exception:
+        return None
+    finally:
+        reset_hermes_home_override(token)
+    value = agent.get("reasoning_effort") if isinstance(agent, dict) else None
+    if value is False:
+        return "none"
+    value = value.strip().lower() if isinstance(value, str) else ""
+    value = "none" if value in ("false", "disabled") else value
+    return value if value in EFFORTS else None
+
+
 def supported_efforts(provider, model, *, home=None):
     """The levels Hermes' entry clamp accepts for this route (``route_supported_efforts``), or
     None when this Hermes cannot say."""
+    return supported_efforts_each([(provider, model)], home=home)[0]
+
+
+def supported_efforts_each(models, *, home=None):
+    """``supported_efforts`` for each ``(provider, model)``, in the order given. A provider's
+    route is read once, however many of its models are asked about."""
     try:
         from agent.reasoning_effort import route_supported_efforts
     except ImportError:
-        return None
-    try:
-        options = _route_options(home, provider) if home else {}
-        return list(route_supported_efforts(provider or None, model or None, **options))
-    except Exception:
-        return None
+        return [None] * len(models)
+    routes, out = {}, []
+    for provider, model in models:
+        try:
+            if provider not in routes:
+                routes[provider] = _route_options(home, provider) if home else {}
+            out.append(list(route_supported_efforts(
+                provider or None, model or None, **routes[provider])))
+        except Exception:
+            out.append(None)
+    return out
 
 
 def clamp(effort, provider, model, *, home=None):
@@ -185,14 +237,17 @@ def available(catalog, model):
     return False
 
 
-def launch(home):
+def launch(home, task=None):
     """What a new task chat should be created with: ``{"model", "provider", "reasoning"}``
-    (each may be missing), from this Mac's saved choice. The model is only a request here;
-    ``Chats.begin`` checks it against Hermes' catalog before sending it."""
+    (each may be missing), from this Mac's saved choice. ``task`` is the model the person picked
+    for this one task (``task_launch``): it replaces the Mac's model, and the Mac's reasoning
+    unless the task names its own. The model is only a request here; ``Chats.begin`` checks it
+    against Hermes' catalog before sending it."""
     settings = read(home)
     out = {}
     if settings["model"]:
         out.update(settings["model"])
     if settings["reasoning"]:
         out["reasoning"] = settings["reasoning"]
-    return out
+    out.update(task or {})
+    return {field: value for field, value in out.items() if value is not None}

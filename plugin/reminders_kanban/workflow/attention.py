@@ -5,7 +5,7 @@ import logging
 from contextlib import nullcontext
 from uuid import uuid4
 
-from reminders_kanban.execution import OperationConflict, UnsupportedControl
+from reminders_kanban.execution import OperationConflict, UnsupportedControl, typed
 from reminders_kanban.execution.admission import attention_kind
 from reminders_kanban.execution.chat import ChatUnavailable, claimed
 from reminders_kanban.execution.result_files import listed
@@ -77,8 +77,11 @@ def queued_issuer_reply(owner, conn, row):
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='attention_submissions'")
         if not exists.fetchone():
             return None
+        # A send another one replaced (``Attention._broken_off``) shares the token: skip it.
         saved = db.execute("SELECT receipt FROM attention_submissions "
-                           "WHERE json_extract(request, '$.token')=?", (token,)).fetchone()
+                           "WHERE json_extract(request, '$.token')=? "
+                           "AND json_extract(receipt, '$.status')='submitted'",
+                           (token,)).fetchone()
     receipt = json.loads(saved[0]) if saved else {}
     action = "request_changes" if event.kind == "review_requested" else "reply"
     if (receipt.get("status") != "submitted" or receipt.get("action") != action
@@ -89,6 +92,15 @@ def queued_issuer_reply(owner, conn, row):
     if comment and issued_chat(owner, conn, task):
         return IssuerReply(task.session_id, comment)
     return None
+
+
+def _replayed(request):
+    """A journaled submission as ``Attention._submit_checked`` takes it again: its files by kind,
+    name and digest alone. The reply already holds their bytes (``TaskControl.comment``)."""
+    request = dict(request)
+    request["files"] = [dict(kind=kind, name=name, sha=sha)
+                        for kind, name, sha in request.pop("attachments", ())]
+    return request
 
 
 class Attention:
@@ -118,8 +130,17 @@ class Attention:
                     ON attention_submissions(json_extract(request, '$.token'));
             """ + snoozes.SCHEMA)
 
-    def _capture(self, db, row, conn, owner=None):
+    def _capture(self, db, row, conn, owner=None, wrote=None):
+        """The task's view now. Journals its questions and results; `wrote` collects the ids of
+        the events this call added."""
         owner = owner or self.owner
+
+        def journal(token, body):
+            added = db.execute("INSERT OR IGNORE INTO attention_events(token, body) VALUES (?, ?)",
+                               (token, json.dumps(body)))
+            if added.rowcount and wrote is not None:
+                wrote.append(added.lastrowid)
+
         if owner.settled(row):
             title = (row.get("source") or row["expected"])["title"]
             # Finished for good: no question or result of its can still be waiting, and reading
@@ -141,13 +162,22 @@ class Attention:
             body = dict(token=token, kind=kind, task_id=row["task_id"],
                         occurrence_id=row["key"], destination=row.get("destination"),
                         run_id=event.run_id, payload=event.payload)
-            db.execute("INSERT OR IGNORE INTO attention_events(token, body) VALUES (?, ?)",
-                       (token, json.dumps(body)))
+            journal(token, body)
             current = body
         db.commit()
         view = owner.task_view(row, conn, observed)
         state = view["state"]
         attention = current if current and current["kind"] == state else None
+        refused = view.get("accept_refused")
+        if attention and attention["kind"] == "result" and refused:
+            # The result is held for Retry now. Its own event may have been announced as
+            # "Result ready" long ago and is never announced twice, so the change is an event of
+            # its own, once per result. The task's attention token stays the result's: replies
+            # and snoozes name that.
+            held = dict(attention, token=attention["token"] + ":held", kind="result_held",
+                        result=attention["token"], reason=refused.get("reason"))
+            journal(held["token"], held)
+            db.commit()
         return dict(view, task_id=row["task_id"], occurrence_id=row["key"],
                     guard=row.get("guard", {}),
                     attention=_with_files(attention, observed, owner),
@@ -170,7 +200,7 @@ class Attention:
             ]
         for key, request in pending:
             try:
-                self.submit(key=key, **request)
+                self._submit_checked(key=key, **_replayed(request))
             except NoDelegatedTask:
                 # Nothing left to continue. Only a receipt still unsettled is changed.
                 with self.owner.store.locked() as db:
@@ -228,7 +258,8 @@ class Attention:
                     changed = (
                         control.resume(task_id) if action == "reply"
                         else control.request_changes(
-                            task_id, receipt["comment_key"], request["text"])
+                            task_id, receipt["comment_key"], request["text"],
+                            _replayed(request)["files"])
                     )
                     if not changed:
                         return None
@@ -245,9 +276,15 @@ class Attention:
     def feed(self, after=0):
         self.recover()
         owner = self.owner
+        latest = "SELECT COALESCE(MAX(id),0) FROM attention_events"
         with owner.store.connection() as db:
             stored = snoozes.saved(db)
-        tasks = []
+            # Where the journal stood before any task was read. An event another read adds from
+            # here on may describe a newer state than the tasks below, so it waits for the next
+            # read (the client would find its task unchanged and drop it for good), and so does
+            # every event after it: an answer never carries an event past its own cursor.
+            before = db.execute(latest).fetchone()[0]
+        tasks, wrote = [], []
         for workflow in self.owners:
             with workflow.store.connection() as rows_db:
                 journal = (nullcontext(rows_db) if workflow is owner
@@ -257,19 +294,23 @@ class Attention:
                     replaced = workflow.replacements(rows)
                     for row in rows:
                         if row.get("task_id"):
-                            tasks.append(dict(self._capture(db, row, conn, workflow),
+                            tasks.append(dict(self._capture(db, row, conn, workflow, wrote),
                                               replaced_by=replaced.get(row["task_id"])))
         with owner.store.connection() as db:
             snoozed = snoozes.derive(db, tasks, stored)
             # Cursor and events must describe one snapshot during concurrent polling.
             db.execute("BEGIN")
-            events = []
+            events, cursor = [], None
             for entry in db.execute("SELECT id, body FROM attention_events WHERE id>? ORDER BY id",
-                                    (after,)):
+                                    (after,)).fetchall():
+                if entry["id"] > before and entry["id"] not in wrote:
+                    cursor = entry["id"] - 1  # this one and all after it: the next read's
+                    break
                 events.append(dict(json.loads(entry["body"]), id=entry["id"]))
             submissions = [json.loads(r[0]) for r in db.execute(
                 "SELECT receipt FROM attention_submissions")]
-            cursor = db.execute("SELECT COALESCE(MAX(id),0) FROM attention_events").fetchone()[0]
+            if cursor is None:
+                cursor = db.execute(latest).fetchone()[0]
             return dict(status="ok", cursor=cursor, events=events, tasks=tasks,
                         submissions=submissions,
                         needs_you_count=sum(t["required_action"] is not None
@@ -318,10 +359,26 @@ class Attention:
             cleared = snoozes.acknowledge(db, task_id, token_now)
         return dict(status="ok", task_id=task_id, cleared=cleared)
 
-    def submit(self, *, key, task_id, token, action, text):
-        if action not in {"reply", "request_changes"} or not key.strip() or not text.strip():
-            raise ValueError("action, submission key and text required")
+    def submit(self, *, key, task_id, token, action, text, attachments=None):
+        """``attachments``: files and pictures sent with the words, as the popup's box sends them
+        (``[{"kind", "name", "data"}]``, ``typed.checked``). They are saved with the reply
+        (``TaskControl.comment``) and go to Hermes with it when the task continues. The journal
+        keeps each one's kind, name and digest, never its bytes."""
+        try:
+            files = typed.checked(attachments)
+        except typed.Refused:
+            raise ValueError("attachments refused") from None
+        return self._submit_checked(key=key, task_id=task_id, token=token, action=action,
+                                    text=text, files=files)
+
+    def _submit_checked(self, *, key, task_id, token, action, text, files):
+        if action not in {"reply", "request_changes"} or not key.strip() \
+                or not (text.strip() or files):
+            raise ValueError("action, submission key and text or attachments required")
         request = dict(task_id=task_id, token=token, action=action, text=text.strip())
+        if files:
+            # Text alone journals as it always did, so saved receipts keep matching.
+            request["attachments"] = [[f["kind"], f["name"], f["sha"]] for f in files]
         encoded = json.dumps(request, sort_keys=True)
         for owner in self.owners:
             with owner.store.locked() as rows_db:
@@ -332,22 +389,29 @@ class Attention:
                            else self.owner.store.locked())
                 with journal as db:
                     receipt, tick = self._submit(
-                        db, rows_db, owner, row, key, task_id, token, action, text, encoded)
+                        db, rows_db, owner, row, key, task_id, token, action, text, encoded,
+                        files)
                 if tick:
                     owner._tick(rows_db)
                 return receipt
         raise NoDelegatedTask("task is not an actionable delegated occurrence")
 
-    def _submit(self, db, rows_db, owner, row, key, task_id, token, action, text, encoded):
+    def _submit(self, db, rows_db, owner, row, key, task_id, token, action, text, encoded,
+                files=()):
         old = db.execute("SELECT * FROM attention_submissions WHERE key=?", (key,)).fetchone()
         if old and old["request"] != encoded:
             raise OperationConflict("submission key has different content")
+        broken = []  # earlier sends to this question whose reply save broke off
         if not old:
-            for other in db.execute("SELECT request, receipt FROM attention_submissions"):
-                prior = json.loads(other["request"])
-                if prior["task_id"] == task_id and prior["token"] == token:
+            for other in db.execute("SELECT key, request, receipt FROM attention_submissions"):
+                prior, settled = json.loads(other["request"]), json.loads(other["receipt"])
+                if (prior["task_id"], prior["token"]) != (task_id, token) \
+                        or settled["status"] == "replaced":
+                    continue
+                if settled["status"] != "pending":
                     return dict(status="conflict", reason="attention_already_submitted",
-                                submission=json.loads(other["receipt"])), False
+                                submission=settled), False
+                broken.append((other["key"], prior, settled))
         receipt = (json.loads(old["receipt"]) if old else
                    dict(status="pending", comment_key=str(uuid4()), key=key,
                         task_id=task_id, token=token, action=action))
@@ -358,6 +422,10 @@ class Attention:
 
         if receipt["status"] == "submitted":
             return receipt, False
+        if receipt["status"] == "replaced":
+            # A late retry of a send another one replaced: that one is the answer.
+            return dict(status="conflict", reason="attention_already_submitted",
+                        submission=self._standing(db, receipt)), False
         if receipt["status"] == "needs_reconciliation":
             settled = self._recover(db, owner, row, receipt, json.loads(encoded)) if row else None
             if settled:
@@ -382,21 +450,72 @@ class Attention:
                 return dict(status="conflict", reason="attention_changed", task=state), False
             if not control._workers_stopped(task_id):
                 return dict(status="attention", reason="worker_still_alive", task=state), False
-            save()
-            # Comment has its own durable host idempotency key. A failed response
-            # here may safely replay before any lifecycle transition is attempted.
-            receipt["comment_id"] = control.comment(task_id, receipt["comment_key"], text)
-            receipt["status"] = "needs_reconciliation"
-            save()
-            # Persist uncertainty before commands that cannot be safely replayed
-            # across a later question or result, even if the response disappears.
-            changed = (control.resume(task_id) if action == "reply" else
-                       control.request_changes(task_id, receipt["comment_key"], text))
-            if not changed:
-                raise UnsupportedControl("owner refused continuation")
+            written = self._broken_off(db, control, task_id, key, broken)
+            if written is None:
+                save()  # commits the replaced marks with it
+                # Comment has its own durable host idempotency key. A failed response
+                # here may safely replay before any lifecycle transition is attempted.
+                # The files are saved with it, before any transition, or nothing is.
+                receipt["comment_id"] = control.comment(
+                    task_id, receipt["comment_key"], text, files)
+                receipt["status"] = "needs_reconciliation"
+                save()
+                # Persist uncertainty before commands that cannot be safely replayed
+                # across a later question or result, even if the response disappears.
+                changed = (control.resume(task_id) if action == "reply" else
+                           control.request_changes(task_id, receipt["comment_key"], text, files))
+                if not changed:
+                    raise UnsupportedControl("owner refused continuation")
+        if written is not None:
+            # An earlier send's reply was saved: it is the answer. Finish it, as recover would.
+            prior_key, prior, settled = written
+            done = self._recover(db, owner, row, settled, prior)
+            if done:
+                settled.update(status=done)
+                db.execute("UPDATE attention_submissions SET receipt=? WHERE key=?",
+                           (json.dumps(settled), prior_key))
+                db.commit()
+            return dict(status="conflict", reason="attention_already_submitted",
+                        submission=settled), done == "submitted"
         owner.admission.ready(task_id, resources=row["resources"])
         receipt.update(status="submitted", task_id=task_id, token=token, action=action)
         save()
         # Admission rereads source immediately before dispatch. Replays of this
         # receipt never dispatch again; owner ticks recover queued work.
         return receipt, True
+
+    @staticmethod
+    def _broken_off(db, control, task_id, key, broken):
+        """Settles earlier sends to the same question whose reply save broke off (still
+        "pending": the bytes may be gone from the box, so their own retry may never come).
+
+        One whose reply was written is the answer: it is marked for reconciliation and returned
+        as ``(key, request, receipt)``. Only when none was written is each marked replaced by
+        ``key``, to be committed with this send's own entry. Runs under the admission lock, so
+        no reply under their keys can land between the read and the mark."""
+        for prior_key, prior, settled in broken:
+            comment_id = control.commented(task_id, settled["comment_key"])
+            if comment_id is not None:
+                settled = dict(settled, comment_id=comment_id, status="needs_reconciliation")
+                db.execute("UPDATE attention_submissions SET receipt=? WHERE key=?",
+                           (json.dumps(settled), prior_key))
+                db.commit()
+                return prior_key, prior, settled
+        for prior_key, _, settled in broken:
+            db.execute("UPDATE attention_submissions SET receipt=? WHERE key=?",
+                       (json.dumps(dict(settled, status="replaced", replaced_by=key)),
+                        prior_key))
+        return None
+
+    @staticmethod
+    def _standing(db, receipt):
+        """The send that stands for a replaced one: the last in its chain of replacements."""
+        seen = {receipt["key"]}
+        while receipt.get("status") == "replaced" and receipt["replaced_by"] not in seen:
+            seen.add(receipt["replaced_by"])
+            found = db.execute("SELECT receipt FROM attention_submissions WHERE key=?",
+                               (receipt["replaced_by"],)).fetchone()
+            if not found:
+                break
+            receipt = json.loads(found["receipt"])
+        return receipt

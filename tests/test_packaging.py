@@ -146,6 +146,10 @@ def test_public_source_allowlist_excludes_private_history_and_proofs():
     assert {"README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/codicons.txt",
             "ui/package-lock.json", "uv.lock", "docs/media/marketplace-banner.png",
             "ui/test/fixtures/model-availability.json", "tests/fixtures/chat-rows-04.json",
+            "ui/test/fixtures/chat-file-spans.json", "ui/test/fixtures/host-markdown.json",
+            "ui/test/fixtures/host-markdown-1.json",
+            "ui/test/fixtures/link-states.json", "tests/fixtures/hermes-media-tags.txt",
+            "ui/test/host/render-host.mjs", "ui/test/host/record.mjs",
             "ui/test/helpers/pickup-sdk.jsx", "scripts/test-lists/run.py",
             "scripts/package-plugin", "scripts/prepare-public-release",
             "tests/test_packaging.py", ".github/workflows/ci.yml", "docs/media/demo.mp4"} <= files
@@ -154,6 +158,10 @@ def test_public_source_allowlist_excludes_private_history_and_proofs():
                    for path in files)
     assert not any(path.endswith("_live.py") for path in files)
     assert "tests/fake_llm.py" not in files
+    assert "tests/test_scripted_model_files.py" not in files
+    for name in files:
+        if name.startswith("ui/test/") and name.endswith(".test.js"):
+            assert "scripts/hermes-sandbox/" not in (ROOT / name).read_text(), name
     assert "docs/installation.md" in files
 
 

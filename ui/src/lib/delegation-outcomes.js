@@ -46,9 +46,10 @@ export function dialogQueuedLabel(agent, recurring = false) {
 }
 
 // Accept refusals that can never pass: a newer message in the chat outran the result, Hermes
-// can't show it answers the chat, or the chat was deleted. The backend's own sentence is shown,
-// and Retry takes Accept's place (execution/README.md, accept).
-const FOR_GOOD = [/answered a newer message after this/, /cannot show this result answers the newest message/, /chat for this task was removed/]
+// can't show it answers the chat (the person's own steered or redirected message among the reasons), or the
+// chat was deleted. The backend's own sentence is shown, and Retry takes Accept's place
+// (execution/README.md, accept).
+const FOR_GOOD = [/answered a newer message after this/, /cannot show this result answers the newest message/, /steered a message in while Hermes was working/, /redirected Hermes while it was working/, /chat for this task was removed/]
 
 /** The backend's own sentence when Accept was refused for good, else null. */
 export function acceptRefusal(answer) {
@@ -183,11 +184,18 @@ const STOP_DONE = {
   already_deleted: 'This task was deleted in Reminders.'
 }
 
-/** Stop: ok only for a stop (or a settled no-op); needs_reconciliation is pending; else failed. */
+/**
+ * Stop: ok only for a stop (or a settled no-op); needs_reconciliation is pending; else failed.
+ * `verdict` is the board's own word (`outcome`), or null without one: the popup's /stop keeps
+ * its command until that word is a stop.
+ */
 export function stopOutcome(answer, kind = null) {
-  const ok = message => ({ result: { status: 'ok' }, shown: shown('ok', message.split('. ')[0].replace(/\.$/, ''), message), message })
-  const fail = (message, status = 'failed') => ({ result: { status }, shown: shown(status === 'pending' ? 'warn' : 'error', short(message), message), message })
+  const verdict = kind ? null : (answer?.outcome ?? null)
+  const ok = message => ({ result: { status: 'ok' }, shown: shown('ok', message.split('. ')[0].replace(/\.$/, ''), message), message, verdict })
+  const fail = (message, status = 'failed') => ({ result: { status }, shown: shown(status === 'pending' ? 'warn' : 'error', short(message), message), message, verdict })
   if (kind) return fail(problemText(null, kind))
+  // The popup's /stop named a chat the task no longer has: nothing was recorded or pressed.
+  if (answer?.status === 'refused' && answer.reason === 'moved') return fail('This task has a different chat now. Nothing was stopped.')
   if (answer?.status !== 'ok') return fail(problemText(answer))
   const done = STOP_DONE[answer.outcome]
   if (done) return ok(done)

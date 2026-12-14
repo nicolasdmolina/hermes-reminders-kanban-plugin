@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { CHAT_DELETED, CHAT_NONE, CHAT_UNREACHABLE, openDecision, openTaskChat, sessionOptions } from '../src/lib/open-chat.js'
+import { carryDraft, CHAT_DELETED, CHAT_MOVED, CHAT_NONE, CHAT_UNREACHABLE, openDecision, openTaskChat, sessionOptions } from '../src/lib/open-chat.js'
 
 const URL_ = 'https://mac.example/reminders?owner=o&link=l&profile=default'
 const chatAnswer = (session = 'chat-1', taskId = 't1') => ({ status: 'resolved', task_id: taskId, chat: { session, running: false, queued: 0, entries: [] } })
@@ -153,4 +153,66 @@ test('openDecision: the table', () => {
   assert.equal(openDecision({ status: 'resolved', task_id: 't1', chat: null }, { canOpenSession: false }), null)
   assert.deepEqual(openDecision({ status: 'resolved', task_id: 't1', chat: null, missing: true }, { url: URL_ }), { kind: 'notice', text: CHAT_DELETED })
   assert.deepEqual(openDecision({ status: 'not_found' }, { url: URL_ }), { kind: 'notice', text: CHAT_UNREACHABLE })
+})
+
+// A slash command that runs only in Hermes (ticket 08): Open in Hermes leaves it in the chat's box.
+function composerWith(draft, { set = true, fails = false } = {}) {
+  const calls = []
+  return {
+    calls,
+    getDraft: async session => {
+      calls.push(['get', session])
+      if (fails) throw new Error('bus down')
+      return draft
+    },
+    setDraft: async (session, text) => {
+      calls.push(['set', session, text])
+      return set
+    }
+  }
+}
+
+test("a command for Hermes lands in the chat's own box once it opens, never over words there", async () => {
+  const composer = composerWith(null)
+  const order = []
+  const { notice, calls } = await click({ response: chatAnswer('chat-9'), draft: '/new', composer, openSession: async () => order.push('opened') })
+  assert.equal(notice, null)
+  assert.deepEqual(order, ['opened'])
+  assert.deepEqual(composer.calls, [['get', 'chat-9'], ['set', 'chat-9', '/new']], 'after the open, on that chat only')
+  assert.equal(calls.closed, 1)
+
+  assert.equal(await carryDraft(composerWith('  '), 'chat-9', '/new'), true, 'blank counts as empty')
+  const typed = composerWith('half a thought')
+  assert.equal(await carryDraft(typed, 'chat-9', '/new'), false)
+  assert.deepEqual(typed.calls, [['get', 'chat-9']], 'words typed there stay')
+  assert.equal(await carryDraft(composerWith('/new '), 'chat-9', '/new'), true, 'already there')
+  assert.equal(await carryDraft(composerWith(null, { set: false }), 'chat-9', '/new'), false, 'no box answered')
+  assert.equal(await carryDraft(composerWith(null, { fails: true }), 'chat-9', '/new'), false)
+
+  // No draft, or no composer surface on this Hermes: the open is as before.
+  const plain = composerWith(null)
+  await click({ response: chatAnswer('chat-9'), composer: plain })
+  assert.deepEqual(plain.calls, [])
+  const { notice: without } = await click({ response: chatAnswer('chat-9'), draft: '/new', composer: null })
+  assert.equal(without, null)
+})
+
+test('a command handed off for one chat never opens a chat that replaced it under the task (S2)', async () => {
+  const moved = { status: 'resolved', task_id: 't1', chat: { session: 'chat-2', conversation: 'chat-2', running: false, queued: 0, entries: [] } }
+  const composer = composerWith(null)
+  const { notice, calls } = await click({ response: moved, draft: '/branch first', expect: 'chat-1', composer })
+  assert.equal(notice, CHAT_MOVED)
+  assert.deepEqual(calls.opened, [], 'nothing opens')
+  assert.deepEqual(composer.calls, [], 'no box gets the command')
+  assert.equal(calls.closed, 0, 'the popup stays open with the command in its box')
+
+  // Compression keeps the conversation: its newest segment opens, with the command.
+  const compressed = { status: 'resolved', task_id: 't1', chat: { session: 'chat-1b', conversation: 'chat-1', running: false, queued: 0, entries: [] } }
+  const kept = composerWith(null)
+  const { notice: fine, calls: opened } = await click({ response: compressed, draft: '/branch first', expect: 'chat-1', composer: kept })
+  assert.equal(fine, null)
+  assert.deepEqual(opened.opened.map(([id]) => id), ['chat-1b'])
+  assert.deepEqual(kept.calls.at(-1), ['set', 'chat-1b', '/branch first'])
+  assert.deepEqual(openDecision(moved, { taskId: 't1', expect: 'chat-1' }), { kind: 'notice', text: CHAT_MOVED })
+  assert.deepEqual(openDecision(moved, { taskId: 't1' }), { kind: 'chat', session: 'chat-2' }, 'the plain button opens whatever chat the task has')
 })

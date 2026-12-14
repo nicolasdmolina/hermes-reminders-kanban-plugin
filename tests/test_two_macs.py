@@ -145,6 +145,12 @@ class Worker:
         self.log.append(("accept", task))
         return True
 
+    def checked_off(self, task):
+        return False
+
+    def unchecked(self, task):
+        pass
+
     def comment(self, *args):
         pass
 

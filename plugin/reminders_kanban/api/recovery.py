@@ -34,7 +34,8 @@ def retry(owner, source_id, run_id):
             return refusal
         with owner.admission.serialized() as conn:
             row = owner._observe(db, row, conn)
-            if (row.get("accept_refused") or {}).get("run_id") == run_id:
+            if ((row.get("accept_refused") or {}).get("run_id") == run_id
+                    and not (row.get("recovery") or {}).get("result_update")):
                 if not retry_result(owner, db, row, conn, run_id):
                     return dict(status="attention", task=row)
                 recovery = None
@@ -45,10 +46,13 @@ def retry(owner, source_id, run_id):
                 or row.get("recovery", {}).get("cause") != "ordinary"
                 or not recovery.permit(row, deliberate=True, run_id=run_id)
             ):
-                return dict(status="attention", task=row)
+                answer = dict(status="attention", task=row)
+                if reason := (row.get("recovery") or {}).get("reason"):
+                    answer["reason"] = reason
+                return answer
             if recovery is not None:
                 owner._save(db, row)
-                recovery.control.resume(row["task_id"])
+                recovery.resume(row)
         owner.admission.ready(row["task_id"], resources=row["resources"])
         return owner._tick(db)
 

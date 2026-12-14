@@ -82,6 +82,20 @@
   color: var(--rk-text-primary);
 }
 /* How long it has waited, at the row's end on the title's first line. */
+/* A result held for Retry says why under its title (the card's own line), in full: it is the
+   one thing the person needs before opening it. */
+.rk-attn-item-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+.rk-attn-item-reason {
+  font-size: 0.71875rem;
+  line-height: 1rem;
+  overflow-wrap: anywhere;
+  color: var(--rk-text-secondary);
+}
 .rk-attn-item-wait {
   flex-shrink: 0;
   margin-left: auto;

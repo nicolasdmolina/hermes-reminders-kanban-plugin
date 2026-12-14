@@ -5,10 +5,14 @@ import { agentState, PAUSED } from './placement.js'
 import { currentRecovery, recoveryView } from './recovery.js'
 import { HELD, heldReason, SOURCE_WAIT } from './reconciliation.js'
 import { taskLinkOf } from './task-link.js'
-import { feedSince } from './waiting.js'
+import { feedSince, plainLine, whole } from './waiting.js'
 
 /** Event kinds that may notify. Progress, failures and pauses never do (story 47). */
 export const NOTIFY_KINDS = new Set(['question', 'result'])
+
+/** A result that was announced and is held for Retry since (its turn took a steered message, or
+ *  Accept refused it): an event of its own, naming the result's token in `result`. */
+export const HELD_KIND = 'result_held'
 
 /** How many consumed event tokens a client remembers, newest kept. */
 export const SEEN_LIMIT = 200
@@ -22,6 +26,8 @@ const ok = feed => feed?.status === 'ok' && Number.isInteger(feed.cursor)
  *   notify nothing (the contract's "start a new client at the returned cursor");
  * - otherwise each event past the cursor whose token was never consumed, of a notifying kind,
  *   that is still the task's current attention (an answered or superseded question stays quiet).
+ *   A held event notifies while the result it names is still the task's and still held. One
+ *   task is announced once per read: a result that arrives held is one notification, not two.
  * Every token in the read is remembered, so a replay, a reconnect or a second window reading the
  * same journal never notifies twice. The caller saves `state` before it notifies.
  */
@@ -30,13 +36,17 @@ export function consumeFeed(stored, feed) {
   const events = Array.isArray(feed.events) ? feed.events : []
   const fresh = !stored || !Number.isInteger(stored.cursor) || feed.cursor < stored.cursor
   const seen = new Set(fresh ? [] : (stored.seen ?? []))
-  const current = new Map((feed.tasks ?? []).map(task => [task.task_id, task.attention?.token ?? null]))
+  const tasks = new Map((feed.tasks ?? []).map(task => [task.task_id, task]))
   const notify = []
   for (const event of events) {
     if (!event?.token) continue
     const isNew = !fresh && event.id > stored.cursor && !seen.has(event.token)
     seen.add(event.token)
-    if (isNew && NOTIFY_KINDS.has(event.kind) && current.get(event.task_id) === event.token) notify.push(event)
+    if (!isNew || notify.some(told => told.task_id === event.task_id)) continue
+    const task = tasks.get(event.task_id)
+    const token = task?.attention?.token ?? null
+    const current = event.kind === HELD_KIND ? Boolean(task?.accept_refused) && token === event.result : NOTIFY_KINDS.has(event.kind) && token === event.token
+    if (current) notify.push(event)
   }
   return { state: { cursor: feed.cursor, seen: [...seen].slice(-SEEN_LIMIT) }, notify }
 }
@@ -51,21 +61,33 @@ const ACTIONS = {
   reconcile: { kind: 'reconcile', label: 'Check what happened', short: 'Check what happened' }
 }
 
+/**
+ * A feed task whose result is held for Retry (Accept refused it for good, or its turn took a
+ * steered message): { label, reason } in its card's own words (placement.js), else null. Such a
+ * task is never "Result ready", and never a failed attempt.
+ */
+export function heldResult(task) {
+  const card = task ? agentState({ ...task, status: task.state }, null, task) : null
+  return card?.acceptRefused ? { label: card.label, reason: String(card.acceptRefused.reason ?? '').trim() } : null
+}
+
 /** The task's title as Hermes holds it (the reminder title the task was created from). */
 export const taskTitle = task => String(task?.history?.task?.title ?? '').trim() || 'Untitled task'
 
-/** What the current question or result says, for a notification body. */
+/** What the current question or result says, for a notification body: one plain line, since a
+ *  notification draws no Markdown, read from the whole result when the event holds only its start. */
 export function attentionText(task, event = task?.attention) {
   const payload = event?.payload ?? {}
-  const text = event?.kind === 'question' ? payload.reason : payload.summary
-  return String(text ?? task?.history?.summary ?? '').trim()
+  const text = event?.kind === 'question' ? payload.reason : whole(payload.summary, task?.history?.summary)
+  return plainLine(String(text ?? task?.history?.summary ?? ''))
 }
 
 /**
  * Tasks that need you (any required action), questions and results first by their request, then
  * the rest, as { taskId, occurrenceId, sourceId, linkId, ownerId, url, kind, label, short, tone, title,
- * eventId, since }. tone is the dot its card shows, from the board's own agentState; since is when it
- * started waiting (epoch ms, or null when unknown).
+ * eventId, since, reason? }. tone is the dot its card shows, from the board's own agentState; since
+ * is when it started waiting (epoch ms, or null when unknown). reason is set only for a result held
+ * for Retry: why, as its card says it.
  */
 export function waitingTasks(feed) {
   if (!ok(feed)) return []
@@ -85,7 +107,9 @@ export function waitingTasks(feed) {
       const card = agentState({ ...task, status: task.state }, null, task)
       // So is any other pause with a reason ("Instructions changed"): never under a bare Paused.
       const paused = card.status === 'paused' ? PAUSED[task.guard?.reason]?.label : null
-      const action = rec ? { ...base, label: rec.label, short: rec.card } : named ? { ...base, kind: held ? 'held' : 'waiting', label: named, short: named } : paused ? { ...base, label: paused, short: paused } : base
+      // A result held for Retry is named as its card and pill name it, with why.
+      const refused = heldResult(task)
+      const action = refused ? { ...base, kind: 'held_result', label: refused.label, short: refused.label, reason: refused.reason } : rec ? { ...base, label: rec.label, short: rec.card } : named ? { ...base, kind: held ? 'held' : 'waiting', label: named, short: named } : paused ? { ...base, label: paused, short: paused } : base
       const destination = task.destination ?? {}
       return {
         taskId: task.task_id,
@@ -280,7 +304,8 @@ const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1).trimE
 /**
  * One notification for the events a read surfaced (the host throttles a plugin to one per second,
  * so several become one). { title, body, taskId, occurrenceId, count } where taskId is the task a click
- * opens (the only one, or the oldest of several) and occurrenceId its occurrence.
+ * opens (the only one, or the oldest of several) and occurrenceId its occurrence. One for several
+ * tasks names them all in taskIds. One about a held result names that result's token in held.
  */
 export function notificationFor(events, feed) {
   if (!events.length) return null
@@ -289,12 +314,15 @@ export function notificationFor(events, feed) {
   if (events.length === 1) {
     const task = tasks.get(first.task_id)
     const title = taskTitle(task)
+    // A result that arrives held for Retry says so, and why: there is nothing to accept.
+    const refused = first.kind === 'result' || first.kind === HELD_KIND ? heldResult(task) : null
     return {
-      title: first.kind === 'question' ? `Hermes has a question · ${clip(title, 60)}` : `Result ready · ${clip(title, 60)}`,
-      body: clip(attentionText(task, first) || (first.kind === 'question' ? 'Hermes is waiting for your reply.' : 'Review it to accept or ask for changes.'), 180),
+      title: first.kind === 'question' ? `Hermes has a question · ${clip(title, 60)}` : `${refused ? refused.label : 'Result ready'} · ${clip(title, 60)}`,
+      body: clip((refused ? refused.reason : attentionText(task, first)) || (first.kind === 'question' ? 'Hermes is waiting for your reply.' : refused ? 'Retry to get a new result.' : 'Review it to accept or ask for changes.'), 180),
       taskId: first.task_id,
       occurrenceId: first.occurrence_id ?? null,
-      count: 1
+      count: 1,
+      ...(refused ? { held: first.kind === HELD_KIND ? first.result : first.token } : {})
     }
   }
   const names = [...new Set(events.map(event => taskTitle(tasks.get(event.task_id))))]
@@ -302,6 +330,7 @@ export function notificationFor(events, feed) {
     title: `${events.length} tasks need you`,
     body: clip(names.join(', '), 180),
     taskId: first.task_id,
+    taskIds: [...new Set(events.map(event => event.task_id))],
     occurrenceId: first.occurrence_id ?? null,
     count: events.length
   }
@@ -339,11 +368,15 @@ export function showsTask(visible, task) {
 }
 
 /** An in-app notification held while a dialog was open, still worth showing once it closes:
- *  several tasks, or its one task still needs you in the newest read. */
+ *  several tasks, or its one task still needs you in the newest read. One about a held result
+ *  needs that same result still held: after a retry elsewhere the task can need you for
+ *  something else, and "Needs a retry" would be old news. */
 export function stillNeedsYou(note, feed) {
   if (!note) return false
   if (note.count !== 1) return true
-  return Boolean((feed?.tasks ?? []).find(task => task.task_id === note.taskId)?.required_action)
+  const task = (feed?.tasks ?? []).find(task => task.task_id === note.taskId)
+  if (!task?.required_action) return false
+  return !note.held || (Boolean(task.accept_refused) && task.attention?.token === note.held)
 }
 
 /** What happens to an in-app toast now (one being shown, or about to be):

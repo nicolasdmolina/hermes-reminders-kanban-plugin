@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
-import { getAgentSettings, getEfforts, getModelCatalog, modelRequest, postAgentSettings, settingsKey } from '../api/agent-settings.js'
+import { getAgentSettings, getEfforts, getModelCatalog, modelRequest, postAgentSettings, postEfforts, settingsKey } from '../api/agent-settings.js'
 import { isRouted, queryKey } from '../api/client.js'
-import { defaultModel } from '../lib/agent-settings.js'
+import { catalogModels, defaultModel } from '../lib/agent-settings.js'
 import { problemText } from '../lib/delegation-outcomes.js'
 import { createSettingsQueue } from '../lib/settings-queue.js'
 import { classifyError } from '../lib/state.js'
@@ -119,19 +119,36 @@ export function useModelCatalog(scope, enabled, target = null) {
     retry: 1,
     staleTime: 60_000
   })
+  const [refreshing, setRefreshing] = useState(false)
   const menu = {
     ownerConnectionId: target?.route?.connectionId ?? scope[0],
     profile: target?.route?.profile ?? scope[1],
     request: modelRequest(scope, target)
   }
+  // Hermes' native ModelCatalogMenu shares this connection/profile cache with the composer.
+  const nativeKey = ['model-options', menu.profile, 'global', 'owner', menu.ownerConnectionId]
   function prepareMenu() {
     if (!query.data || query.isError) return
-    // Hermes' native ModelCatalogMenu shares this connection/profile cache with the composer.
-    const nativeKey = ['model-options', menu.profile, 'global', 'owner', menu.ownerConnectionId]
     void client.cancelQueries({ queryKey: nativeKey, exact: true }, { revert: false })
     client.setQueryData(nativeKey, query.data)
   }
-  return { ...query, menu, prepareMenu }
+  /** The host's Refresh models: each provider's list read again. The fresh list never moves a
+   *  pick; when the read fails, the next open reads again (as the host does). */
+  async function refresh() {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      const next = await getModelCatalog(scope, target, { refresh: true })
+      client.setQueryData(settingsKey(scope, target, 'model-catalog'), next)
+      client.setQueryData(nativeKey, next)
+    } catch {
+      void client.invalidateQueries({ queryKey: ['model-options'] })
+      void client.invalidateQueries({ queryKey: settingsKey(scope, target, 'model-catalog') })
+    } finally {
+      setRefreshing(false)
+    }
+  }
+  return { ...query, menu, prepareMenu, refresh, refreshing }
 }
 
 function effortsQuery(scope, target, model) {
@@ -151,4 +168,28 @@ export function useEfforts(scope, model, enabled, target = null) {
   })
   const efforts = !query.isError && query.data?.status === 'ok' ? query.data.efforts : null
   return { efforts, pending: Boolean(model?.model) && query.isPending, failed: query.isError || (query.data && !Array.isArray(efforts)) }
+}
+
+const effortsId = (provider, model) => `${provider}\u0000${model}`
+
+/** Every listed model's levels, read in one request for a menu that shows each row's. Returns
+ *  (provider, model) => its levels; null when Hermes cannot say or the read failed; undefined
+ *  while unanswered or for a model that was not asked about. */
+export function useCatalogEfforts(scope, catalog, enabled) {
+  const models = useMemo(() => catalogModels(catalog), [catalog])
+  const query = useQuery({
+    queryKey: queryKey(scope, 'efforts-each', models.map(row => effortsId(row.provider, row.model)).join('\u0001')),
+    queryFn: () => postEfforts(scope, models),
+    enabled: () => enabled && models.length > 0 && isRouted(scope),
+    retry: 1,
+    staleTime: 5 * 60_000
+  })
+  const answered = query.data?.status === 'ok' && Array.isArray(query.data.efforts) && query.data.efforts.length === models.length ? query.data.efforts : null
+  const failed = query.isError || Boolean(query.data && !answered)
+  const byModel = useMemo(() => new Map(models.map((row, index) => [effortsId(row.provider, row.model), answered ? answered[index] ?? null : null])), [models, answered])
+  return (provider, model) => {
+    const id = effortsId(provider, model)
+    if (!byModel.has(id)) return undefined
+    return answered ? byModel.get(id) : failed ? null : undefined
+  }
 }

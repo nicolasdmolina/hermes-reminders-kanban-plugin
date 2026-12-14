@@ -10,6 +10,8 @@ from reminders_kanban.workflow import pickup
 router = APIRouter()
 
 UNAVAILABLE = {"status": "setup_required", "reason": "owner_board_unavailable"}
+# One model menu's worth: every model of every provider Hermes lists.
+EFFORTS_AT_ONCE = 5000
 
 
 def _answer(settings):
@@ -58,3 +60,19 @@ def efforts(response: Response, home: Home, provider: str = "", model: str = "")
     if home is None:
         return UNAVAILABLE
     return {"status": "ok", "efforts": agent_settings.supported_efforts(provider, model, home=home)}
+
+
+@router.post("/agent-settings/efforts")
+def efforts_each(response: Response, home: Home, asked: Annotated[dict[str, Any], Body()]):
+    """The same answer for many models in one request: ``{"models": [{"provider", "model"}, ...]}``
+    gives ``efforts`` as a list in that order, each the levels or null."""
+    response.headers["Cache-Control"] = "no-store"
+    if home is None:
+        return UNAVAILABLE
+    models = asked.get("models")
+    if not (isinstance(models, list) and len(models) <= EFFORTS_AT_ONCE and all(
+            isinstance(row, dict) and isinstance(row.get("provider"), str)
+            and isinstance(row.get("model"), str) for row in models)):
+        return {"status": "attention", "reason": "invalid_request"}
+    pairs = [(row["provider"], row["model"]) for row in models]
+    return {"status": "ok", "efforts": agent_settings.supported_efforts_each(pairs, home=home)}

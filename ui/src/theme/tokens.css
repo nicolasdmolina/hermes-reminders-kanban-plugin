@@ -185,8 +185,9 @@
   --rk-mark-hi: 1;
 }
 /* Quick replies (#171) sit on the composer's surface, and their rows paint hover and picked fills
-   under their text: the composer's bounds. */
-.rk-quick {
+   under their text: the composer's bounds. So do the messages waiting above Message Hermes. */
+.rk-quick,
+.rk-queue {
   --rk-ink-lo: 0;
   --rk-ink-hi: 0.43;
   --rk-ink-c: 0.3;
@@ -194,7 +195,9 @@
   --rk-mark-hi: 0.5;
 }
 :root.dark .rk-quick,
-.rk-dash[data-mode='dark'] .rk-quick {
+:root.dark .rk-queue,
+.rk-dash[data-mode='dark'] .rk-quick,
+.rk-dash[data-mode='dark'] .rk-queue {
   --rk-ink-lo: 0.84;
   --rk-ink-hi: 1;
   --rk-ink-c: 0.09;
@@ -242,7 +245,10 @@
 .rk-meta-pill,
 .rk-user-bubble,
 .rk-composer,
+.rk-drawer,
+.rk-command,
 .rk-quick,
+.rk-queue,
 .rk-file-tile,
 .rk-view-trigger,
 .rk-view-action,

@@ -7,6 +7,12 @@ from reminders_kanban.api import (
     agent_settings,
     attention,
     chat_card,
+    chat_commands,
+    chat_files,
+    chat_mentions,
+    chat_messages,
+    chat_model,
+    chat_voice,
     delegation,
     health,
     helper_setup,
@@ -34,7 +40,13 @@ router.include_router(human.router)
 router.include_router(link_setup.router)
 router.include_router(task_links.router)
 router.include_router(task_chat.router)
+router.include_router(chat_messages.router)
+router.include_router(chat_model.router)
+router.include_router(chat_mentions.router)
+router.include_router(chat_voice.router)
+router.include_router(chat_files.router)
 router.include_router(chat_card.router)
+router.include_router(chat_commands.router)
 
 router.include_router(delegation.router)
 router.include_router(pickup.router)

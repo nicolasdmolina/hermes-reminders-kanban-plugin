@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { mark } from '../lib/chat-queue.js'
 import { chatOf, chatPath, classifyLinkError } from '../lib/task-link.js'
 
 // While Hermes runs a turn the preview follows it closely; otherwise it rereads with the task.
@@ -20,6 +21,8 @@ const IDLE_MS = 15_000
  * `version` changes whenever the task's own read does, so the chat rereads with it. `version` in
  * the state is the task read the chat on screen was asked after, so the panel can tell a chat that
  * has not caught up with the task (a newer result the board has and the chat does not show yet).
+ * `asked` is the mark (lib/chat-queue.js) taken when the chat on screen was asked for, so the popup
+ * knows which of its sends that read already shows.
  */
 export function useTaskChat(dest, api, occurrence, version, active, taskId = null) {
   const [state, setState] = useState({ phase: 'loading', chat: null, key: null, version: null })
@@ -34,6 +37,7 @@ export function useTaskChat(dest, api, occurrence, version, active, taskId = nul
     const order = ++mine.sent
     const lands = () => reads.current === mine && order > mine.applied
     const after = asked.current
+    const askedMark = mark()
     // Keep the preview on screen; with nothing yet, the read failed, not "no chat".
     const failed = () => setState(current => (current.key === key && current.phase === 'ready' ? current : { phase: 'failed', chat: null, key, version: after }))
     mine.out += 1
@@ -48,7 +52,7 @@ export function useTaskChat(dest, api, occurrence, version, active, taskId = nul
       mine.applied = order
       // No answer: keep what is on screen, still loading if nothing is.
       // missing: the task had a chat and it was deleted (Open in Hermes then says so).
-      setState(current => (chat !== undefined ? { phase: 'ready', chat, key, version: after, missing: chat === null && Boolean(response.missing) } : current.key !== key ? { phase: 'ready', chat: null, key, version: after } : current))
+      setState(current => (chat !== undefined ? { phase: 'ready', chat, key, version: after, asked: askedMark, missing: chat === null && Boolean(response.missing) } : current.key !== key ? { phase: 'ready', chat: null, key, version: after, asked: askedMark } : current))
     } catch (error) {
       if (!lands() || classifyLinkError(error) === 'superseded') return
       failed()
