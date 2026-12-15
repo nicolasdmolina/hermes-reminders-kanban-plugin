@@ -25,15 +25,14 @@ globalThis.cancelAnimationFrame = dom.window.cancelAnimationFrame
 const notes = []
 globalThis.pickupHost = { navigate: () => {}, state: { profile: { get: () => 'default' } }, notify: note => notes.push(note), request: async () => ({}) }
 
-// The microphone: what the host's permission check and the browser answer, the streams it gave
-// and the recorders made on them.
-const mic = { access: true, refuse: null, asked: [], tracks: [], recorders: [], checks: 0 }
-window.hermesDesktop = {
-  requestMicrophoneAccess: async () => {
+// Only the standard media API may request access, even when a private bridge exists.
+const mic = { refuse: null, asked: [], tracks: [], recorders: [], checks: 0 }
+Object.defineProperty(window, 'hermesDesktop', {
+  get() {
     mic.checks += 1
-    return mic.access
+    throw new Error('Private Desktop bridge accessed')
   }
-}
+})
 Object.defineProperty(globalThis.navigator, 'mediaDevices', {
   configurable: true,
   value: {
@@ -124,7 +123,7 @@ const listed = async () => {
 async function mount(api) {
   localStorage.clear()
   notes.length = 0
-  Object.assign(mic, { access: true, refuse: null, asked: [], tracks: [], recorders: [], checks: 0 })
+  Object.assign(mic, { refuse: null, asked: [], tracks: [], recorders: [], checks: 0 })
   const root = createRoot(document.getElementById('root'))
   const dest = { owner: 'owner', link: 'link', profile: 'default' }
   const conversation = createElement(product.TaskConversation, { api, dest, onClose: () => {}, title: 'Paint the fence' })
@@ -297,6 +296,7 @@ test("the mic records after a press, Stop sends the take to Hermes, and its word
     assert.equal(micButton().getAttribute('aria-label'), 'Voice dictation')
     assert.equal(mic.asked.length, 0, 'no microphone until the press')
     await press(micButton())
+    assert.equal(mic.checks, 0)
     assert.deepEqual(mic.asked, [{ audio: { echoCancellation: true, noiseSuppression: true } }])
     assert.equal(mic.recorders[0].mimeType, 'audio/webm;codecs=opus')
     assert.equal(micButton().getAttribute('aria-label'), 'Stop dictation')
@@ -349,26 +349,41 @@ test("silence, a refusal and no transcription each say the host's notice, and th
   }
 })
 
-test("a microphone the host or the browser refuses says why and records nothing", async () => {
+test("denied or missing microphone access records and sends nothing", async () => {
   const { api, posts } = backend()
   const shown = await mount(api)
   try {
-    mic.access = false
-    await press(micButton())
-    assert.equal(mic.asked.length, 0, 'the host said no: the browser is not asked')
-    mic.access = true
     mic.refuse = 'NotAllowedError'
     await press(micButton())
     mic.refuse = 'NotFoundError'
     await press(micButton())
     assert.deepEqual(notes, [
-      { kind: 'error', title: 'Voice recording failed', message: 'Microphone access denied.' },
       { kind: 'error', title: 'Voice recording failed', message: 'Microphone permission was denied.' },
       { kind: 'error', title: 'Voice recording failed', message: 'No microphone was found.' }
     ])
+    assert.equal(mic.checks, 0)
+    assert.equal(mic.recorders.length, 0)
     assert.equal(strip(), null)
     assert.equal(posts.length, 0)
   } finally {
+    await shown.unmount()
+  }
+})
+
+test('without a public microphone API there is no fallback to the private bridge', async () => {
+  const { api, posts } = backend()
+  const shown = await mount(api)
+  const devices = navigator.mediaDevices
+  try {
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined })
+    await press(micButton())
+    assert.equal(mic.checks, 0)
+    assert.equal(mic.recorders.length, 0)
+    assert.equal(posts.length, 0)
+    assert.equal(strip(), null)
+    assert.equal(notes[0].message, 'This runtime does not support microphone recording.')
+  } finally {
+    Object.defineProperty(navigator, 'mediaDevices', { value: devices })
     await shown.unmount()
   }
 })

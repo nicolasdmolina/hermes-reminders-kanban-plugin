@@ -5,10 +5,9 @@
 // box as it was; Hermes' late words then go nowhere.
 // The mic shows only where Hermes can transcribe in the task's profile (its speech to text on,
 // with a provider that runs on this host), asked as the popup opens and again on each press,
-// before the microphone is asked for. The microphone opens only on a press, through the host's
-// own permission check (window.hermesDesktop.requestMicrophoneAccess) and then the browser's; it
-// closes when the take ends, is dropped, or the popup closes. A take dropped or closed while it
-// is encoded sends nothing. The words are Hermes' own transcription, in the task's profile
+// before the microphone is asked for. Only getUserMedia requests permission, after a press.
+// The microphone closes when the take ends, is dropped, or the popup closes.
+// A take dropped or closed during encoding sends nothing. The words are Hermes' own transcription, in the task's profile
 // (reminders_kanban/api/chat-voice-contract.md). Problems are the host's notices, in its words;
 // the browser page, which has no host, shows them as the box's note (onProblem).
 import * as sdk from '@hermes/plugin-sdk'
@@ -146,7 +145,8 @@ export function useDictation({ api, dest, chat = null, target = null, onWords, o
     setPhase('opening')
     const current = () => take.current === now
     try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw { key: window.isSecureContext === false ? 'microphoneNeedsHttps' : 'microphoneUnsupported' }
+      if (window.isSecureContext === false) throw { key: 'microphoneNeedsHttps' }
+      if (typeof navigator.mediaDevices?.getUserMedia !== 'function' || typeof MediaRecorder !== 'function') throw { key: 'microphoneUnsupported' }
       // Asked again before the microphone: speech to text turned off since the mic showed
       // opens nothing, and the mic goes.
       const can = await check()
@@ -155,9 +155,6 @@ export function useDictation({ api, dest, chat = null, target = null, onWords, o
         finish(now)
         return tell('warning', said.current.copy.unavailable, said.current.copy.transcriptionUnavailable)
       }
-      const permitted = await window.hermesDesktop?.requestMicrophoneAccess?.()
-      if (!current()) return
-      if (permitted === false) throw { key: 'microphoneAccessDenied' }
       try {
         now.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
       } catch (error) {

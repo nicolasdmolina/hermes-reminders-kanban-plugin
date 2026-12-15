@@ -37,10 +37,10 @@ hermes plugins doctor reminders-kanban
 <details>
 <summary>Install from a clean Git checkout</summary>
 
-These commands fetch the beta.7 source and install the built plugin on your Mac.
+These commands install the plugin from the tagged release on your Mac.
 
 ```sh
-git clone --branch v0.1.0-beta.7 --depth 1 https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin.git
+git clone --branch v0.1.0-beta.8 --depth 1 https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin.git
 cd hermes-reminders-kanban-plugin
 hermes plugins install "file://$PWD#plugin" --ref "$(git rev-parse HEAD)" --enable
 hermes plugins doctor reminders-kanban

@@ -4263,7 +4263,6 @@ ${line.trim()}`;
     transcribing: "Transcribing"
   };
   var VOICE_NOTICES = {
-    microphoneAccessDenied: "Microphone access denied.",
     microphoneConstraintsUnsupported: "Microphone constraints are not supported by this device.",
     microphoneInUse: "Microphone is already in use by another app.",
     microphoneNeedsHttps: "The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.",
@@ -4383,16 +4382,14 @@ ${line.trim()}`;
       setPhase("opening");
       const current = () => take.current === now;
       try {
-        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw { key: window.isSecureContext === false ? "microphoneNeedsHttps" : "microphoneUnsupported" };
+        if (window.isSecureContext === false) throw { key: "microphoneNeedsHttps" };
+        if (typeof navigator.mediaDevices?.getUserMedia !== "function" || typeof MediaRecorder !== "function") throw { key: "microphoneUnsupported" };
         const can = await check();
         if (!current()) return;
         if (!can) {
           finish(now);
           return tell("warning", said2.current.copy.unavailable, said2.current.copy.transcriptionUnavailable);
         }
-        const permitted = await window.hermesDesktop?.requestMicrophoneAccess?.();
-        if (!current()) return;
-        if (permitted === false) throw { key: "microphoneAccessDenied" };
         try {
           now.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
         } catch (error) {

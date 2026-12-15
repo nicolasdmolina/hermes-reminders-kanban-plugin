@@ -94,7 +94,6 @@ export const VOICE_ENGLISH = {
   transcribing: 'Transcribing'
 }
 export const VOICE_NOTICES = {
-  microphoneAccessDenied: 'Microphone access denied.',
   microphoneConstraintsUnsupported: 'Microphone constraints are not supported by this device.',
   microphoneInUse: 'Microphone is already in use by another app.',
   microphoneNeedsHttps: 'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
