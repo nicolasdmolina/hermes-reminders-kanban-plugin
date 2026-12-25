@@ -231,7 +231,10 @@ def sent(world, admission, monkeypatch, name):
     except typed.Refused as refused:
         return refused.reason
     # An idle chat takes the message from its queue at once, maybe before the send reads it back.
-    return "queued" if row["state"] == "running" else row["state"]
+    # One still working must leave it queued.
+    if name != "working in its chat" and row["state"] == "running":
+        return "queued"
+    return row["state"]
 
 
 @pytest.mark.parametrize("name", sorted(BUILD))
