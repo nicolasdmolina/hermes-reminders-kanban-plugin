@@ -230,7 +230,8 @@ def sent(world, admission, monkeypatch, name):
         row = typed.send(admission, task, key=KEY, text="Use red")
     except typed.Refused as refused:
         return refused.reason
-    return row["state"]
+    # An idle chat takes the message from its queue at once, maybe before the send reads it back.
+    return "queued" if row["state"] == "running" else row["state"]
 
 
 @pytest.mark.parametrize("name", sorted(BUILD))
