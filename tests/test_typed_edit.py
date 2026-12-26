@@ -7,7 +7,7 @@ is edited in the board's own store."""
 
 import pytest
 import test_execution
-from test_execution import running
+from test_execution import running, wait_for
 from test_typed import KEY, OTHER, popup, refused, says, working
 
 from reminders_kanban.execution import board, runner, typed
@@ -243,6 +243,7 @@ def test_an_edit_refused_over_a_message_that_ended_meanwhile_says_it_is_gone(wor
             return replace(*args, **kwargs)
         except ChatUnavailable:
             world.chats.finish(chat_id)
+            wait_for(lambda: "started" not in world.chats.statuses(chat_id))
             raise
 
     world.chats.replace = started_then_done
