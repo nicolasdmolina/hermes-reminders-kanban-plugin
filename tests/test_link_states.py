@@ -227,7 +227,9 @@ def sent(world, admission, monkeypatch, name):
     [task] = [t.id for t in board.list_tasks(world.conn, include_archived=True)]
     world.chats.submit = "late" if name == "first prompt not confirmed" else "ok"
     try:
-        row = typed.send(admission, task, key=KEY, text="Use red")
+        # Read the answer back before the fake worker can start an idle chat.
+        with world.chats.lock:
+            row = typed.send(admission, task, key=KEY, text="Use red")
     except typed.Refused as refused:
         return refused.reason
     return row["state"]
